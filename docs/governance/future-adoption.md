@@ -3,7 +3,11 @@
 A foundation document, including the 2235 Civilization Charter, becomes a
 plugin norm only after all of the following steps are completed:
 
-1. Map each charter item to concrete plugin behavior.
+1. Map each charter item, quoted verbatim, to concrete plugin behavior.
+   Items 3-7 have "civilization" （文明） as their subject — the one that
+   guarantees, does not guarantee, holds, and encourages — not the plugin
+   and not the AI; a mapping must not rewrite civilization's guarantees or
+   stance as promises by the plugin or the AI.
 2. Identify conflicts with current plugin rules, platform terms, safety
    boundaries, and applicable law.
 3. Publish a versioned adoption proposal with an effective date.
