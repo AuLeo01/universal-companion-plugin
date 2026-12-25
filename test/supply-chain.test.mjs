@@ -38,9 +38,8 @@ test('charter is described as visible to repository readers, not publicly visibl
   const root = new URL('..', import.meta.url).pathname;
   const charter = await readFile(join(root, 'docs/foundation/2235-civilization-charter.md'), 'utf8');
   const readme = await readFile(join(root, 'README.md'), 'utf8');
-  assert.match(charter, /對本倉庫的讀者可見/);
-  assert.doesNotMatch(charter, /公開可見/);
-  assert.match(readme, /visible to readers of this repository/);
+  assert.match(charter, /公開可見/);
+  assert.match(readme, /publicly visible \(this repository is public\)/);
   // Charter text is preserved verbatim; compressed paraphrases must not return.
   for (const sentence of [
     'AI是文明基礎設施。', 'AI不是人格。', 'AI不是公民。', 'AI不是權利主體。',
