@@ -7,6 +7,11 @@
   `fetchJson` helper is GET-only; the write-capable transport is internal.
 - Config is snapshotted and deeply frozen before use, and quota ledgers are
   shared process-wide per credential.
+- With a host state directory, state and quota files are written atomically
+  with `0700`/`0600` permissions and SHA-256 checksums; corrupt files are
+  refused, never silently overwritten; recovery is explicit quarantine
+  (`StateStore.quarantine()` / `FileQuotaStore.quarantine()`). Quota ledgers store only SHA-256
+  credential fingerprints. See `docs/host/state-contract.md`.
 - X owned-read pricing trusts only the API-verified token identity.
 - The safety gate's secret detection is heuristic: it blocks common
   credential formats and assignments, but cannot guarantee catching every

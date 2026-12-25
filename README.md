@@ -24,10 +24,16 @@ telemetry.
   the public `fetchJson` helper is GET-only with a strict options whitelist
   (no headers, body, or localhost access)
 - Deeply frozen config snapshots, so later mutation cannot widen limits
-- Process-wide quota ledgers shared per credential across adapter instances
+- Quota ledgers shared per credential across adapter instances, and across
+  processes when the host supplies a state directory
 - Network timeout and response-size limits
 - Factory wiring that forces config and the safety gate through adapters,
   memory, diaries, model calls, and outbound sharing
+- Optional host integration (`stateDir`): atomic on-disk persistence for
+  memory, diaries, mood, and share desire; cross-process quota ledgers with
+  file locking; and a schedule host that wakes the companion inside its
+  schedule windows for read-only discovery callbacks. See
+  [`docs/host/state-contract.md`](docs/host/state-contract.md)
 - Zero runtime dependencies
 
 ## Boundaries
@@ -40,8 +46,10 @@ telemetry.
   conservatively or blocked when `ownedReadsOnly` is true. Reservations settle
   on their own UTC day, and dispatched requests count against the budget even
   when they fail or time out.
-- Quota ledgers are shared within one process per credential. A host running
-  several processes must still enforce platform quotas centrally.
+- Quota ledgers are shared within one process per credential by default.
+  With `stateDir`, they move to a locked on-disk ledger shared across
+  processes; only SHA-256 credential fingerprints are stored, never the
+  credentials themselves.
 - Model provider, model, base URL, and custom-local-endpoint authorization
   come only from `config.model`; direct override arguments are rejected, and
   cloud base paths must match the provider preset exactly.
@@ -50,10 +58,12 @@ telemetry.
   committed to this repository.
 - The core is intended to run on a computer or self-hosted machine; a phone is
   a remote-control surface, not the long-running background host.
-- Memory and diaries are in-process implementations in this MVP. Persistence,
-  a scheduler host, plugin-host integration, and a persona system are not yet
-  implemented; this repository is a reviewed core, not an installable plugin
-  for a specific host.
+- Without `stateDir`, memory and diaries are in-process only. With
+  `stateDir`, they persist atomically and corrupt state files are refused
+  rather than silently overwritten (see the state contract). A persona
+  system, a phone interface, and integration with a specific plugin host
+  are not yet implemented; this repository is a reviewed core plus host
+  layer, not an installable plugin for a specific host.
 
 ## Development
 
@@ -111,10 +121,14 @@ Meta 官方 API 的地區。
   `fetchJson` 輔助函式僅允許 GET，並採嚴格選項白名單
   （不接受 headers、body 或 localhost 存取）
 - 深層凍結的設定快照，事後修改無法放寬限制
-- 程序內依憑據共享的配額帳本，跨轉接器實例共用
+- 依憑據共享的配額帳本，跨轉接器實例共用；宿主提供狀態目錄時跨程序共用
 - 網路逾時與回應大小限制
 - 工廠組裝強制設定與安全閘門貫穿轉接器、記憶、日記、模型呼叫與
   對外分享
+- 可選宿主整合（`stateDir`）：記憶、日記、心情與分享欲的原子落盤
+  持久化；跨程序配額帳本加 file lock；排程宿主在作息時段喚醒陪伴
+  進行唯讀發現 callback。詳見
+  [`docs/host/state-contract.md`](docs/host/state-contract.md)
 - 零 runtime dependencies
 
 ### 邊界
@@ -126,8 +140,8 @@ Meta 官方 API 的地區。
   `config.x.ownUserId`；未驗證的讀取採保守計價，或在
   `ownedReadsOnly` 為 true 時阻擋。預留結算落在預留當日（UTC），
   已派送的請求即使失敗或逾時也計入預算。
-- 配額帳本在單一程序內依憑據共享。執行多個程序的宿主仍須集中
-  控管平台配額。
+- 配額帳本預設在單一程序內依憑據共享。設定 `stateDir` 後改為加鎖
+  落盤帳本，跨程序共用；只存憑據的 SHA-256 指紋，絕不存憑據本身。
 - 模型供應商、模型、base URL 與自訂本機端點授權只來自
   `config.model`；直接覆蓋參數會被拒絕，雲端 base path 必須與
   供應商預設完全相同。
@@ -135,9 +149,10 @@ Meta 官方 API 的地區。
 - 憑據由宿主程序於執行時提供，絕不得提交到這個倉庫。
 - 核心預期在電腦或自架主機上執行；手機是遠端操作介面，不是
   長時間背景執行的宿主。
-- 本 MVP 的記憶與日記是程序內實作。持久化、排程宿主、插件宿主
-  整合與人設系統尚未實作；這個倉庫是已審查的核心，不是可直接
-  安裝到特定宿主的插件。
+- 未設定 `stateDir` 時，記憶與日記僅存在程序內。設定後改為原子
+  落盤，損壞的狀態檔會被拒絕而非靜默覆寫（見狀態契約）。人設
+  系統、手機介面與特定插件宿主整合尚未實作；這個倉庫是已審查的
+  核心加宿主層，不是可直接安裝到特定宿主的插件。
 
 ### 開發
 

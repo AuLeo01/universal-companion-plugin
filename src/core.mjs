@@ -185,11 +185,14 @@ export class MemoryStore {
   #nextId = 1;
   #gate;
   #now;
-  constructor({ safetyGate = new SafetyGate(), now = () => new Date() } = {}) {
+  #onChange;
+  constructor({ safetyGate = new SafetyGate(), now = () => new Date(), onChange = null } = {}) {
     if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
     if (typeof now !== 'function') throw new TypeError('now must be a function');
+    if (onChange !== null && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
     this.#gate = safetyGate;
     this.#now = now;
+    this.#onChange = onChange;
   }
   add({ text, source, visibility = 'private', kind = 'observed' } = {}) {
     if (!['private', 'public'].includes(visibility)) throw new TypeError('invalid visibility');
@@ -204,7 +207,50 @@ export class MemoryStore {
     });
     this.#nextId += 1;
     this.#items.push(item);
+    this.#onChange?.();
     return item;
+  }
+  snapshot() {
+    return {
+      nextId: this.#nextId,
+      items: this.#items.map((item) => ({ ...item, source: { ...item.source } })),
+    };
+  }
+  restore(state) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('memory state must be an object');
+    }
+    if (!Array.isArray(state.items) || state.items.length > 100_000) {
+      throw new TypeError('memory state items must be an array');
+    }
+    const seen = new Set();
+    let maxId = 0;
+    const items = state.items.map((raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new TypeError('memory item must be an object');
+      const match = /^mem-([1-9]\d*)$/.exec(raw.id ?? '');
+      if (!match || seen.has(raw.id)) throw new TypeError('memory item id is invalid or duplicated');
+      seen.add(raw.id);
+      maxId = Math.max(maxId, Number(match[1]));
+      if (!['private', 'public'].includes(raw.visibility)) throw new TypeError('invalid visibility');
+      const createdAt = new Date(raw.createdAt);
+      if (Number.isNaN(createdAt.getTime())) throw new TypeError('memory item createdAt must be a valid date');
+      // Re-validate through the gate and source rules; the item's own
+      // creation time is the reference clock so old entries stay loadable.
+      return Object.freeze({
+        id: raw.id,
+        text: this.#gate.assertSafeText(requireText(raw.text, 'text')),
+        source: requireSource(raw.source, this.#gate, createdAt),
+        visibility: raw.visibility,
+        kind: this.#gate.assertSafeText(requireText(raw.kind, 'kind')),
+        createdAt: createdAt.toISOString(),
+      });
+    });
+    const nextId = state.nextId;
+    if (!Number.isInteger(nextId) || nextId <= maxId) {
+      throw new TypeError('memory state nextId must exceed every item id');
+    }
+    this.#items = items;
+    this.#nextId = nextId;
   }
   recall({ keyword = '', visibility = null, limit = 10 } = {}) {
     if (visibility !== null && !['private', 'public'].includes(visibility)) throw new TypeError('invalid visibility');
@@ -224,11 +270,14 @@ export class DiaryBook {
   #entries = { public: [], private: [] };
   #gate;
   #now;
-  constructor({ safetyGate = new SafetyGate(), now = () => new Date() } = {}) {
+  #onChange;
+  constructor({ safetyGate = new SafetyGate(), now = () => new Date(), onChange = null } = {}) {
     if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
     if (typeof now !== 'function') throw new TypeError('now must be a function');
+    if (onChange !== null && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
     this.#gate = safetyGate;
     this.#now = now;
+    this.#onChange = onChange;
   }
   append(visibility, { text, source } = {}) {
     if (!Object.hasOwn(this.#entries, visibility)) throw new TypeError('invalid diary visibility');
@@ -239,7 +288,35 @@ export class DiaryBook {
       createdAt: now.toISOString(),
     });
     this.#entries[visibility].push(entry);
+    this.#onChange?.();
     return entry;
+  }
+  snapshot() {
+    const copy = (list) => list.map((entry) => ({ ...entry, source: { ...entry.source } }));
+    return { public: copy(this.#entries.public), private: copy(this.#entries.private) };
+  }
+  restore(state) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('diary state must be an object');
+    }
+    const restored = { public: [], private: [] };
+    for (const visibility of ['public', 'private']) {
+      const list = state[visibility];
+      if (!Array.isArray(list) || list.length > 100_000) {
+        throw new TypeError(`diary state ${visibility} must be an array`);
+      }
+      restored[visibility] = list.map((raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new TypeError('diary entry must be an object');
+        const createdAt = new Date(raw.createdAt);
+        if (Number.isNaN(createdAt.getTime())) throw new TypeError('diary entry createdAt must be a valid date');
+        return Object.freeze({
+          text: this.#gate.assertSafeText(requireText(raw.text, 'text')),
+          source: requireSource(raw.source, this.#gate, createdAt),
+          createdAt: createdAt.toISOString(),
+        });
+      });
+    }
+    this.#entries = restored;
   }
   render(visibility) {
     if (!Object.hasOwn(this.#entries, visibility)) throw new TypeError('invalid diary visibility');
@@ -254,10 +331,13 @@ export class MoodState {
   #value;
   #halfLifeHours;
   #updatedAt;
-  constructor({ value = 0, halfLifeHours = 16, now = Date.now() } = {}) {
+  #onChange;
+  constructor({ value = 0, halfLifeHours = 16, now = Date.now(), onChange = null } = {}) {
+    if (onChange !== null && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
     this.#value = clamp(requireFiniteNumber(value, 'value'), -1, 1);
     this.#halfLifeHours = clamp(requireFiniteNumber(halfLifeHours, 'halfLifeHours'), 1, 48);
     this.#updatedAt = requireFiniteNumber(now, 'now');
+    this.#onChange = onChange;
   }
   get value() { return this.#value; }
   get halfLifeHours() { return this.#halfLifeHours; }
@@ -268,7 +348,23 @@ export class MoodState {
     const decayed = this.#value * 0.5 ** (elapsedHours / this.#halfLifeHours);
     this.#value = clamp(decayed + requireFiniteNumber(delta, 'delta'), -1, 1);
     this.#updatedAt = Math.max(this.#updatedAt, at);
+    this.#onChange?.();
     return this.#value;
+  }
+  snapshot() {
+    return { value: this.#value, halfLifeHours: this.#halfLifeHours, updatedAt: this.#updatedAt };
+  }
+  restore(state) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('mood state must be an object');
+    }
+    const value = requireFiniteNumber(state.value, 'mood.value');
+    if (value < -1 || value > 1) throw new TypeError('mood.value must be between -1 and 1');
+    const halfLifeHours = requireFiniteNumber(state.halfLifeHours, 'mood.halfLifeHours');
+    if (halfLifeHours < 1 || halfLifeHours > 48) throw new TypeError('mood.halfLifeHours must be between 1 and 48');
+    this.#value = value;
+    this.#halfLifeHours = halfLifeHours;
+    this.#updatedAt = requireFiniteNumber(state.updatedAt, 'mood.updatedAt');
   }
   label() {
     if (this.#value >= 0.6) return 'eager';
@@ -284,9 +380,12 @@ export class ShareDesire {
   #cooldownMs;
   #score = 0;
   #lastSharedAt = 0;
-  constructor({ threshold = 1, cooldownMs = 6 * 60 * 1000 } = {}) {
+  #onChange;
+  constructor({ threshold = 1, cooldownMs = 6 * 60 * 1000, onChange = null } = {}) {
+    if (onChange !== null && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
     this.#threshold = Math.max(0.01, requireFiniteNumber(threshold, 'threshold'));
     this.#cooldownMs = Math.max(0, requireFiniteNumber(cooldownMs, 'cooldownMs'));
+    this.#onChange = onChange;
   }
   get threshold() { return this.#threshold; }
   get cooldownMs() { return this.#cooldownMs; }
@@ -294,7 +393,30 @@ export class ShareDesire {
   get lastSharedAt() { return this.#lastSharedAt; }
   observe(weight = 0.25) {
     this.#score = clamp(this.#score + requireFiniteNumber(weight, 'weight'), 0, this.#threshold * 2);
+    this.#onChange?.();
     return this.#score;
+  }
+  snapshot() {
+    return {
+      threshold: this.#threshold, cooldownMs: this.#cooldownMs,
+      score: this.#score, lastSharedAt: this.#lastSharedAt,
+    };
+  }
+  restore(state) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('share desire state must be an object');
+    }
+    const threshold = requireFiniteNumber(state.threshold, 'shareDesire.threshold');
+    const cooldownMs = requireFiniteNumber(state.cooldownMs, 'shareDesire.cooldownMs');
+    const score = requireFiniteNumber(state.score, 'shareDesire.score');
+    const lastSharedAt = requireFiniteNumber(state.lastSharedAt, 'shareDesire.lastSharedAt');
+    if (threshold < 0.01 || cooldownMs < 0 || score < 0 || score > threshold * 2 || lastSharedAt < 0) {
+      throw new TypeError('share desire state values are out of range');
+    }
+    this.#threshold = threshold;
+    this.#cooldownMs = cooldownMs;
+    this.#score = score;
+    this.#lastSharedAt = lastSharedAt;
   }
   canShare(now = Date.now()) {
     return this.#score >= this.#threshold
@@ -305,6 +427,7 @@ export class ShareDesire {
     if (!this.canShare(at)) return false;
     this.#score = 0;
     this.#lastSharedAt = at;
+    this.#onChange?.();
     return true;
   }
 }

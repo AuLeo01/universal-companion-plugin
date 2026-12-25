@@ -1,0 +1,224 @@
+# Host state contract
+
+This document defines what the host integration layer writes to disk, in what
+format, and how damage is handled. It is the contract between the companion
+core and any host process that supplies a state directory (`stateDir`).
+
+## Files
+
+All files live in one host-chosen state directory. The directory is created
+with mode `0700` and tightened to `0700` if it already exists wider; files
+are mode `0600`. If the state directory itself, `state.json`, or
+`quota.json` is a symlink, it is refused; ancestor path components are the
+host's responsibility and are not inspected.
+
+| File | Contents |
+| --- | --- |
+| `state.json` | Companion state: memory, diaries, mood, share desire |
+| `quota.json` | YouTube and X quota ledgers, keyed by credential fingerprint |
+| `quota.lock` | Transient advisory lock file; exists only during a quota update |
+| `state.json.corrupt-<timestamp>-<random>` | Quarantined corrupt state, created only on explicit request |
+| `quota.json.corrupt-<timestamp>-<random>` | Quarantined corrupt quota ledgers, created only on explicit request |
+
+Credentials are never written to any of these files. Quota ledgers are keyed
+by the SHA-256 fingerprint of `kind + "\0" + credential`, computed by the
+adapters; the credential itself stays in host memory.
+
+## Envelope
+
+Both JSON files share one envelope:
+
+```json
+{
+  "kind": "companion-state",
+  "schemaVersion": 1,
+  "savedAt": "2026-12-25T03:00:00.000Z",
+  "checksum": "<sha256 hex of JSON.stringify(payload)>",
+  "payload": { }
+}
+```
+
+- `kind` is `companion-state` for `state.json` and `quota-ledgers` for
+  `quota.json`. A mismatched kind is corruption.
+- `schemaVersion` is an integer. Readers accept exactly the version they
+  implement (currently `1` for both files) and refuse anything else.
+- `checksum` covers the payload only. Any mismatch is corruption.
+- `payload` must be a JSON object. A null, number, string, or array payload
+  is corruption, never "no state"; only a missing file means no state.
+
+## Companion state payload (`state.json`)
+
+```json
+{
+  "memory": {
+    "nextId": 3,
+    "items": [
+      {
+        "id": "mem-1",
+        "text": "...",
+        "source": { "platform": "youtube", "id": "...", "url": "...", "observedAt": "..." },
+        "visibility": "private",
+        "kind": "observed",
+        "createdAt": "..."
+      }
+    ]
+  },
+  "diary": {
+    "public":  [ { "text": "...", "source": { }, "createdAt": "..." } ],
+    "private": [ { "text": "...", "source": { }, "createdAt": "..." } ]
+  },
+  "mood": { "value": 0.0, "halfLifeHours": 16, "updatedAt": 0 },
+  "shareDesire": { "threshold": 1, "cooldownMs": 360000, "score": 0, "lastSharedAt": 0 }
+}
+```
+
+Rules:
+
+- Memory IDs are `mem-<n>`, unique, and `nextId` must exceed every item ID.
+- On load, every memory and diary entry is re-validated through the safety
+  gate and the source rules (platform host match, no credential parameters).
+  A state file that was hand-edited to smuggle in a secret or an unbacked
+  source is refused, not trusted.
+- Mood `value` stays within `[-1, 1]`; share-desire values stay within the
+  ranges the in-process classes enforce.
+- The factory auto-saves after every mutation when `stateDir` is set.
+
+## Quota payload (`quota.json`)
+
+```json
+{
+  "youtube": {
+    "<sha256 fingerprint>": { "dateKey": "2026-12-25", "unitsUsed": 0, "searchCallsUsed": 0 }
+  },
+  "x": {
+    "<sha256 fingerprint>": {
+      "latestDateKey": "2026-12-25",
+      "days": { "2026-12-25": { "spentMicroUsd": 0 } },
+      "reservations": {
+        "<uuid>": { "dateKey": "2026-12-25", "costMicroUsd": 5000, "createdAtMs": 0 }
+      }
+    }
+  }
+}
+```
+
+Rules:
+
+- YouTube `dateKey` is the America/Los_Angeles calendar date; only a
+  strictly newer date resets both counters. A regressed date (clock
+  rollback) never resets a newer ledger: snapshots return the existing
+  ledger unchanged and spends against the regressed date are refused.
+- Ledger shapes and numbers are validated on every load: counters and
+  costs are non-negative integers, `dateKey` values are real calendar
+  dates, reservation timestamps are finite. A malformed payload is
+  corruption (`StateCorruptionError`); negative values never reach budget
+  arithmetic. Caller-supplied `dateKey` arguments are likewise validated
+  as real calendar dates (`9999-99-99`, `2026-02-30` are rejected before
+  any disk access), and the in-process adapter ledgers apply the same
+  monotonic date rules as the file ledger.
+- Reservation IDs are looked up as own properties only: prototype-chain
+  names such as `__proto__`, `constructor`, or `toString` are unknown
+  reservations and settle as `false` without touching the ledger.
+- X `dateKey` values are UTC dates. A reservation settles on its own day,
+  even across UTC midnight, and counts as spent even when the request
+  fails or times out, because the platform may have billed it.
+- X ledgers follow the same monotonic date rule as YouTube: the newest
+  date ever seen is persisted as `latestDateKey` and survives day
+  pruning, so a regressed date never reopens an older day's budget —
+  snapshots return the newer day's view without pruning, and reserves
+  against the regressed date are refused. Ledgers written before
+  `latestDateKey` existed derive it from their day and reservation dates
+  on load and persist it on the next write; a malformed `latestDateKey`
+  is corruption.
+- Reservations abandoned for more than seven days (the holder process died
+  after dispatch) settle as spent on their own day. They are never
+  released back into the budget.
+- Settled past days are pruned; days with outstanding reservations are kept.
+
+## Concurrency
+
+- Every quota operation is a locked read-modify-write: acquire `quota.lock`
+  with `O_EXCL`, read, mutate, atomically replace `quota.json`, release.
+  Several host processes therefore share one ledger per credential.
+- The lock file records the holder PID, creation time, and a random
+  ownership token. A lock older than 30 seconds is treated as abandoned
+  and broken by atomically renaming it aside and re-verifying inode and
+  mtime, so a fresh lock swapped in during the break is restored, not
+  deleted. Release unlinks only when the token still matches, so a holder
+  whose lock was broken cannot delete a successor's lock. Acquisition
+  times out after 5 seconds with an error instead of waiting forever.
+- Lock callbacks are synchronous and the critical section must finish
+  well within the 30-second stale window: a synchronous section cannot
+  heartbeat, so a holder running past it may lose mutual exclusion.
+- Companion state (`state.json`) assumes a single writer process. Running
+  two companions against one state directory is unsupported; quota files
+  are the multi-process surface.
+
+## Atomicity and corruption
+
+- Writes go to a private temp file in the same directory, are `fsync`ed,
+  renamed over the target, and the directory is `fsync`ed. A crash leaves
+  the old or the new file, never a torn one.
+- A file that is not valid JSON, has a malformed envelope, an unsupported
+  schema version, or a checksum mismatch raises `StateCorruptionError`.
+  Loading refuses it; saving over it is also refused, so corruption is
+  never silently overwritten.
+- Recovery is explicit: `StateStore.load({ onCorrupt: 'quarantine' })` or
+  `store.quarantine()` renames the file to
+  `state.json.corrupt-<timestamp>-<random>` for inspection, after which the store
+  starts empty. `FileQuotaStore.quarantine()` does the same for
+  `quota.json` (under the quota lock) as
+  `quota.json.corrupt-<timestamp>-<random>`; the next quota operation then
+  starts from an empty ledger, so counters restart only by that explicit
+  host decision. Nothing is deleted automatically. Quarantine renames
+  are followed by a directory `fsync`, the same durability standard as
+  atomic writes.
+- State files larger than 64 MiB are refused as corrupt.
+
+## Migration
+
+- Schema changes bump `schemaVersion` and ship a reader that migrates the
+  previous version explicitly, or refuses it. Silent best-effort parsing of
+  unknown versions is not allowed.
+- Within version 1, fields are only added if old readers can ignore them
+  safely; removing or reinterpreting a field requires a version bump.
+
+---
+
+## 繁體中文摘要
+
+### 宿主狀態契約
+
+本文件定義宿主整合層寫入磁碟的內容、格式與損壞處理方式，是陪伴核心與
+提供狀態目錄（`stateDir`）的宿主程序之間的契約。
+
+- **檔案**：狀態目錄內有 `state.json`（記憶、日記、心情、分享欲）、
+  `quota.json`（YouTube／X 配額帳本，以憑據 SHA-256 指紋為鍵）、
+  `quota.lock`（暫時鎖檔）。目錄權限 `0700`、檔案 `0600`；狀態目錄
+  本身、`state.json`、`quota.json` 若為符號連結一律拒絕，上層路徑
+  由宿主負責、不檢查。憑據本身絕不落盤。
+- **信封格式**：兩種檔案共用 `{ kind, schemaVersion, savedAt, checksum,
+  payload }`；checksum 是 payload 的 SHA-256。讀取端只接受自己實作的
+  schema 版本（目前皆為 1），其他版本直接拒絕。
+- **載入驗證**：記憶與日記在載入時會重新通過安全閘門與來源規則驗證，
+  手工竄改塞入的秘密或無來源內容會被拒絕，不會被信任。
+- **配額語意**：YouTube 以美西日期重置，只有嚴格更新的日期才重置，
+  日期倒退不重置新帳本、倒退日期的花費直接拒絕；帳本形狀與數值
+  每次載入都驗證（非負整數、真實日期），畸形或負值視為損壞。
+  X 帳本採相同單調日期規則：見過的最新日期以 `latestDateKey` 落盤
+  保存、修剪舊日後仍保留，日期倒退不重開舊日預算，快照回傳較新日
+  帳本且不修剪、倒退日期的預留直接拒絕；舊檔無此欄位時由日與預留
+  日期推導並在下次寫入補上，欄位畸形視為損壞。
+  X 預留結算落在預留當日（UTC），
+  已派送請求即使失敗或逾時也計入預算；閒置超過七天的預留視為已花費
+  結算，絕不釋放回預算。
+- **並發**：配額操作是加鎖的讀-改-寫（`O_EXCL` 鎖檔含隨機所有權
+  token，30 秒視為遺棄鎖、破鎖時二次確認 inode/mtime、釋放前驗證
+  token，5 秒逾時），多程序共用同一帳本；臨界區必須同步且遠短於
+  30 秒。`state.json` 假設單一
+  寫入程序。
+- **原子性與損壞**：寫暫存檔、`fsync`、rename、再 `fsync` 目錄；
+  損壞檔案（JSON 無效、信封錯誤、版本不支援、checksum 不符）會拋出
+  `StateCorruptionError`，載入與覆寫都被拒絕，不會靜默覆寫。復原須
+  明確隔離（quarantine）為 `state.json.corrupt-<時間>-<隨機>`，`FileQuotaStore.quarantine()` 對 `quota.json` 同理（在配額鎖內執行，隔離後計數歸零是宿主的明確決定），不自動刪除；隔離 rename 後亦 `fsync` 目錄，與原子寫入同一耐久標準。入參 `dateKey` 亦驗證為真實日曆日期，程序內帳本與檔案帳本採相同單調日期規則；預留 ID 只認自有屬性，`__proto__` 等原型鏈名稱回傳 false 不動帳本。
+- **遷移**：schema 變更須升版並提供明確遷移或拒絕，不做靜默寬鬆解析。

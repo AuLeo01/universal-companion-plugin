@@ -8,3 +8,7 @@ coverage/
 credentials*.json
 *token*.json
 *secret*.json
+state.json
+quota.json
+quota.lock
+*.corrupt-*

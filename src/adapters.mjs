@@ -65,8 +65,9 @@ function credentialFingerprint(kind, credential) {
 
 // Quota ledgers are shared process-wide per credential, so constructing a
 // second adapter (or a second companion) with the same key/token cannot
-// reset the daily counters. They do not span processes: a host running
-// several processes must still enforce the platform quota centrally.
+// reset the daily counters. A host running several processes passes a
+// FileQuotaStore as quotaStore so the same ledgers span processes; only
+// SHA-256 credential fingerprints are used as ledger keys either way.
 const youtubeQuotaByCredential = new Map();
 const xQuotaByCredential = new Map();
 
@@ -77,40 +78,74 @@ export class YouTubeAdapter {
   #gate;
   #now;
   #ledger;
+  #quotaStore;
+  #fingerprint;
 
-  constructor({ apiKey, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date() } = {}) {
+  constructor({ apiKey, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date(), quotaStore = null } = {}) {
     this.#config = requireConfig(config);
     if (!this.#config.youtube.enabled) throw new Error('blocked: YouTube adapter is disabled by config');
     this.#gate = requireGate(safetyGate);
     this.#apiKey = required(apiKey, 'apiKey');
     this.#fetchImpl = requireFetch(fetchImpl);
     this.#now = requireNow(now);
-    const key = credentialFingerprint('youtube', this.#apiKey);
-    if (!youtubeQuotaByCredential.has(key)) {
-      youtubeQuotaByCredential.set(key, {
+    if (quotaStore !== null
+        && (typeof quotaStore.youtubeSpend !== 'function'
+          || typeof quotaStore.youtubeSnapshot !== 'function')) {
+      throw new TypeError('quotaStore must provide youtubeSpend and youtubeSnapshot');
+    }
+    this.#quotaStore = quotaStore;
+    this.#fingerprint = credentialFingerprint('youtube', this.#apiKey);
+    if (!youtubeQuotaByCredential.has(this.#fingerprint)) {
+      youtubeQuotaByCredential.set(this.#fingerprint, {
         dateKey: pacificDateKey(this.#now()), unitsUsed: 0, searchCallsUsed: 0,
       });
     }
-    this.#ledger = youtubeQuotaByCredential.get(key);
+    this.#ledger = youtubeQuotaByCredential.get(this.#fingerprint);
     this.#resetIfNeeded();
   }
 
-  get unitsUsed() { this.#resetIfNeeded(); return this.#ledger.unitsUsed; }
-  get searchCallsUsed() { this.#resetIfNeeded(); return this.#ledger.searchCallsUsed; }
+  get unitsUsed() {
+    if (this.#quotaStore) {
+      return this.#quotaStore.youtubeSnapshot(this.#fingerprint, pacificDateKey(this.#now())).unitsUsed;
+    }
+    this.#resetIfNeeded(); return this.#ledger.unitsUsed;
+  }
+  get searchCallsUsed() {
+    if (this.#quotaStore) {
+      return this.#quotaStore.youtubeSnapshot(this.#fingerprint, pacificDateKey(this.#now())).searchCallsUsed;
+    }
+    this.#resetIfNeeded(); return this.#ledger.searchCallsUsed;
+  }
   get dailyUnitLimit() { return this.#config.youtube.dailyUnitLimit; }
   get dailySearchLimit() { return this.#config.youtube.dailySearchLimit; }
 
-  #resetIfNeeded() {
+  // Monotonic, matching FileQuotaStore: only a strictly newer Pacific
+  // date resets the counters. A regressed date (clock rollback, stale
+  // process) never resets a newer ledger: getters return the existing
+  // ledger unchanged and spends against the regressed date are refused.
+  #resetIfNeeded({ forSpend = false } = {}) {
     const key = pacificDateKey(this.#now());
-    if (key !== this.#ledger.dateKey) {
+    if (key > this.#ledger.dateKey) {
       this.#ledger.dateKey = key;
       this.#ledger.unitsUsed = 0;
       this.#ledger.searchCallsUsed = 0;
+    } else if (key < this.#ledger.dateKey && forSpend) {
+      throw new Error(
+        `blocked: YouTube quota date regression (${key} < ${this.#ledger.dateKey})`);
     }
   }
 
   #spend({ units = 0, searchCalls = 0 } = {}) {
-    this.#resetIfNeeded();
+    if (this.#quotaStore) {
+      this.#quotaStore.youtubeSpend(this.#fingerprint, pacificDateKey(this.#now()), {
+        units,
+        searchCalls,
+        dailyUnitLimit: this.#config.youtube.dailyUnitLimit,
+        dailySearchLimit: this.#config.youtube.dailySearchLimit,
+      });
+      return;
+    }
+    this.#resetIfNeeded({ forSpend: true });
     if (this.#ledger.unitsUsed + units > this.#config.youtube.dailyUnitLimit) {
       throw new Error('blocked: YouTube daily unit limit');
     }
@@ -179,10 +214,12 @@ export class XAdapter {
   #gate;
   #now;
   #ledger;
+  #quotaStore;
+  #fingerprint = null;
   #verifiedOwnUserId = null;
   #identityMismatch = false;
 
-  constructor({ bearerToken, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date() } = {}) {
+  constructor({ bearerToken, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date(), quotaStore = null } = {}) {
     this.#config = requireConfig(config);
     this.#gate = requireGate(safetyGate);
     this.#bearerToken = bearerToken ? required(bearerToken, 'bearerToken') : null;
@@ -191,20 +228,39 @@ export class XAdapter {
     }
     this.#fetchImpl = requireFetch(fetchImpl);
     this.#now = requireNow(now);
+    if (quotaStore !== null
+        && (typeof quotaStore.xReserve !== 'function'
+          || typeof quotaStore.xSettle !== 'function'
+          || typeof quotaStore.xSnapshot !== 'function')) {
+      throw new TypeError('quotaStore must provide xReserve, xSettle, and xSnapshot');
+    }
+    this.#quotaStore = quotaStore;
     if (this.#bearerToken) {
-      const key = credentialFingerprint('x', this.#bearerToken);
-      if (!xQuotaByCredential.has(key)) xQuotaByCredential.set(key, { days: new Map() });
-      this.#ledger = xQuotaByCredential.get(key);
+      this.#fingerprint = credentialFingerprint('x', this.#bearerToken);
+      if (!xQuotaByCredential.has(this.#fingerprint)) {
+        xQuotaByCredential.set(this.#fingerprint, { days: new Map(), latestDateKey: null });
+      }
+      this.#ledger = xQuotaByCredential.get(this.#fingerprint);
     } else {
-      this.#ledger = { days: new Map() };
+      this.#ledger = { days: new Map(), latestDateKey: null };
     }
   }
 
   get enabled() { return this.#config.x.enabled; }
   get dailyBudgetUsd() { return this.#config.x.dailyBudgetUsd; }
   get verifiedOwnUserId() { return this.#verifiedOwnUserId; }
-  get spentUsd() { return this.#today().spentMicroUsd / 1_000_000; }
-  get reservedUsd() { return this.#today().reservedMicroUsd / 1_000_000; }
+  get spentUsd() {
+    if (this.#quotaStore && this.#fingerprint) {
+      return this.#quotaStore.xSnapshot(this.#fingerprint, utcDateKey(this.#now())).spentMicroUsd / 1_000_000;
+    }
+    return this.#today().spentMicroUsd / 1_000_000;
+  }
+  get reservedUsd() {
+    if (this.#quotaStore && this.#fingerprint) {
+      return this.#quotaStore.xSnapshot(this.#fingerprint, utcDateKey(this.#now())).reservedMicroUsd / 1_000_000;
+    }
+    return this.#today().reservedMicroUsd / 1_000_000;
+  }
 
   #day(dateKey) {
     if (!this.#ledger.days.has(dateKey)) {
@@ -213,8 +269,26 @@ export class XAdapter {
     return this.#ledger.days.get(dateKey);
   }
 
+  // Monotonic like the YouTube ledger: the newest UTC date ever seen is
+  // remembered (even after its day is pruned), so a regressed clock can
+  // never reopen a fresh budget for an older date.
+  #latestDateKey() {
+    let latest = this.#ledger.latestDateKey;
+    for (const key of this.#ledger.days.keys()) {
+      if (latest === null || key > latest) latest = key;
+    }
+    return latest;
+  }
+
   #today() {
     const dateKey = utcDateKey(this.#now());
+    const latest = this.#latestDateKey();
+    if (latest !== null && dateKey < latest) {
+      // Snapshot semantics: getters return the existing (newer) ledger
+      // unchanged; a regressed date creates no day and prunes nothing.
+      return this.#day(latest);
+    }
+    this.#ledger.latestDateKey = dateKey;
     // Prune settled past days. A day with an outstanding reservation is
     // kept until that reservation settles, even across UTC midnight.
     for (const [key, day] of this.#ledger.days) {
@@ -232,6 +306,26 @@ export class XAdapter {
   #reserve(estimatedCostMicroUsd) {
     this.#assertEnabled();
     const dateKey = utcDateKey(this.#now());
+    if (this.#quotaStore) {
+      const reservationId = this.#quotaStore.xReserve(this.#fingerprint, dateKey, {
+        costMicroUsd: estimatedCostMicroUsd,
+        budgetMicroUsd: Math.floor(this.#config.x.dailyBudgetUsd * 1_000_000),
+      });
+      let settled = false;
+      return {
+        settle: () => {
+          if (settled) return;
+          settled = true;
+          this.#quotaStore.xSettle(this.#fingerprint, reservationId);
+        },
+      };
+    }
+    const latest = this.#latestDateKey();
+    if (latest !== null && dateKey < latest) {
+      throw new Error(
+        `blocked: X quota date regression (${dateKey} < ${latest})`);
+    }
+    this.#ledger.latestDateKey = dateKey;
     const day = this.#day(dateKey);
     const budgetMicroUsd = Math.floor(this.#config.x.dailyBudgetUsd * 1_000_000);
     if (day.spentMicroUsd + day.reservedMicroUsd + estimatedCostMicroUsd > budgetMicroUsd) {
@@ -356,7 +450,7 @@ export class MetaAdapter {
   get graphVersion() { return this.#config.meta.graphVersion; }
 
   async #get(surface, pathSegment, fields) {
-    const host = META_HOSTS[surface];
+    const host = Object.hasOwn(META_HOSTS, surface) ? META_HOSTS[surface] : undefined;
     if (!host) throw new TypeError(`unsupported Meta surface: ${surface}`);
     if (!this.#config.meta[surface]) throw new Error(`blocked: Meta surface disabled by config: ${surface}`);
     this.#gate.authorize({ action: 'read' });
