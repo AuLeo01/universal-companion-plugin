@@ -1,67 +1,110 @@
 # Universal Companion Plugin
 
-Read-only-first universal companion plugin core for Taiwan and other regions where
-YouTube, X, and Meta official APIs are available.
-
-This MVP provides a small, testable core and official-API adapter interfaces. It
-does not post, send messages, scrape websites, use browser cookies, or include
-telemetry.
+Universal companion plugin core for Taiwan and other regions where
+YouTube, X, and Meta official APIs are available. The companion lives on
+a schedule, discovers content matching its persona's taste, keeps
+source-backed memory and diaries — and, when the host explicitly opts
+in, posts, replies, comments, and likes through official APIs. Posting
+is the main gameplay loop; it is never on by default.
 
 ## Included
 
-- Schedule windows with skip chance
-- Source-backed memory
-- Separate public and private diaries
-- Mood decay and share-desire threshold/cooldown
-- Safety gate: reads allowed, writes disabled by default
-- YouTube Data API read adapter
-- X API read adapter, disabled by default with a daily USD budget and
-  API-verified owned-read identity
-- Meta read adapter for Facebook Pages, Instagram Business/Creator accounts, and Threads
+- Schedule windows with skip chance; mood decay; share-desire
+  threshold/cooldown
+- Source-backed memory; separate public and private diaries
+- Persona templates (personality, schedule, speaking style, interests,
+  boundaries) with validated, deep-frozen loading — see
+  [`docs/persona/`](docs/persona/README.md)
+- Discovery pipeline: injected read-only sources → taste scoring →
+  dedupe → avoid-topic filter → share-desire threshold
+- Safety gate: every outbound text is screened for credentials and
+  local paths before anything is recorded or sent
+- Read adapters: YouTube Data API; X (disabled by default, daily USD
+  budget, API-verified owned-read identity); Meta for Facebook Pages,
+  Instagram Business/Creator accounts, and Threads
+- **Opt-in write adapters** (`config.write.enabled`, `pending` or
+  `auto` mode): X post/reply/like charged to the daily budget; Facebook
+  Page, Instagram professional, and Threads posts; YouTube
+  comment/reply/like charged to the quota ledger. Dry-run previews,
+  pending drafts, read-back verification, and a persisted write journal
+  whose `unknown` outcomes are never auto-retried. See
+  [`docs/write/platform-writes.md`](docs/write/platform-writes.md)
+- Risk circuit breakers per platform: repeated 429/403/5xx opens a
+  cooldown (reads refused, auto writes held as pending), then a
+  half-open probe decides recovery; host-resettable, persisted
 - Model provider abstraction for OpenAI, Anthropic, Gemini, and a local
   OpenAI-compatible endpoint
-- Exact-host connection allowlist with userinfo/non-standard-port rejection;
-  the public `fetchJson` helper is GET-only with a strict options whitelist
-  (no headers, body, or localhost access)
+- Exact-host connection allowlist with userinfo/non-standard-port
+  rejection; the public `fetchJson` helper is GET-only with a strict
+  options whitelist, write methods exist only inside the adapters
 - Deeply frozen config snapshots, so later mutation cannot widen limits
-- Quota ledgers shared per credential across adapter instances, and across
-  processes when the host supplies a state directory
-- Network timeout and response-size limits
-- Factory wiring that forces config and the safety gate through adapters,
-  memory, diaries, model calls, and outbound sharing
+- Quota ledgers shared per credential across adapter instances, and
+  across processes when the host supplies a state directory; monotonic
+  date guards so clock rollback never reopens a budget
 - Optional host integration (`stateDir`): atomic on-disk persistence for
-  memory, diaries, mood, and share desire; cross-process quota ledgers with
-  file locking; and a schedule host that wakes the companion inside its
-  schedule windows for read-only discovery callbacks. See
-  [`docs/host/state-contract.md`](docs/host/state-contract.md)
-- Zero runtime dependencies
+  memory, diaries, mood, share desire, write journal, circuit breakers,
+  and discovery history; cross-process quota ledgers with file locking;
+  a schedule host that wakes the companion inside its schedule windows.
+  See [`docs/host/state-contract.md`](docs/host/state-contract.md)
+- Zero runtime dependencies, no telemetry
+
+## Enabling writes
+
+```js
+const companion = createUniversalCompanion({
+  config: {
+    write: { enabled: true, mode: 'pending' }, // or 'auto'
+    x: { enabled: true, dailyBudgetUsd: 1 },
+  },
+  credentials: { /* host-supplied, runtime only */ },
+  persona: { name: '小葵', interests: [{ topic: '工廠自動化', weight: 2 }] },
+  stateDir: '/path/to/state',
+});
+
+companion.writes.preview({ platform: 'threads', action: 'post', accountId: '123', text: 'hi' });
+const draft = await companion.writes.submit(
+  { platform: 'threads', action: 'post', accountId: '123', text: 'hi' });
+await companion.writes.confirm(draft.id); // pending mode only
+```
+
+In `auto` mode, submit dispatches immediately and the host is
+responsible for what the companion posts. Uncertain outcomes are
+journaled as `unknown` and never auto-resent; the host verifies and
+resolves them explicitly.
 
 ## Boundaries
 
-- YouTube captions for videos the user cannot edit are not downloaded.
-- X remains disabled until explicitly enabled with a positive daily budget.
-  Owned-read pricing and `ownedReadsOnly` enforcement trust only the identity
-  returned by `verifyOwnIdentity()` (the official `users/me` endpoint), never
-  the self-asserted `config.x.ownUserId`; unverified reads are priced
-  conservatively or blocked when `ownedReadsOnly` is true. Reservations settle
-  on their own UTC day, and dispatched requests count against the budget even
-  when they fail or time out.
-- Quota ledgers are shared within one process per credential by default.
-  With `stateDir`, they move to a locked on-disk ledger shared across
-  processes; only SHA-256 credential fingerprints are stored, never the
-  credentials themselves.
-- Model provider, model, base URL, and custom-local-endpoint authorization
-  come only from `config.model`; direct override arguments are rejected, and
-  cloud base paths must match the provider preset exactly.
-- Meta personal Facebook timelines and personal Instagram accounts are unsupported.
-- Credentials are supplied by the host process at runtime and must never be
-  committed to this repository.
-- The core is intended to run on a computer or self-hosted machine; a phone is
-  a remote-control surface, not the long-running background host.
-- Without `stateDir`, memory and diaries are in-process only. With
-  `stateDir`, they persist atomically and corrupt state files are refused
-  rather than silently overwritten (see the state contract). A persona
-  system, a phone interface, and integration with a specific plugin host
+- Read-only by default. Writes require explicit host opt-in; a
+  caller-supplied approval object cannot substitute for it.
+- Official APIs only: no scraping, no browser-cookie or session reuse,
+  no unofficial clients.
+- X remains disabled until explicitly enabled with a positive daily
+  budget. Owned-read pricing, `ownedReadsOnly`, and likes trust only
+  the identity returned by `verifyOwnIdentity()` (the official
+  `users/me` endpoint), never the self-asserted `config.x.ownUserId`.
+  Reservations settle on their own UTC day, and dispatched requests
+  count against the budget even when they fail or time out. Write costs
+  are estimates (`config.x.writeCostsUsd`), not measured billing.
+- YouTube writes require an OAuth access token and are charged to the
+  quota ledger at official quota-table estimates (50 units per
+  comment/reply/like, not measured). Captions for videos the user
+  cannot edit are not downloaded.
+- Meta personal Facebook timelines and personal Instagram accounts are
+  unsupported. Instagram publishing requires an image (no official
+  text-only surface).
+- **Mock boundary:** write paths are verified against mocked
+  transports; behavior against real credentials has not been measured
+  yet. Start real-account use in `pending` mode with small budgets.
+- Quota ledgers store only SHA-256 credential fingerprints, never the
+  credentials themselves. Credentials are supplied by the host process
+  at runtime and must never be committed to this repository.
+- Model provider, model, base URL, and custom-local-endpoint
+  authorization come only from `config.model`; direct override
+  arguments are rejected, and cloud base paths must match the provider
+  preset exactly.
+- The core is intended to run on a computer or self-hosted machine; a
+  phone is a remote-control surface, not the long-running background
+  host. A phone interface and integration with a specific plugin host
   are not yet implemented; this repository is a reviewed core plus host
   layer, not an installable plugin for a specific host.
 
@@ -72,7 +115,8 @@ npm test
 npm run check
 ```
 
-Node.js 22.13 or newer is required. There are no runtime dependencies to install.
+Node.js 22.13 or newer is required. There are no runtime dependencies
+to install. See [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 ## Foundation document
 
@@ -97,62 +141,67 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 
 ### 通用版陪伴插件
 
-以唯讀優先的通用陪伴插件核心，適用於台灣及其他可使用 YouTube、X 與
-Meta 官方 API 的地區。
-
-這個 MVP 提供小而可測試的核心，以及官方 API 轉接器介面。它不會發文、
-不會傳送訊息、不爬取網站、不使用瀏覽器 cookie，也不包含遙測。
+通用版陪伴插件核心，適用於台灣及其他可使用 YouTube、X 與 Meta
+官方 API 的地區。陪伴者依作息生活、依人設口味發現內容、保存有來源
+佐證的記憶與日記——宿主明確 opt-in 後，還能透過官方 API 發文、回覆、
+留言、按讚。發文互動是主要玩法，但預設永遠不開啟。
 
 ### 包含功能
 
-- 作息時段與跳過機率
-- 有來源佐證的記憶
-- 公開日記與私人日記分離
-- 心情衰減，以及分享欲門檻與冷卻
-- 安全閘門：允許讀取，寫入預設停用
-- YouTube Data API 唯讀轉接器
-- X API 唯讀轉接器，預設停用，具每日美元預算與經 API 驗證的
-  自有讀取身分
-- Meta 唯讀轉接器，支援 Facebook 粉絲專頁、Instagram 商業／創作者
-  帳號與 Threads
-- 模型供應商抽象層，支援 OpenAI、Anthropic、Gemini 與本機
-  OpenAI 相容端點
-- 精確主機連線允許清單，拒絕 userinfo 與非標準埠；公開的
-  `fetchJson` 輔助函式僅允許 GET，並採嚴格選項白名單
-  （不接受 headers、body 或 localhost 存取）
-- 深層凍結的設定快照，事後修改無法放寬限制
-- 依憑據共享的配額帳本，跨轉接器實例共用；宿主提供狀態目錄時跨程序共用
-- 網路逾時與回應大小限制
-- 工廠組裝強制設定與安全閘門貫穿轉接器、記憶、日記、模型呼叫與
-  對外分享
-- 可選宿主整合（`stateDir`）：記憶、日記、心情與分享欲的原子落盤
-  持久化；跨程序配額帳本加 file lock；排程宿主在作息時段喚醒陪伴
-  進行唯讀發現 callback。詳見
-  [`docs/host/state-contract.md`](docs/host/state-contract.md)
-- 零 runtime dependencies
+- 作息時段與跳過機率；心情衰減；分享欲門檻與冷卻
+- 有來源佐證的記憶；公開／私人日記分離
+- 人設模板（個性、作息、說話風格、興趣、邊界），驗證後深層凍結，
+  見 [`docs/persona/`](docs/persona/README.md)
+- 發現流水線：唯讀來源注入 → 口味打分 → 去重 → 避開主題過濾 →
+  分享欲門檻
+- 安全閘門：所有外發文字在記錄或送出前先篩查憑據與本機路徑
+- 唯讀轉接器：YouTube Data API；X（預設停用、每日美元預算、經 API
+  驗證的自有讀取身分）；Meta（Facebook 粉專、Instagram 商業／創作者
+  帳號、Threads）
+- **Opt-in 寫入轉接器**（`config.write.enabled`，`pending` 或 `auto`
+  模式）：X 發文／回覆／點讚計入每日預算；Facebook 粉專、Instagram
+  商業帳號、Threads 發文；YouTube 留言／回覆／按讚計入配額帳本。
+  含 dry-run 預覽、pending 草稿、事後回讀驗證與落盤寫入紀錄，
+  `unknown` 結果永不自動重發。見
+  [`docs/write/platform-writes.md`](docs/write/platform-writes.md)
+- 平台風控熔斷：429／403／5xx 累積開啟冷卻（讀取拒絕、自動寫入
+  降級 pending），半開探測決定恢復；宿主可重置，狀態落盤
+- 模型供應商抽象層（OpenAI、Anthropic、Gemini、本機 OpenAI 相容端點）
+- 精確主機允許清單，拒絕 userinfo 與非標準埠；公開 `fetchJson`
+  僅允許 GET，寫入方法只存在於轉接器內部
+- 深層凍結設定快照；依憑據共享的配額帳本（宿主提供狀態目錄時跨
+  程序共用），單調日期守衛使時鐘倒退不重開預算
+- 可選宿主整合（`stateDir`）：記憶、日記、心情、分享欲、寫入紀錄、
+  熔斷與發現歷史原子落盤；跨程序配額帳本加 file lock；排程宿主。
+  見 [`docs/host/state-contract.md`](docs/host/state-contract.md)
+- 零 runtime dependencies，無遙測
+
+### 啟用寫入
+
+設定 `config.write.enabled: true` 並選 `mode: 'pending'`（草稿待宿主
+確認）或 `'auto'`（送出即派送，發文責任在宿主）。啟用後不另設逐次
+批准牆；dry-run 預覽隨時可用且不派送。結果不確定時紀錄為
+`unknown`、永不自動重發，宿主查核後明確處置。
 
 ### 邊界
 
-- 不下載使用者無法編輯之影片的 YouTube 字幕。
-- X 在明確啟用並設定正數每日預算前保持停用。自有讀取計價與
-  `ownedReadsOnly` 執行，只信任 `verifyOwnIdentity()`（官方
-  `users/me` 端點）回傳的身分，絕不信任自行宣稱的
-  `config.x.ownUserId`；未驗證的讀取採保守計價，或在
-  `ownedReadsOnly` 為 true 時阻擋。預留結算落在預留當日（UTC），
-  已派送的請求即使失敗或逾時也計入預算。
-- 配額帳本預設在單一程序內依憑據共享。設定 `stateDir` 後改為加鎖
-  落盤帳本，跨程序共用；只存憑據的 SHA-256 指紋，絕不存憑據本身。
-- 模型供應商、模型、base URL 與自訂本機端點授權只來自
-  `config.model`；直接覆蓋參數會被拒絕，雲端 base path 必須與
-  供應商預設完全相同。
-- 不支援個人 Facebook 時間軸與個人 Instagram 帳號。
-- 憑據由宿主程序於執行時提供，絕不得提交到這個倉庫。
-- 核心預期在電腦或自架主機上執行；手機是遠端操作介面，不是
-  長時間背景執行的宿主。
-- 未設定 `stateDir` 時，記憶與日記僅存在程序內。設定後改為原子
-  落盤，損壞的狀態檔會被拒絕而非靜默覆寫（見狀態契約）。人設
-  系統、手機介面與特定插件宿主整合尚未實作；這個倉庫是已審查的
-  核心加宿主層，不是可直接安裝到特定宿主的插件。
+- 預設唯讀；寫入須宿主明確 opt-in，呼叫端自備的批准物件不能替代。
+- 只走官方 API：不爬取、不重用瀏覽器 cookie／session、不用非官方
+  客戶端。
+- X 在明確啟用並設定正數每日預算前保持停用；自有讀取計價、
+  `ownedReadsOnly` 與點讚只信任 `verifyOwnIdentity()` 回傳的身分。
+  寫入成本為估計值（`config.x.writeCostsUsd`），非實測帳單。
+- YouTube 寫入須 OAuth access token，依官方配額表估計計入帳本
+  （留言／回覆／按讚各 50 units，未實測）；不下載無法編輯影片的字幕。
+- 不支援個人 Facebook 時間軸與個人 Instagram 帳號；Instagram 發文
+  須附圖片（無官方純文字表面）。
+- **Mock 邊界**：寫入路徑目前以 mock 傳輸驗證，真實憑據行為尚未
+  實測；真實帳號請先以 `pending` 模式、小額預算開始。
+- 配額帳本只存憑據 SHA-256 指紋；憑據由宿主於執行時提供，絕不得
+  提交到倉庫。
+- 模型設定只來自 `config.model`，直接覆蓋參數會被拒絕。
+- 核心預期在電腦或自架主機執行；手機介面與特定插件宿主整合尚未
+  實作，本倉庫是已審查的核心加宿主層，不是可直接安裝的插件。
 
 ### 開發
 
@@ -162,6 +211,7 @@ npm run check
 ```
 
 需要 Node.js 22.13 或更新版本。沒有需要安裝的 runtime dependencies。
+版本紀錄見 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ### 基礎文件
 

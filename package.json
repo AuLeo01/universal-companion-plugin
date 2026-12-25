@@ -1,5 +1,5 @@
 {
-  "description": "Read-only-first universal companion plugin core for YouTube, X, and Meta official APIs",
+  "description": "Universal companion plugin core for YouTube, X, and Meta official APIs: read-only by default, opt-in platform writes, persona, discovery, and risk circuit breakers",
   "engines": {
     "node": ">=22.13.0"
   },
@@ -8,11 +8,10 @@
   },
   "license": "MIT",
   "name": "universal-companion-plugin",
-  "private": true,
   "scripts": {
     "check": "node scripts/check.mjs",
     "test": "node --test"
   },
   "type": "module",
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

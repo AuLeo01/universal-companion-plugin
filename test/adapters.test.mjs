@@ -124,7 +124,7 @@ test('Meta adapter validates graph version, encodes path segments, and enforces 
   await assert.rejects(() => meta.getFacebookPage('page/1'), /invalid pageId/);
   await assert.rejects(() => meta.getFacebookPage('page-1'), /invalid pageId/);
   assert.throws(() => mergeConfig({ meta: { graphVersion: 'v25.0/../me' } }), /graphVersion/);
-  assert.throws(() => meta.getPersonalFacebookTimeline(), /outside this MVP boundary/);
+  assert.throws(() => meta.getPersonalFacebookTimeline(), /outside this plugin boundary/);
   assert.throws(() => meta.getPersonalInstagramAccount(), /Business or Creator/);
   assert.doesNotMatch(JSON.stringify(meta), /test-token/);
 });
@@ -183,7 +183,7 @@ test('config, safety gate, adapters, memory, diary, and outbound share are chain
   assert.throws(() => companion.prepareOutboundShare({ text: 'hello' }), /writes are disabled/);
 });
 
-test('default config preserves MVP safety boundaries', () => {
+test('default config preserves safety boundaries', () => {
   const snapshot = validateConfig(DEFAULT_CONFIG);
   assert.deepEqual(snapshot, DEFAULT_CONFIG);
   assert.notEqual(snapshot, DEFAULT_CONFIG);
@@ -191,5 +191,59 @@ test('default config preserves MVP safety boundaries', () => {
   assert.equal(Object.isFrozen(snapshot.x), true);
   assert.equal(Object.isFrozen(snapshot.schedule.windows), true);
   assert.throws(() => validateConfig({ ...DEFAULT_CONFIG, allowWrite: true }), /allowWrite/);
+  // Write opt-in must agree across readOnly/allowWrite/write.enabled.
+  assert.equal(mergeConfig({ write: { enabled: true } }).readOnly, false);
+  assert.equal(mergeConfig({ allowWrite: true }).write.enabled, true);
+  assert.throws(() => validateConfig({
+    ...DEFAULT_CONFIG, readOnly: false, allowWrite: true,
+    write: { enabled: false, mode: 'pending' },
+  }), /allowWrite/);
   assert.throws(() => mergeConfig({ network: { timeoutMs: 0 } }), /timeoutMs/);
+});
+
+test('in-process YouTube quota date regression never resets and spend is refused', async () => {
+  let now = new Date('2026-12-26T20:00:00Z'); // 2026-12-26 Pacific
+  const config = mergeConfig({ youtube: { dailyUnitLimit: 10, dailySearchLimit: 2 } });
+  const youtube = new YouTubeAdapter({
+    apiKey: 'youtube-rollback-test-key', fetchImpl: okFetch, config,
+    safetyGate: gate(), now: () => now,
+  });
+  await youtube.searchVideos('cats');
+  await youtube.getVideos(['video-1']);
+  assert.equal(youtube.searchCallsUsed, 1);
+  assert.equal(youtube.unitsUsed, 1);
+  // Clock rollback: getters return the existing (newer) ledger unchanged.
+  now = new Date('2026-12-25T20:00:00Z'); // 2026-12-25 Pacific
+  assert.equal(youtube.searchCallsUsed, 1);
+  assert.equal(youtube.unitsUsed, 1);
+  // Spending against the regressed date is refused, counters untouched.
+  await assert.rejects(() => youtube.searchVideos('dogs'), /date regression/);
+  await assert.rejects(() => youtube.getVideos(['video-2']), /date regression/);
+  assert.equal(youtube.searchCallsUsed, 1);
+  assert.equal(youtube.unitsUsed, 1);
+  // A strictly newer date still resets.
+  now = new Date('2026-12-27T20:00:00Z');
+  assert.equal(youtube.searchCallsUsed, 0);
+  assert.equal(youtube.unitsUsed, 0);
+});
+
+test('in-process X quota date regression never reopens an older budget', async () => {
+  let now = new Date('2026-12-26T12:00:00Z');
+  const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.01, ownedReadsOnly: false } });
+  const x = new XAdapter({
+    bearerToken: 'x-rollback-test-token', fetchImpl: okFetch, config,
+    safetyGate: gate(), now: () => now,
+  });
+  await x.getOwnPosts('123', 1);
+  assert.equal(x.spentUsd, 0.005);
+  // Clock rollback: getters return the newer day, reserve is refused.
+  now = new Date('2026-12-25T12:00:00Z');
+  assert.equal(x.spentUsd, 0.005);
+  await assert.rejects(() => x.getOwnPosts('123', 1), /date regression/);
+  assert.equal(x.spentUsd, 0.005);
+  // A strictly newer date starts a fresh budget.
+  now = new Date('2026-12-27T12:00:00Z');
+  assert.equal(x.spentUsd, 0);
+  await x.getOwnPosts('123', 1);
+  assert.equal(x.spentUsd, 0.005);
 });

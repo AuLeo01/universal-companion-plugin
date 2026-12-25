@@ -13,6 +13,15 @@ import { Schedule } from './core.mjs';
 // Credentials are never written to disk; quota ledgers are keyed only by
 // SHA-256 credential fingerprints computed by the adapters.
 
+
+// Pre-dispatch quota refusal: nothing was sent, so write callers classify
+// this as a definite 'failed', never 'unknown'.
+function localRefusal(message) {
+  const error = new Error(message);
+  error.kind = 'local-refusal';
+  return error;
+}
+
 export const STATE_SCHEMA_VERSION = 1;
 export const QUOTA_SCHEMA_VERSION = 1;
 const MAX_STATE_BYTES = 64 * 1024 * 1024;
@@ -459,7 +468,7 @@ export class FileQuotaStore {
     if (dateKey < ledger.dateKey && forSpend) {
       // Conservative: refuse to spend against a regressed date instead of
       // guessing which day the platform will bill.
-      throw new Error(
+      throw localRefusal(
         `blocked: YouTube quota date regression (${dateKey} < ${ledger.dateKey})`);
     }
     // Snapshot with a regressed date returns the existing (newer) ledger
@@ -506,10 +515,10 @@ export class FileQuotaStore {
     return this.#transact((payload) => {
       const ledger = this.#youtubeLedger(payload, fingerprint, dateKey, { forSpend: true });
       if (ledger.unitsUsed + units > dailyUnitLimit) {
-        throw new Error('blocked: YouTube daily unit limit');
+        throw localRefusal('blocked: YouTube daily unit limit');
       }
       if (ledger.searchCallsUsed + searchCalls > dailySearchLimit) {
-        throw new Error('blocked: YouTube daily search limit');
+        throw localRefusal('blocked: YouTube daily search limit');
       }
       ledger.unitsUsed += units;
       ledger.searchCallsUsed += searchCalls;
@@ -610,14 +619,14 @@ export class FileQuotaStore {
       if (latest !== null && dateKey < latest) {
         // Conservative, like YouTube: refuse to reserve against a
         // regressed date instead of reopening that day's budget.
-        throw new Error(
+        throw localRefusal(
           `blocked: X quota date regression (${dateKey} < ${latest})`);
       }
       ledger.latestDateKey = dateKey;
       this.#pruneXDays(ledger, dateKey);
       const view = this.#xDayView(ledger, dateKey);
       if (view.spentMicroUsd + view.reservedMicroUsd + costMicroUsd > budgetMicroUsd) {
-        throw new Error('blocked: X daily budget would be exceeded');
+        throw localRefusal('blocked: X daily budget would be exceeded');
       }
       const id = randomUUID();
       ledger.reservations[id] = { dateKey, costMicroUsd, createdAtMs: nowMs };

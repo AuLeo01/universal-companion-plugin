@@ -1,7 +1,17 @@
 import { createHash } from 'node:crypto';
-import { fetchJsonWithMethod } from './allowlist.mjs';
+import { fetchJsonWithMethod, isPrivateOrLoopbackHostname } from './allowlist.mjs';
+import { CircuitBreaker } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
 import { SafetyGate } from './core.mjs';
+
+
+// Pre-dispatch refusal: nothing was sent, so write callers classify this
+// as a definite 'failed', never 'unknown'.
+function localRefusal(message) {
+  const error = new Error(message);
+  error.kind = 'local-refusal';
+  return error;
+}
 
 function required(value, name, { allowWhitespace = false } = {}) {
   if (typeof value !== 'string' || value.trim() === '') throw new TypeError(`${name} is required`);
@@ -18,6 +28,34 @@ function requireGate(gate) {
 function requireConfig(config) {
   if (!config) throw new TypeError('config is required');
   return validateConfig(config);
+}
+
+function requireBreaker(breaker) {
+  if (breaker === null || breaker === undefined) return null;
+  if (!(breaker instanceof CircuitBreaker)) throw new TypeError('circuitBreaker must be a CircuitBreaker');
+  return breaker;
+}
+
+// Run one platform request under its circuit breaker: refuse while open
+// (before any quota is spent), count risk-signal failures (429/403/5xx),
+// close on success. Non-HTTP errors release a half-open probe slot without
+// counting, so quota/config errors never wedge or trip the breaker.
+async function guarded(breaker, operation) {
+  breaker?.assertAvailable();
+  try {
+    const result = await operation();
+    breaker?.recordSuccess();
+    return result;
+  } catch (error) {
+    breaker?.recordFailure(error?.status ?? null, { retryAfterMs: error?.retryAfterMs ?? null });
+    throw error;
+  }
+}
+
+function requireWriteText(gate, value, name, maxLength) {
+  const text = required(value, name, { allowWhitespace: true });
+  if (text.length > maxLength) throw new TypeError(`${name} exceeds ${maxLength} characters`);
+  return gate.assertSafeText(text);
 }
 
 function requireFetch(fetchImpl) {
@@ -71,8 +109,15 @@ function credentialFingerprint(kind, credential) {
 const youtubeQuotaByCredential = new Map();
 const xQuotaByCredential = new Map();
 
+// Official quota-table estimates for write calls, in units. These are
+// documented estimates, not measured against a real account; every write
+// is charged to the same daily ledger as reads before dispatch.
+export const YOUTUBE_WRITE_UNIT_COST = Object.freeze({ comment: 50, reply: 50, like: 50 });
+
 export class YouTubeAdapter {
   #apiKey;
+  #accessToken;
+  #breaker;
   #fetchImpl;
   #config;
   #gate;
@@ -81,11 +126,15 @@ export class YouTubeAdapter {
   #quotaStore;
   #fingerprint;
 
-  constructor({ apiKey, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date(), quotaStore = null } = {}) {
+  constructor({ apiKey, accessToken = null, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date(), quotaStore = null, circuitBreaker = null } = {}) {
     this.#config = requireConfig(config);
-    if (!this.#config.youtube.enabled) throw new Error('blocked: YouTube adapter is disabled by config');
+    if (!this.#config.youtube.enabled) throw localRefusal('blocked: YouTube adapter is disabled by config');
     this.#gate = requireGate(safetyGate);
     this.#apiKey = required(apiKey, 'apiKey');
+    // Writes need an OAuth access token for the channel; the API key alone
+    // is read-only. Optional until a write is attempted.
+    this.#accessToken = accessToken ? required(accessToken, 'accessToken') : null;
+    this.#breaker = requireBreaker(circuitBreaker);
     this.#fetchImpl = requireFetch(fetchImpl);
     this.#now = requireNow(now);
     if (quotaStore !== null
@@ -130,7 +179,7 @@ export class YouTubeAdapter {
       this.#ledger.unitsUsed = 0;
       this.#ledger.searchCallsUsed = 0;
     } else if (key < this.#ledger.dateKey && forSpend) {
-      throw new Error(
+      throw localRefusal(
         `blocked: YouTube quota date regression (${key} < ${this.#ledger.dateKey})`);
     }
   }
@@ -147,26 +196,112 @@ export class YouTubeAdapter {
     }
     this.#resetIfNeeded({ forSpend: true });
     if (this.#ledger.unitsUsed + units > this.#config.youtube.dailyUnitLimit) {
-      throw new Error('blocked: YouTube daily unit limit');
+      throw localRefusal('blocked: YouTube daily unit limit');
     }
     if (this.#ledger.searchCallsUsed + searchCalls > this.#config.youtube.dailySearchLimit) {
-      throw new Error('blocked: YouTube daily search limit');
+      throw localRefusal('blocked: YouTube daily search limit');
     }
     this.#ledger.unitsUsed += units;
     this.#ledger.searchCallsUsed += searchCalls;
   }
 
-  async #get(path, params, quota) {
+  async #get(path, params, quota, { oauth = false } = {}) {
     this.#gate.authorize({ action: 'read' });
-    this.#spend(quota);
-    const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
-    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
-    url.searchParams.set('key', this.#apiKey);
-    return fetchJsonWithMethod(url, {
-      fetchImpl: this.#fetchImpl,
-      timeoutMs: this.#config.network.timeoutMs,
-      maxResponseBytes: this.#config.network.maxResponseBytes,
+    return guarded(this.#breaker, async () => {
+      this.#spend(quota);
+      const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+      for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+      const headers = {};
+      if (oauth) {
+        if (!this.#accessToken) throw new TypeError('accessToken is required for this YouTube call');
+        headers.authorization = `Bearer ${this.#accessToken}`;
+      } else {
+        url.searchParams.set('key', this.#apiKey);
+      }
+      return fetchJsonWithMethod(url, {
+        fetchImpl: this.#fetchImpl,
+        headers,
+        timeoutMs: this.#config.network.timeoutMs,
+        maxResponseBytes: this.#config.network.maxResponseBytes,
+      });
     });
+  }
+
+  #assertWriteEnabled(action) {
+    if (!this.#config.write.enabled) {
+      throw localRefusal('blocked: writes are disabled (host write opt-in required)');
+    }
+    this.#gate.authorize({ action });
+    if (!this.#accessToken) {
+      throw localRefusal('accessToken (OAuth) is required for YouTube writes');
+    }
+  }
+
+  async #write(path, params, body, units) {
+    return guarded(this.#breaker, async () => {
+      this.#spend({ units });
+      const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+      for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+      return fetchJsonWithMethod(url, {
+        fetchImpl: this.#fetchImpl,
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${this.#accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        timeoutMs: this.#config.network.timeoutMs,
+        maxResponseBytes: this.#config.network.maxResponseBytes,
+      });
+    });
+  }
+
+  async commentOnVideo(videoId, text) {
+    this.#assertWriteEnabled('comment');
+    const id = required(videoId, 'videoId');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new TypeError(`invalid videoId: ${id}`);
+    const safeText = requireWriteText(this.#gate, text, 'text', 10_000);
+    const response = await this.#write('commentThreads', { part: 'snippet' }, {
+      snippet: { videoId: id, topLevelComment: { snippet: { textOriginal: safeText } } },
+    }, YOUTUBE_WRITE_UNIT_COST.comment);
+    return Object.freeze({ remoteId: response?.id ?? null, response });
+  }
+
+  async replyToComment(parentId, text) {
+    this.#assertWriteEnabled('comment');
+    const id = required(parentId, 'parentId');
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new TypeError(`invalid parentId: ${id}`);
+    const safeText = requireWriteText(this.#gate, text, 'text', 10_000);
+    const response = await this.#write('comments', { part: 'snippet' }, {
+      snippet: { parentId: id, textOriginal: safeText },
+    }, YOUTUBE_WRITE_UNIT_COST.reply);
+    return Object.freeze({ remoteId: response?.id ?? null, response });
+  }
+
+  async likeVideo(videoId) {
+    this.#assertWriteEnabled('like');
+    const id = required(videoId, 'videoId');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new TypeError(`invalid videoId: ${id}`);
+    const response = await this.#write('videos/rate', { id, rating: 'like' },
+      undefined, YOUTUBE_WRITE_UNIT_COST.like);
+    return Object.freeze({ remoteId: id, response });
+  }
+
+  // Read-back verification: confirm a comment exists after posting.
+  async verifyComment(commentId) {
+    const id = required(commentId, 'commentId');
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new TypeError(`invalid commentId: ${id}`);
+    const response = await this.#get('comments', { part: 'snippet', id }, { units: 1 });
+    const found = Array.isArray(response?.items) && response.items.length > 0;
+    return Object.freeze({ found, remoteId: id, response });
+  }
+
+  async verifyVideoRating(videoId) {
+    const id = required(videoId, 'videoId');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new TypeError(`invalid videoId: ${id}`);
+    const response = await this.#get('videos/getRating', { id }, { units: 1 }, { oauth: true });
+    const rating = response?.items?.[0]?.rating ?? null;
+    return Object.freeze({ found: rating === 'like', remoteId: id, rating, response });
   }
 
   async searchVideos(query, maxResults = 10) {
@@ -197,7 +332,7 @@ export class YouTubeAdapter {
   }
 
   downloadCaptions() {
-    throw new Error('unsupported: this read-only MVP does not download captions for videos the user cannot edit');
+    throw new Error('unsupported: this plugin does not download captions for videos the user cannot edit');
   }
 
   toJSON() { return redactedJson('YouTubeAdapter'); }
@@ -205,10 +340,14 @@ export class YouTubeAdapter {
 }
 
 export const X_READ_COST_USD = Object.freeze({ owned: 0.001, post: 0.005, user: 0.01, dm: 0.01 });
+// Default estimated write costs (USD). Estimates only, not measured
+// against a real account; hosts override via config.x.writeCostsUsd.
+export const X_WRITE_COST_USD = Object.freeze({ post: 0.01, reply: 0.01, like: 0.01 });
 const X_READ_COST_MICRO_USD = Object.freeze({ owned: 1_000, post: 5_000, user: 10_000, dm: 10_000 });
 
 export class XAdapter {
   #bearerToken;
+  #breaker;
   #fetchImpl;
   #config;
   #gate;
@@ -219,9 +358,10 @@ export class XAdapter {
   #verifiedOwnUserId = null;
   #identityMismatch = false;
 
-  constructor({ bearerToken, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date(), quotaStore = null } = {}) {
+  constructor({ bearerToken, fetchImpl = globalThis.fetch, config, safetyGate, now = () => new Date(), quotaStore = null, circuitBreaker = null } = {}) {
     this.#config = requireConfig(config);
     this.#gate = requireGate(safetyGate);
+    this.#breaker = requireBreaker(circuitBreaker);
     this.#bearerToken = bearerToken ? required(bearerToken, 'bearerToken') : null;
     if (this.#config.x.enabled && !this.#bearerToken) {
       throw new TypeError('bearerToken is required when X is enabled');
@@ -298,9 +438,9 @@ export class XAdapter {
   }
 
   #assertEnabled() {
-    if (!this.#config.x.enabled) throw new Error('blocked: X adapter is disabled by default');
+    if (!this.#config.x.enabled) throw localRefusal('blocked: X adapter is disabled by default');
     if (!this.#bearerToken) throw new TypeError('bearerToken is required when X is enabled');
-    if (this.#config.x.dailyBudgetUsd <= 0) throw new Error('blocked: X daily budget must be explicitly set');
+    if (this.#config.x.dailyBudgetUsd <= 0) throw localRefusal('blocked: X daily budget must be explicitly set');
   }
 
   #reserve(estimatedCostMicroUsd) {
@@ -322,14 +462,14 @@ export class XAdapter {
     }
     const latest = this.#latestDateKey();
     if (latest !== null && dateKey < latest) {
-      throw new Error(
+      throw localRefusal(
         `blocked: X quota date regression (${dateKey} < ${latest})`);
     }
     this.#ledger.latestDateKey = dateKey;
     const day = this.#day(dateKey);
     const budgetMicroUsd = Math.floor(this.#config.x.dailyBudgetUsd * 1_000_000);
     if (day.spentMicroUsd + day.reservedMicroUsd + estimatedCostMicroUsd > budgetMicroUsd) {
-      throw new Error('blocked: X daily budget would be exceeded');
+      throw localRefusal('blocked: X daily budget would be exceeded');
     }
     day.reservedMicroUsd += estimatedCostMicroUsd;
     let settled = false;
@@ -348,19 +488,88 @@ export class XAdapter {
     };
   }
 
+  async #request(method, path, estimatedCostMicroUsd, body = undefined) {
+    return guarded(this.#breaker, async () => {
+      const reservation = this.#reserve(estimatedCostMicroUsd);
+      try {
+        return await fetchJsonWithMethod(`https://api.x.com/2/${path}`, {
+          fetchImpl: this.#fetchImpl,
+          method,
+          headers: {
+            authorization: `Bearer ${this.#bearerToken}`,
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          timeoutMs: this.#config.network.timeoutMs,
+          maxResponseBytes: this.#config.network.maxResponseBytes,
+        });
+      } finally {
+        reservation.settle();
+      }
+    });
+  }
+
   async #get(path, estimatedCostMicroUsd) {
     this.#gate.authorize({ action: 'read' });
-    const reservation = this.#reserve(estimatedCostMicroUsd);
-    try {
-      return await fetchJsonWithMethod(`https://api.x.com/2/${path}`, {
-        fetchImpl: this.#fetchImpl,
-        headers: { authorization: `Bearer ${this.#bearerToken}` },
-        timeoutMs: this.#config.network.timeoutMs,
-        maxResponseBytes: this.#config.network.maxResponseBytes,
-      });
-    } finally {
-      reservation.settle();
+    return this.#request('GET', path, estimatedCostMicroUsd);
+  }
+
+  #assertWriteEnabled(action) {
+    this.#assertEnabled();
+    if (!this.#config.write.enabled) {
+      throw localRefusal('blocked: writes are disabled (host write opt-in required)');
     }
+    this.#gate.authorize({ action });
+  }
+
+  #writeCostMicroUsd(action) {
+    return Math.round(this.#config.x.writeCostsUsd[action] * 1_000_000);
+  }
+
+  async postTweet(text) {
+    this.#assertWriteEnabled('post');
+    const safeText = requireWriteText(this.#gate, text, 'text', 280);
+    const response = await this.#request('POST', 'tweets',
+      this.#writeCostMicroUsd('post'), { text: safeText });
+    return Object.freeze({ remoteId: response?.data?.id ?? null, response });
+  }
+
+  async replyTweet(text, inReplyToTweetId) {
+    this.#assertWriteEnabled('reply');
+    const safeText = requireWriteText(this.#gate, text, 'text', 280);
+    const target = required(String(inReplyToTweetId ?? ''), 'inReplyToTweetId');
+    if (!/^[0-9]{1,30}$/.test(target)) throw new TypeError('inReplyToTweetId must be numeric');
+    const response = await this.#request('POST', 'tweets',
+      this.#writeCostMicroUsd('reply'),
+      { text: safeText, reply: { in_reply_to_tweet_id: target } });
+    return Object.freeze({ remoteId: response?.data?.id ?? null, response });
+  }
+
+  async likeTweet(tweetId) {
+    this.#assertWriteEnabled('like');
+    const target = required(String(tweetId ?? ''), 'tweetId');
+    if (!/^[0-9]{1,30}$/.test(target)) throw new TypeError('tweetId must be numeric');
+    // The likes endpoint is scoped to the acting user; only the
+    // API-verified identity is trusted, never a caller-supplied ID.
+    if (this.#verifiedOwnUserId === null) {
+      throw localRefusal('blocked: likeTweet requires verifyOwnIdentity() first');
+    }
+    const response = await this.#request('POST',
+      `users/${encodeURIComponent(this.#verifiedOwnUserId)}/likes`,
+      this.#writeCostMicroUsd('like'), { tweet_id: target });
+    return Object.freeze({ remoteId: target, response });
+  }
+
+  // Read-back verification for a posted/replied tweet (priced as a post read).
+  async verifyTweet(tweetId) {
+    const target = required(String(tweetId ?? ''), 'tweetId');
+    if (!/^[0-9]{1,30}$/.test(target)) throw new TypeError('tweetId must be numeric');
+    this.#assertEnabled();
+    const response = await this.#get(`tweets/${encodeURIComponent(target)}`,
+      X_READ_COST_MICRO_USD.post);
+    return Object.freeze({
+      found: response?.data?.id === target, remoteId: target, response,
+    });
   }
 
   /**
@@ -436,33 +645,145 @@ function metaPathSegment(value, name) {
 
 export class MetaAdapter {
   #accessToken;
+  #breaker;
   #fetchImpl;
   #config;
   #gate;
 
-  constructor({ accessToken, fetchImpl = globalThis.fetch, config, safetyGate } = {}) {
+  constructor({ accessToken, fetchImpl = globalThis.fetch, config, safetyGate, circuitBreaker = null } = {}) {
     this.#config = requireConfig(config);
     this.#gate = requireGate(safetyGate);
+    this.#breaker = requireBreaker(circuitBreaker);
     this.#accessToken = required(accessToken, 'accessToken');
     this.#fetchImpl = requireFetch(fetchImpl);
   }
 
   get graphVersion() { return this.#config.meta.graphVersion; }
 
-  async #get(surface, pathSegment, fields) {
+  #surfaceHost(surface) {
     const host = Object.hasOwn(META_HOSTS, surface) ? META_HOSTS[surface] : undefined;
     if (!host) throw new TypeError(`unsupported Meta surface: ${surface}`);
-    if (!this.#config.meta[surface]) throw new Error(`blocked: Meta surface disabled by config: ${surface}`);
+    if (!this.#config.meta[surface]) throw localRefusal(`blocked: Meta surface disabled by config: ${surface}`);
+    return host;
+  }
+
+  async #get(surface, pathSegment, fields) {
+    const host = this.#surfaceHost(surface);
     this.#gate.authorize({ action: 'read' });
     const version = this.#config.meta.graphVersion;
     const url = new URL(`https://${host}/${encodeURIComponent(version)}/${pathSegment}`);
     url.searchParams.set('fields', fields);
-    return fetchJsonWithMethod(url, {
+    return guarded(this.#breaker, () => fetchJsonWithMethod(url, {
       fetchImpl: this.#fetchImpl,
       headers: { authorization: `Bearer ${this.#accessToken}` },
       timeoutMs: this.#config.network.timeoutMs,
       maxResponseBytes: this.#config.network.maxResponseBytes,
-    });
+    }));
+  }
+
+  #assertWriteEnabled(surface) {
+    this.#surfaceHost(surface);
+    if (!this.#config.write.enabled) {
+      throw localRefusal('blocked: writes are disabled (host write opt-in required)');
+    }
+    this.#gate.authorize({ action: 'post' });
+  }
+
+  async #post(surface, pathSegment, params) {
+    const host = this.#surfaceHost(surface);
+    const version = this.#config.meta.graphVersion;
+    const url = new URL(`https://${host}/${encodeURIComponent(version)}/${pathSegment}`);
+    return guarded(this.#breaker, () => fetchJsonWithMethod(url, {
+      fetchImpl: this.#fetchImpl,
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${this.#accessToken}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams(params).toString(),
+      timeoutMs: this.#config.network.timeoutMs,
+      maxResponseBytes: this.#config.network.maxResponseBytes,
+    }));
+  }
+
+  async postFacebookPage(pageId, message) {
+    this.#assertWriteEnabled('facebookPage');
+    const id = metaPathSegment(pageId, 'pageId');
+    const safeText = requireWriteText(this.#gate, message, 'message', 63_206);
+    const response = await this.#post('facebookPage', `${id}/feed`, { message: safeText });
+    return Object.freeze({ remoteId: response?.id ?? null, response });
+  }
+
+  // Instagram professional publishing is two-step: create a media
+  // container, then publish it. Text-only posts are not an official
+  // Instagram surface, so an image URL is required. If the publish step's
+  // outcome is uncertain the error carries the container ID so the write
+  // journal can record it under the unknown record.
+  async postInstagramProfessional(accountId, { caption, imageUrl } = {}) {
+    this.#assertWriteEnabled('instagramProfessional');
+    const id = metaPathSegment(accountId, 'accountId');
+    const safeCaption = requireWriteText(this.#gate, caption, 'caption', 2_200);
+    const mediaUrl = required(imageUrl, 'imageUrl', { allowWhitespace: false });
+    let parsed;
+    try { parsed = new URL(mediaUrl); } catch { throw new TypeError('imageUrl must be a valid URL'); }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password
+        || isPrivateOrLoopbackHostname(parsed.hostname)) {
+      throw new TypeError(
+        'imageUrl must be a public https URL without userinfo or private/loopback host');
+    }
+    this.#gate.assertSafeText(mediaUrl);
+    const container = await this.#post('instagramProfessional', `${id}/media`,
+      { image_url: mediaUrl, caption: safeCaption });
+    const containerId = container?.id ?? null;
+    if (!containerId) {
+      const error = new Error('request failed: Instagram container creation returned no ID');
+      error.kind = 'invalid-response';
+      throw error;
+    }
+    try {
+      const response = await this.#post('instagramProfessional', `${id}/media_publish`,
+        { creation_id: String(containerId) });
+      return Object.freeze({ remoteId: response?.id ?? null, containerId, response });
+    } catch (error) {
+      error.containerId = containerId;
+      error.step = 'publish';
+      throw error;
+    }
+  }
+
+  // Threads publishing is likewise container + publish; text posts are an
+  // official Threads surface.
+  async postThreads(accountId, text) {
+    this.#assertWriteEnabled('threads');
+    const id = metaPathSegment(accountId, 'accountId');
+    const safeText = requireWriteText(this.#gate, text, 'text', 500);
+    const container = await this.#post('threads', `${id}/threads`,
+      { media_type: 'TEXT', text: safeText });
+    const containerId = container?.id ?? null;
+    if (!containerId) {
+      const error = new Error('request failed: Threads container creation returned no ID');
+      error.kind = 'invalid-response';
+      throw error;
+    }
+    try {
+      const response = await this.#post('threads', `${id}/threads_publish`,
+        { creation_id: String(containerId) });
+      return Object.freeze({ remoteId: response?.id ?? null, containerId, response });
+    } catch (error) {
+      error.containerId = containerId;
+      error.step = 'publish';
+      throw error;
+    }
+  }
+
+  // Read-back verification for a published post. Facebook post IDs are
+  // "<pageId>_<postId>"; Instagram/Threads media IDs are numeric.
+  async verifyMetaPost(surface, postId) {
+    const id = required(String(postId ?? ''), 'postId');
+    if (!/^[0-9]{1,32}(_[0-9]{1,32})?$/.test(id)) throw new TypeError(`invalid postId: ${id}`);
+    const fields = surface === 'facebookPage' ? 'id,message,created_time' : 'id,permalink';
+    const response = await this.#get(surface, id, fields);
+    return Object.freeze({ found: response?.id === id, remoteId: id, response });
   }
 
   async getFacebookPage(pageId) {
@@ -478,7 +799,7 @@ export class MetaAdapter {
   }
 
   getPersonalFacebookTimeline() {
-    throw new Error('unsupported: personal Facebook timelines are outside this MVP boundary');
+    throw new Error('unsupported: personal Facebook timelines are outside this plugin boundary');
   }
 
   getPersonalInstagramAccount() {

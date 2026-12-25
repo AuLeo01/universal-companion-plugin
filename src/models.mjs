@@ -58,7 +58,7 @@ export function createModelProvider({
   if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required');
 
   const provider = validated.model.provider;
-  const preset = PROVIDERS[provider];
+  const preset = Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : undefined;
   if (!preset) throw new TypeError(`unsupported model provider: ${provider}`);
   const modelName = validated.model.model;
   if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(modelName) || modelName.includes('..')) {

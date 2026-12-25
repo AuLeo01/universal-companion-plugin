@@ -1,7 +1,13 @@
 export const DEFAULT_CONFIG = Object.freeze({
+  // Writes are opt-in: readOnly/allowWrite/write.enabled must agree.
+  // The default is read-only; a host explicitly enabling writes chooses
+  // 'pending' (host confirms each draft) or 'auto' (dispatch on submit).
   readOnly: true,
   allowWrite: false,
   telemetry: false,
+  write: Object.freeze({ enabled: false, mode: 'pending' }),
+  circuitBreaker: Object.freeze({ failureThreshold: 3, cooldownMs: 900_000 }),
+  discovery: Object.freeze({ minScore: 0.5 }),
   schedule: Object.freeze({
     windows: Object.freeze([Object.freeze({ start: '20:00', end: '22:00' })]),
     skipChance: 0.2,
@@ -13,7 +19,16 @@ export const DEFAULT_CONFIG = Object.freeze({
     dailySearchLimit: 100,
     downloadOtherCaptions: false,
   }),
-  x: Object.freeze({ enabled: false, dailyBudgetUsd: 0, ownedReadsOnly: true, ownUserId: null }),
+  x: Object.freeze({
+    enabled: false,
+    dailyBudgetUsd: 0,
+    ownedReadsOnly: true,
+    ownUserId: null,
+    // Estimated per-write USD costs charged against the daily budget.
+    // Estimates only (not measured against a real account); hosts should
+    // set them to their plan's published write pricing.
+    writeCostsUsd: Object.freeze({ post: 0.01, reply: 0.01, like: 0.01 }),
+  }),
   meta: Object.freeze({
     facebookPage: true,
     instagramProfessional: true,
@@ -83,11 +98,46 @@ function deepFreeze(value) {
 export function validateConfig(config = DEFAULT_CONFIG) {
   requireObject(config, 'config');
   rejectUnknownKeys(config,
-    ['readOnly', 'allowWrite', 'telemetry', 'schedule', 'network', 'youtube', 'x', 'meta', 'model'],
+    ['readOnly', 'allowWrite', 'telemetry', 'write', 'circuitBreaker', 'discovery',
+      'schedule', 'network', 'youtube', 'x', 'meta', 'model'],
     'config');
-  if (config.readOnly !== true) throw new Error('MVP boundary: readOnly must remain true');
-  if (config.allowWrite !== false) throw new Error('MVP boundary: allowWrite must remain false');
-  if (config.telemetry !== false) throw new Error('MVP boundary: telemetry must remain false');
+  if (config.telemetry !== false) throw new Error('boundary: telemetry must remain false');
+  // Sections added in 0.2.0 may be omitted by 0.1.0-shaped configs; they
+  // default to writes disabled / default breaker / default discovery.
+  const writeInput = config.write === undefined
+    ? { enabled: config.allowWrite === true, mode: 'pending' }
+    : requireObject(config.write, 'write');
+  rejectUnknownKeys(writeInput, ['enabled', 'mode'], 'write');
+  const writeEnabled = requireBoolean(writeInput.enabled, 'write.enabled');
+  if (!['pending', 'auto'].includes(writeInput.mode)) {
+    throw new TypeError("write.mode must be 'pending' or 'auto'");
+  }
+  const write = { enabled: writeEnabled, mode: writeInput.mode };
+  // One opt-in, three spellings, no disagreement: a config that enables
+  // writes in one place and denies them in another is rejected outright.
+  if (config.allowWrite !== writeEnabled) {
+    throw new Error('boundary: allowWrite must match write.enabled (explicit write opt-in)');
+  }
+  if (config.readOnly !== !writeEnabled) {
+    throw new Error('boundary: readOnly must be the inverse of write.enabled');
+  }
+  const breakerInput = config.circuitBreaker === undefined
+    ? { ...DEFAULT_CONFIG.circuitBreaker }
+    : requireObject(config.circuitBreaker, 'circuitBreaker');
+  rejectUnknownKeys(breakerInput, ['failureThreshold', 'cooldownMs'], 'circuitBreaker');
+  const circuitBreaker = {
+    failureThreshold: requireNumber(breakerInput.failureThreshold,
+      'circuitBreaker.failureThreshold', { integer: true, min: 1, max: 100 }),
+    cooldownMs: requireNumber(breakerInput.cooldownMs,
+      'circuitBreaker.cooldownMs', { integer: true, min: 1_000, max: 86_400_000 }),
+  };
+  const discoveryInput = config.discovery === undefined
+    ? { ...DEFAULT_CONFIG.discovery }
+    : requireObject(config.discovery, 'discovery');
+  rejectUnknownKeys(discoveryInput, ['minScore'], 'discovery');
+  const discovery = {
+    minScore: requireNumber(discoveryInput.minScore, 'discovery.minScore', { min: 0, max: 100 }),
+  };
 
   const scheduleInput = requireObject(config.schedule, 'schedule');
   rejectUnknownKeys(scheduleInput, ['windows', 'skipChance'], 'schedule');
@@ -122,7 +172,7 @@ export function validateConfig(config = DEFAULT_CONFIG) {
   rejectUnknownKeys(youtubeInput,
     ['enabled', 'dailyUnitLimit', 'dailySearchLimit', 'downloadOtherCaptions'], 'youtube');
   if (youtubeInput.downloadOtherCaptions !== false) {
-    throw new Error('MVP boundary: downloading other users captions is unsupported');
+    throw new Error('boundary: downloading other users captions is unsupported');
   }
   const youtube = {
     enabled: requireBoolean(youtubeInput.enabled, 'youtube.enabled'),
@@ -134,7 +184,7 @@ export function validateConfig(config = DEFAULT_CONFIG) {
   };
 
   const xInput = requireObject(config.x, 'x');
-  rejectUnknownKeys(xInput, ['enabled', 'dailyBudgetUsd', 'ownedReadsOnly', 'ownUserId'], 'x');
+  rejectUnknownKeys(xInput, ['enabled', 'dailyBudgetUsd', 'ownedReadsOnly', 'ownUserId', 'writeCostsUsd'], 'x');
   const xEnabled = requireBoolean(xInput.enabled, 'x.enabled');
   const dailyBudgetUsd = requireNumber(xInput.dailyBudgetUsd, 'x.dailyBudgetUsd',
     { min: 0, max: 1_000_000 });
@@ -146,18 +196,28 @@ export function validateConfig(config = DEFAULT_CONFIG) {
     }
     ownUserId = xInput.ownUserId;
   }
+  const writeCostsInput = xInput.writeCostsUsd === undefined
+    ? { ...DEFAULT_CONFIG.x.writeCostsUsd }
+    : requireObject(xInput.writeCostsUsd, 'x.writeCostsUsd');
+  rejectUnknownKeys(writeCostsInput, ['post', 'reply', 'like'], 'x.writeCostsUsd');
+  const writeCostsUsd = {
+    post: requireNumber(writeCostsInput.post, 'x.writeCostsUsd.post', { min: 0, max: 1_000 }),
+    reply: requireNumber(writeCostsInput.reply, 'x.writeCostsUsd.reply', { min: 0, max: 1_000 }),
+    like: requireNumber(writeCostsInput.like, 'x.writeCostsUsd.like', { min: 0, max: 1_000 }),
+  };
   const x = {
     enabled: xEnabled,
     dailyBudgetUsd,
     ownedReadsOnly: requireBoolean(xInput.ownedReadsOnly, 'x.ownedReadsOnly'),
     ownUserId,
+    writeCostsUsd,
   };
 
   const metaInput = requireObject(config.meta, 'meta');
   rejectUnknownKeys(metaInput,
     ['facebookPage', 'instagramProfessional', 'threads', 'personalAccounts', 'graphVersion'], 'meta');
   if (metaInput.personalAccounts !== false) {
-    throw new Error('MVP boundary: Meta personal accounts are unsupported');
+    throw new Error('boundary: Meta personal accounts are unsupported');
   }
   if (typeof metaInput.graphVersion !== 'string'
       || !/^v\d{1,3}\.\d{1,3}$/.test(metaInput.graphVersion)) {
@@ -193,9 +253,12 @@ export function validateConfig(config = DEFAULT_CONFIG) {
   };
 
   return deepFreeze({
-    readOnly: true,
-    allowWrite: false,
+    readOnly: !writeEnabled,
+    allowWrite: writeEnabled,
     telemetry: false,
+    write,
+    circuitBreaker,
+    discovery,
     schedule: { windows, skipChance },
     network,
     youtube,
@@ -212,13 +275,49 @@ export function mergeConfig(overrides = {}) {
     if (value === undefined) return {};
     return requireObject(value, name);
   };
+  // Write opt-in may be spelled as allowWrite, readOnly, or write.enabled;
+  // mergeConfig rejects disagreement among provided spellings, then syncs.
+  const writeOverrides = section('write');
+  for (const key of ['allowWrite', 'readOnly']) {
+    if (overrides[key] !== undefined && typeof overrides[key] !== 'boolean') {
+      throw new TypeError(`${key} must be a boolean`);
+    }
+  }
+  if (writeOverrides.enabled !== undefined && typeof writeOverrides.enabled !== 'boolean') {
+    throw new TypeError('write.enabled must be a boolean');
+  }
+  // Every spelling the caller actually provided must agree; a silent
+  // priority order would let { allowWrite: false, write: { enabled: true } }
+  // turn writes on despite an explicit denial.
+  const provided = [];
+  if (typeof overrides.readOnly === 'boolean') provided.push(!overrides.readOnly);
+  if (typeof overrides.allowWrite === 'boolean') provided.push(overrides.allowWrite);
+  if (typeof writeOverrides.enabled === 'boolean') provided.push(writeOverrides.enabled);
+  if (provided.some((value) => value !== provided[0])) {
+    throw new Error(
+      'boundary: readOnly, allowWrite, and write.enabled must agree (explicit write opt-in)');
+  }
+  const writeEnabled = provided.length > 0 ? provided[0] : DEFAULT_CONFIG.write.enabled;
+  const xOverrides = section('x');
   const merged = {
     ...DEFAULT_CONFIG,
     ...overrides,
+    readOnly: !writeEnabled,
+    allowWrite: writeEnabled,
+    write: { ...DEFAULT_CONFIG.write, ...writeOverrides, enabled: writeEnabled },
+    circuitBreaker: { ...DEFAULT_CONFIG.circuitBreaker, ...section('circuitBreaker') },
+    discovery: { ...DEFAULT_CONFIG.discovery, ...section('discovery') },
     schedule: { ...DEFAULT_CONFIG.schedule, ...section('schedule') },
     network: { ...DEFAULT_CONFIG.network, ...section('network') },
     youtube: { ...DEFAULT_CONFIG.youtube, ...section('youtube') },
-    x: { ...DEFAULT_CONFIG.x, ...section('x') },
+    x: {
+      ...DEFAULT_CONFIG.x, ...xOverrides,
+      writeCostsUsd: {
+        ...DEFAULT_CONFIG.x.writeCostsUsd,
+        ...(xOverrides.writeCostsUsd === undefined
+          ? {} : requireObject(xOverrides.writeCostsUsd, 'x.writeCostsUsd')),
+      },
+    },
     meta: { ...DEFAULT_CONFIG.meta, ...section('meta') },
     model: { ...DEFAULT_CONFIG.model, ...section('model') },
   };

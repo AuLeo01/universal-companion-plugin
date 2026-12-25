@@ -1,17 +1,24 @@
 import { MetaAdapter, XAdapter, YouTubeAdapter } from './adapters.mjs';
+import { createCircuitBreakers } from './circuit.mjs';
 import { mergeConfig } from './config.mjs';
 import { DiaryBook, MemoryStore, MoodState, SafetyGate, Schedule, ShareDesire, prepareOutboundShare } from './core.mjs';
+import { DiscoveryPipeline } from './discovery.mjs';
 import { FileQuotaStore, SchedulerHost, StateStore } from './host.mjs';
 import { createModelProvider } from './models.mjs';
+import { validatePersona } from './persona.mjs';
+import { WriteJournal, WriteService, writeJournalView } from './writes.mjs';
 
 /**
- * Create a companion. Without `stateDir` everything stays in-process, as in
- * the original MVP. With `stateDir`, memory/diary/mood/share-desire persist
- * to `<stateDir>/state.json` (auto-saved on every mutation), YouTube/X quota
+ * Create a companion. Without `stateDir` everything stays in-process.
+ * With `stateDir`, memory/diary/mood/share-desire, the write journal, the
+ * circuit breakers, and discovery seen-history persist to
+ * `<stateDir>/state.json` (auto-saved on every mutation), YouTube/X quota
  * ledgers move to the cross-process `<stateDir>/quota.json`, and an
  * `onWake` callback additionally creates a SchedulerHost (not started until
  * the host calls `scheduler.start()`). Credentials are runtime-only and are
- * never written to the state directory.
+ * never written to the state directory. Platform writes additionally
+ * require the host's explicit opt-in (config.write.enabled); the default
+ * companion is read-only.
  */
 export function createUniversalCompanion({
   config: configOverrides = {},
@@ -23,6 +30,8 @@ export function createUniversalCompanion({
   onSchedulerError = null,
   schedulerTimers = {},
   random = Math.random,
+  persona: personaInput = null,
+  discoverySources = [],
 } = {}) {
   if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
     throw new TypeError('credentials must be an object');
@@ -32,6 +41,11 @@ export function createUniversalCompanion({
   if (onWake !== null && typeof onWake !== 'function') throw new TypeError('onWake must be a function');
   const config = mergeConfig(configOverrides);
   const safetyGate = new SafetyGate({ allowWrite: config.allowWrite });
+  const persona = personaInput === null ? null
+    : validatePersona(personaInput, { safetyGate });
+  const circuitBreakers = createCircuitBreakers({
+    config, now: () => now().getTime(), onChange: () => saveState(),
+  });
 
   const stateStore = stateDir === null ? null : new StateStore({ directory: stateDir, now });
   const quotaStore = stateDir === null ? null : new FileQuotaStore({ directory: stateDir, now });
@@ -42,6 +56,17 @@ export function createUniversalCompanion({
   const schedule = new Schedule(config.schedule);
   const mood = new MoodState({ now: now().getTime(), onChange: () => saveState() });
   const shareDesire = new ShareDesire({ onChange: () => saveState() });
+  const writeJournal = new WriteJournal({ safetyGate, now, onChange: () => saveState() });
+  const discovery = new DiscoveryPipeline({
+    sources: discoverySources,
+    persona,
+    minScore: config.discovery.minScore,
+    shareDesire,
+    mood,
+    safetyGate,
+    now,
+    onChange: () => saveState(),
+  });
 
   function snapshotState() {
     return {
@@ -49,6 +74,10 @@ export function createUniversalCompanion({
       diary: diary.snapshot(),
       mood: mood.snapshot(),
       shareDesire: shareDesire.snapshot(),
+      writes: writeJournal.snapshot(),
+      circuitBreakers: Object.fromEntries(
+        Object.entries(circuitBreakers).map(([platform, breaker]) => [platform, breaker.snapshot()])),
+      discovery: discovery.snapshot(),
     };
   }
 
@@ -67,6 +96,21 @@ export function createUniversalCompanion({
         diary.restore(payload.diary);
         mood.restore(payload.mood);
         shareDesire.restore(payload.shareDesire);
+        // Fields added in 0.2.0: state files written by 0.1.0 lack them
+        // and restore to empty journal / closed breakers / no seen history.
+        if (payload.writes !== undefined) writeJournal.restore(payload.writes);
+        if (payload.circuitBreakers !== undefined) {
+          if (!payload.circuitBreakers || typeof payload.circuitBreakers !== 'object'
+              || Array.isArray(payload.circuitBreakers)) {
+            throw new TypeError('circuitBreakers state must be an object');
+          }
+          for (const [platform, breaker] of Object.entries(circuitBreakers)) {
+            if (payload.circuitBreakers[platform] !== undefined) {
+              breaker.restore(payload.circuitBreakers[platform]);
+            }
+          }
+        }
+        if (payload.discovery !== undefined) discovery.restore(payload.discovery);
       } finally {
         restoring = false;
       }
@@ -76,16 +120,22 @@ export function createUniversalCompanion({
   const youtube = config.youtube.enabled
     ? new YouTubeAdapter({
       apiKey: credentials.youtubeApiKey, fetchImpl, config, safetyGate, now, quotaStore,
+      accessToken: credentials.youtubeAccessToken ?? null,
+      circuitBreaker: circuitBreakers.youtube,
     })
     : null;
   const x = config.x.enabled
     ? new XAdapter({
       bearerToken: credentials.xBearerToken, fetchImpl, config, safetyGate, now, quotaStore,
+      circuitBreaker: circuitBreakers.x,
     })
     : null;
   const metaEnabled = config.meta.facebookPage || config.meta.instagramProfessional || config.meta.threads;
   const meta = metaEnabled
-    ? new MetaAdapter({ accessToken: credentials.metaAccessToken, fetchImpl, config, safetyGate })
+    ? new MetaAdapter({
+      accessToken: credentials.metaAccessToken, fetchImpl, config, safetyGate,
+      circuitBreaker: circuitBreakers.meta,
+    })
     : null;
   const model = config.model.provider
     ? createModelProvider({
@@ -110,14 +160,29 @@ export function createUniversalCompanion({
     ...(pollMs ? { pollMs } : {}),
   });
 
+  const writes = new WriteService({
+    config,
+    safetyGate,
+    adapters: { youtube, x, meta },
+    circuitBreakers,
+    journal: writeJournal,
+    now,
+  });
+
   return Object.freeze({
     config,
     safetyGate,
+    persona,
     memory,
     diary,
     schedule,
     mood,
     shareDesire,
+    writes,
+    // Read-only inspection view; write semantics go through `writes`.
+    writeJournal: writeJournalView(writeJournal),
+    circuitBreakers,
+    discovery,
     youtube,
     x,
     meta,

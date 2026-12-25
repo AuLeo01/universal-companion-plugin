@@ -14,7 +14,7 @@ host's responsibility and are not inspected.
 
 | File | Contents |
 | --- | --- |
-| `state.json` | Companion state: memory, diaries, mood, share desire |
+| `state.json` | Companion state: memory, diaries, mood, share desire, write journal, circuit breakers, discovery history |
 | `quota.json` | YouTube and X quota ledgers, keyed by credential fingerprint |
 | `quota.lock` | Transient advisory lock file; exists only during a quota update |
 | `state.json.corrupt-<timestamp>-<random>` | Quarantined corrupt state, created only on explicit request |
@@ -68,7 +68,25 @@ Both JSON files share one envelope:
     "private": [ { "text": "...", "source": { }, "createdAt": "..." } ]
   },
   "mood": { "value": 0.0, "halfLifeHours": 16, "updatedAt": 0 },
-  "shareDesire": { "threshold": 1, "cooldownMs": 360000, "score": 0, "lastSharedAt": 0 }
+  "shareDesire": { "threshold": 1, "cooldownMs": 360000, "score": 0, "lastSharedAt": 0 },
+  "writes": { "records": [
+    { "id": "write-<uuid>", "platform": "threads", "action": "post",
+      "text": "...", "targetId": null, "accountId": "123", "imageUrl": null,
+      "status": "pending", "remoteId": null, "containerId": null,
+      "error": null, "verification": null,
+      "createdAt": "...", "updatedAt": "..." }
+  ] },
+  "circuitBreakers": {
+    "youtube": { "platform": "youtube", "state": "closed",
+      "consecutiveFailures": 0, "openedAtMs": null, "retryAtMs": null,
+      "lastFailureStatus": null },
+    "x": { "platform": "x", "state": "closed", "consecutiveFailures": 0,
+      "openedAtMs": null, "retryAtMs": null, "lastFailureStatus": null },
+    "meta": { "platform": "meta", "state": "closed",
+      "consecutiveFailures": 0, "openedAtMs": null, "retryAtMs": null,
+      "lastFailureStatus": null }
+  },
+  "discovery": { "seen": ["youtube:video-1", "title:normalized title"] }
 }
 ```
 
@@ -82,6 +100,16 @@ Rules:
 - Mood `value` stays within `[-1, 1]`; share-desire values stay within the
   ranges the in-process classes enforce.
 - The factory auto-saves after every mutation when `stateDir` is set.
+- Write journal records carry only SafetyGate-checked text and platform
+  IDs, never credentials. A record persisted as `dispatching` means the
+  process stopped mid-request; on load it is restored as `unknown` and
+  is never auto-resent (see `docs/write/platform-writes.md`).
+- Circuit breaker state persists so a restart does not clear an active
+  cooldown. A half-open probe in flight at shutdown is not resumed.
+- Discovery `seen` keys are `platform:id` and normalized-title keys.
+- `writes`, `circuitBreakers`, and `discovery` were added in 0.2.0
+  within schema version 1: state files written by 0.1.0 lack them and
+  load with an empty journal, closed breakers, and no seen history.
 
 ## Quota payload (`quota.json`)
 
@@ -192,7 +220,7 @@ Rules:
 本文件定義宿主整合層寫入磁碟的內容、格式與損壞處理方式，是陪伴核心與
 提供狀態目錄（`stateDir`）的宿主程序之間的契約。
 
-- **檔案**：狀態目錄內有 `state.json`（記憶、日記、心情、分享欲）、
+- **檔案**：狀態目錄內有 `state.json`（記憶、日記、心情、分享欲、寫入紀錄、熔斷狀態、發現歷史）、
   `quota.json`（YouTube／X 配額帳本，以憑據 SHA-256 指紋為鍵）、
   `quota.lock`（暫時鎖檔）。目錄權限 `0700`、檔案 `0600`；狀態目錄
   本身、`state.json`、`quota.json` 若為符號連結一律拒絕，上層路徑
@@ -202,6 +230,11 @@ Rules:
   schema 版本（目前皆為 1），其他版本直接拒絕。
 - **載入驗證**：記憶與日記在載入時會重新通過安全閘門與來源規則驗證，
   手工竄改塞入的秘密或無來源內容會被拒絕，不會被信任。
+- **寫入與熔斷**：寫入紀錄只含過 SafetyGate 的文字與平台 ID，不含憑據；
+  落盤為 `dispatching` 表示派送中程序中斷，載入時還原為 `unknown` 且永不
+  自動重發。熔斷狀態落盤，重啟不清除冷卻；半開探測不跨重啟續跑。
+  `writes`／`circuitBreakers`／`discovery` 為 0.2.0 在 schema v1 內新增
+  欄位，0.1.0 舊檔缺欄位時以空紀錄／熔斷關閉／無歷史載入。
 - **配額語意**：YouTube 以美西日期重置，只有嚴格更新的日期才重置，
   日期倒退不重置新帳本、倒退日期的花費直接拒絕；帳本形狀與數值
   每次載入都驗證（非負整數、真實日期），畸形或負值視為損壞。

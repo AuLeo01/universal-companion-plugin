@@ -465,6 +465,15 @@ const SECRET_PATTERNS = [
   /(?:^|[\s"'(])~\/[^\s"')]+/,
 ];
 
+
+// Pre-dispatch refusal: nothing was sent, so write callers classify this
+// as a definite 'failed', never 'unknown'.
+function localRefusal(message) {
+  const error = new Error(message);
+  error.kind = 'local-refusal';
+  return error;
+}
+
 export class SafetyGate {
   #allowWrite;
   constructor({ allowWrite = false } = {}) {
@@ -476,19 +485,33 @@ export class SafetyGate {
     // Also test the repeatedly percent-decoded form so double-encoded
     // credential parameters cannot slip past the patterns.
     const decoded = repeatedlyDecode(text);
-    if (SECRET_PATTERNS.some((pattern) => pattern.test(text) || pattern.test(decoded))) {
-      throw new Error('blocked: possible secret or local path in outbound text');
+    // Zero-width/format characters can split a secret keyword past the
+    // patterns (e.g. "tok\u200ben: ..."); test a stripped form too. The
+    // original text is returned unchanged when it passes.
+    const stripped = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '');
+    const strippedDecoded = repeatedlyDecode(stripped);
+    if (SECRET_PATTERNS.some((pattern) => pattern.test(text) || pattern.test(decoded)
+        || pattern.test(stripped) || pattern.test(strippedDecoded))) {
+      throw localRefusal('blocked: possible secret or local path in outbound text');
     }
     return text;
   }
   authorize({ action, approval = null } = {}) {
     const normalized = requireText(action, 'action').toLowerCase();
     if (normalized === 'read') return true;
-    if (!this.#allowWrite) throw new Error('blocked: writes are disabled by default');
-    const approvedAction = typeof approval?.action === 'string'
-      ? approval.action.trim().toLowerCase() : null;
-    if (!approval || approval.explicit !== true || approvedAction !== normalized) {
-      throw new Error('blocked: explicit per-action approval is required');
+    // The host's write opt-in (config write.enabled) is the authorization.
+    // Once enabled there is no per-action approval wall: the host chooses
+    // pending-draft confirmation or auto dispatch in config.write.mode.
+    // A caller-supplied approval object can never substitute for opt-in.
+    if (!this.#allowWrite) {
+      throw localRefusal('blocked: writes are disabled (host write opt-in required)');
+    }
+    if (approval !== null && approval !== undefined) {
+      const approvedAction = typeof approval?.action === 'string'
+        ? approval.action.trim().toLowerCase() : null;
+      if (approval.explicit !== true || approvedAction !== normalized) {
+        throw localRefusal('blocked: supplied approval does not match the action');
+      }
     }
     return true;
   }

@@ -25,6 +25,50 @@ export function isLoopbackHostname(hostname) {
     || LOCAL_HOSTS.has(normalizeHostname(hostname));
 }
 
+// Loopback / private / link-local / multicast IP literals and localhost
+// names. Used for host-supplied media URLs that a platform will fetch
+// server-side: they must never point at internal addresses.
+export function isPrivateOrLoopbackHostname(hostname) {
+  const host = normalizeHostname(hostname);
+  if (isLoopbackHostname(host) || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    return a === 0 || a === 10 || a === 127 || a >= 224
+      || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19))
+      || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d, 0:0:0:0:0:ffff:a.b.c.d). The URL
+    // parser normalizes the dotted form to hex groups ([::ffff:7f00:1]),
+    // so decode both spellings back to IPv4 and judge that address.
+    const mapped = /^(?:::|(?:0{1,4}:){5})ffff:(.+)$/.exec(host);
+    if (mapped) {
+      const rest = mapped[1];
+      if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rest)) {
+        return isPrivateOrLoopbackHostname(rest);
+      }
+      const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
+      if (hex) {
+        const hi = parseInt(hex[1], 16);
+        const lo = parseInt(hex[2], 16);
+        return isPrivateOrLoopbackHostname(
+          `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+      }
+      return true; // malformed mapped form: refuse rather than guess
+    }
+    const first = parseInt(host.split(':')[0] || '0', 16);
+    return (first >= 0xfe80 && first <= 0xfebf) // link-local fe80::/10
+      || (first >= 0xfc00 && first <= 0xfdff) // unique-local fc00::/7
+      || first >= 0xff00; // multicast ff00::/8
+  }
+  return false;
+}
+
 export function assertAllowedUrl(input, { allowLocalhost = false } = {}) {
   const url = new URL(input);
   if (url.username || url.password) throw new Error('blocked: URL userinfo is not allowed');
@@ -48,7 +92,7 @@ function chunkToBytes(chunk) {
   if (ArrayBuffer.isView(chunk)) {
     return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
   }
-  throw new TypeError('response stream chunk is not binary data');
+  throw invalidResponse('response stream chunk is not binary data');
 }
 
 async function cancelBody(response) {
@@ -59,17 +103,24 @@ async function cancelBody(response) {
   }
 }
 
+// Every response-stage failure (oversized/unreadable/malformed body) is
+// an 'invalid-response': the request may already have been accepted, so
+// write callers must classify it as unknown, never as a definite failure.
+function invalidResponse(message, status = null) {
+  return new TransportError(message, { kind: 'invalid-response', status });
+}
+
 async function readLimitedText(response, maxResponseBytes, signal) {
   const declaredHeader = response.headers?.get?.('content-length');
   if (declaredHeader !== null && declaredHeader !== undefined) {
     const declared = Number(declaredHeader);
     if (!Number.isInteger(declared) || declared < 0) {
       await cancelBody(response);
-      throw new TypeError('response content-length is invalid');
+      throw invalidResponse('response content-length is invalid', response.status ?? null);
     }
     if (declared > maxResponseBytes) {
       await cancelBody(response);
-      throw new Error('blocked: response exceeds maximum size');
+      throw invalidResponse('blocked: response exceeds maximum size', response.status ?? null);
     }
   }
   if (response.body && typeof response.body.getReader === 'function') {
@@ -80,9 +131,16 @@ async function readLimitedText(response, maxResponseBytes, signal) {
       const chunks = [];
       let total = 0;
       for (;;) {
-        const result = await reader.read();
+        let result;
+        try {
+          result = await reader.read();
+        } catch (error) {
+          if (error instanceof TransportError) throw error;
+          throw invalidResponse(
+            `response stream read failed (${error?.name ?? 'Error'})`, response.status ?? null);
+        }
         if (!result || typeof result !== 'object') {
-          throw new TypeError('response stream read result is invalid');
+          throw invalidResponse('response stream read result is invalid', response.status ?? null);
         }
         const { done, value } = result;
         if (done) break;
@@ -90,7 +148,7 @@ async function readLimitedText(response, maxResponseBytes, signal) {
         total += bytes.byteLength;
         if (total > maxResponseBytes) {
           await reader.cancel().catch(() => {});
-          throw new Error('blocked: response exceeds maximum size');
+          throw invalidResponse('blocked: response exceeds maximum size', response.status ?? null);
         }
         chunks.push(bytes);
       }
@@ -110,28 +168,41 @@ async function readLimitedText(response, maxResponseBytes, signal) {
     }
   }
   if (typeof response.text === 'function') {
-    const text = await response.text();
-    if (typeof text !== 'string') throw new TypeError('response text is not a string');
+    let text;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (error instanceof TransportError) throw error;
+      throw invalidResponse(
+        `response body read failed (${error?.name ?? 'Error'})`, response.status ?? null);
+    }
+    if (typeof text !== 'string') throw invalidResponse('response text is not a string', response.status ?? null);
     if (new TextEncoder().encode(text).byteLength > maxResponseBytes) {
-      throw new Error('blocked: response exceeds maximum size');
+      throw invalidResponse('blocked: response exceeds maximum size', response.status ?? null);
     }
     return text;
   }
   if (typeof response.json === 'function') {
-    const value = await response.json();
+    let value;
+    try {
+      value = await response.json();
+    } catch (error) {
+      if (error instanceof TransportError) throw error;
+      throw invalidResponse('request failed: response is not valid JSON', response.status ?? null);
+    }
     let text;
     try {
       text = JSON.stringify(value);
     } catch {
-      throw new Error('request failed: response is not valid JSON');
+      throw invalidResponse('request failed: response is not valid JSON', response.status ?? null);
     }
-    if (typeof text !== 'string') throw new Error('request failed: response is not valid JSON');
+    if (typeof text !== 'string') throw invalidResponse('request failed: response is not valid JSON', response.status ?? null);
     if (new TextEncoder().encode(text).byteLength > maxResponseBytes) {
-      throw new Error('blocked: response exceeds maximum size');
+      throw invalidResponse('blocked: response exceeds maximum size', response.status ?? null);
     }
     return text;
   }
-  throw new TypeError('response body is not readable');
+  throw invalidResponse('response body is not readable', response.status ?? null);
 }
 
 const FORBIDDEN_HEADERS = new Set([
@@ -160,10 +231,39 @@ function validateHeaders(headers) {
   return validated;
 }
 
+export class TransportError extends Error {
+  // kind: 'http' (platform answered; status set), 'timeout', 'network',
+  // 'invalid-response' (response-stage failure), or 'local-refusal'
+  // (pre-dispatch refusal; nothing was sent). Write callers use this to tell a definite rejection
+  // (4xx) from an uncertain outcome (timeout/network/5xx/bad body), which
+  // must be recorded as unknown and never auto-retried.
+  constructor(message, { kind, status = null, retryAfterMs = null } = {}) {
+    super(message);
+    this.name = 'TransportError';
+    this.kind = kind;
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function parseRetryAfterMs(response) {
+  const raw = response.headers?.get?.('retry-after');
+  if (raw === null || raw === undefined) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 86_400_000);
+  const at = Date.parse(raw);
+  if (!Number.isNaN(at)) return Math.max(0, Math.min(at - Date.now(), 86_400_000));
+  return null;
+}
+
 /**
  * Internal transport used by adapters and the model provider. It is not
  * re-exported from the package entry point; the public fetchJson below is
- * GET-only so it cannot be used to write through the allowlist.
+ * GET-only so it cannot be used to write through the allowlist. Write
+ * methods (POST/PUT/DELETE) exist here only for the opt-in platform write
+ * adapters and model calls: same exact-host allowlist, userinfo and
+ * non-standard-port rejection, header whitelist, request-body size limit,
+ * timeout, and response-size limit as reads.
  */
 export async function fetchJsonWithMethod(url, {
   fetchImpl = globalThis.fetch,
@@ -173,6 +273,7 @@ export async function fetchJsonWithMethod(url, {
   body = undefined,
   timeoutMs = 10_000,
   maxResponseBytes = 1_048_576,
+  maxRequestBytes = 1_048_576,
 } = {}) {
   const checked = assertAllowedUrl(url, { allowLocalhost });
   if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required');
@@ -182,10 +283,22 @@ export async function fetchJsonWithMethod(url, {
   if (!Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0 || maxResponseBytes > 10_485_760) {
     throw new TypeError('maxResponseBytes must be a positive integer no greater than 10485760');
   }
-  if (!['GET', 'POST'].includes(method)) throw new TypeError(`unsupported method: ${method}`);
+  if (!Number.isInteger(maxRequestBytes) || maxRequestBytes <= 0 || maxRequestBytes > 10_485_760) {
+    throw new TypeError('maxRequestBytes must be a positive integer no greater than 10485760');
+  }
+  if (!['GET', 'POST', 'PUT', 'DELETE'].includes(method)) {
+    throw new TypeError(`unsupported method: ${method}`);
+  }
   if (method === 'GET' && body !== undefined) throw new TypeError('GET requests must not carry a body');
   if (body !== undefined && typeof body !== 'string' && !(body instanceof Uint8Array)) {
     throw new TypeError('request body must be a string or Uint8Array');
+  }
+  if (body !== undefined) {
+    const bodyBytes = typeof body === 'string'
+      ? new TextEncoder().encode(body).byteLength : body.byteLength;
+    if (bodyBytes > maxRequestBytes) {
+      throw new Error('blocked: request body exceeds maximum size');
+    }
   }
   const validatedHeaders = validateHeaders(headers);
 
@@ -194,34 +307,49 @@ export async function fetchJsonWithMethod(url, {
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new Error(`request timed out after ${timeoutMs}ms`));
+      reject(new TransportError(`request timed out after ${timeoutMs}ms`, { kind: 'timeout' }));
     }, timeoutMs);
   });
   try {
     const operation = (async () => {
       // Pass the checked URL as a string so a fetch implementation cannot
       // mutate the destination after the allowlist check.
-      const response = await fetchImpl(checked.href, {
-        method,
-        headers: { accept: 'application/json', ...validatedHeaders },
-        body,
-        redirect: 'error',
-        signal: controller.signal,
-      });
+      let response;
+      try {
+        response = await fetchImpl(checked.href, {
+          method,
+          headers: { accept: 'application/json', ...validatedHeaders },
+          body,
+          redirect: 'error',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error instanceof TransportError) throw error;
+        throw new TransportError(
+          `request failed: network error (${error?.name ?? 'Error'})`, { kind: 'network' });
+      }
       if (!response || typeof response !== 'object'
           || typeof response.ok !== 'boolean'
           || !Number.isInteger(response.status)) {
-        throw new TypeError('fetch implementation returned an invalid response');
+        throw invalidResponse('fetch implementation returned an invalid response');
       }
       if (!response.ok) {
+        const retryAfterMs = parseRetryAfterMs(response);
         await cancelBody(response);
-        throw new Error(`request failed: HTTP ${response.status}`);
+        throw new TransportError(`request failed: HTTP ${response.status}`, {
+          kind: 'http', status: response.status, retryAfterMs,
+        });
       }
+      // Some official write endpoints (for example YouTube videos.rate)
+      // answer 204 with no body; that is a definite success, not bad JSON.
+      if (response.status === 204) return null;
       const text = await readLimitedText(response, maxResponseBytes, controller.signal);
+      if (text.trim() === '') return null;
       try {
         return JSON.parse(text);
       } catch {
-        throw new Error('request failed: response is not valid JSON');
+        throw new TransportError('request failed: response is not valid JSON',
+          { kind: 'invalid-response', status: response.status });
       }
     })();
     return await Promise.race([operation, timeout]);
