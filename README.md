@@ -80,3 +80,87 @@ Future adoption requirements are in
 
 Code is licensed under the MIT License. The charter text is licensed under
 CC BY 4.0. See `LICENSE` and `NOTICE.md`.
+
+---
+
+## 繁體中文說明
+
+### 通用版陪伴插件
+
+以唯讀優先的通用陪伴插件核心，適用於台灣及其他可使用 YouTube、X 與
+Meta 官方 API 的地區。
+
+這個 MVP 提供小而可測試的核心，以及官方 API 轉接器介面。它不會發文、
+不會傳送訊息、不爬取網站、不使用瀏覽器 cookie，也不包含遙測。
+
+### 包含功能
+
+- 作息時段與跳過機率
+- 有來源佐證的記憶
+- 公開日記與私人日記分離
+- 心情衰減，以及分享欲門檻與冷卻
+- 安全閘門：允許讀取，寫入預設停用
+- YouTube Data API 唯讀轉接器
+- X API 唯讀轉接器，預設停用，具每日美元預算與經 API 驗證的
+  自有讀取身分
+- Meta 唯讀轉接器，支援 Facebook 粉絲專頁、Instagram 商業／創作者
+  帳號與 Threads
+- 模型供應商抽象層，支援 OpenAI、Anthropic、Gemini 與本機
+  OpenAI 相容端點
+- 精確主機連線允許清單，拒絕 userinfo 與非標準埠；公開的
+  `fetchJson` 輔助函式僅允許 GET，並採嚴格選項白名單
+  （不接受 headers、body 或 localhost 存取）
+- 深層凍結的設定快照，事後修改無法放寬限制
+- 程序內依憑據共享的配額帳本，跨轉接器實例共用
+- 網路逾時與回應大小限制
+- 工廠組裝強制設定與安全閘門貫穿轉接器、記憶、日記、模型呼叫與
+  對外分享
+- 零 runtime dependencies
+
+### 邊界
+
+- 不下載使用者無法編輯之影片的 YouTube 字幕。
+- X 在明確啟用並設定正數每日預算前保持停用。自有讀取計價與
+  `ownedReadsOnly` 執行，只信任 `verifyOwnIdentity()`（官方
+  `users/me` 端點）回傳的身分，絕不信任自行宣稱的
+  `config.x.ownUserId`；未驗證的讀取採保守計價，或在
+  `ownedReadsOnly` 為 true 時阻擋。預留結算落在預留當日（UTC），
+  已派送的請求即使失敗或逾時也計入預算。
+- 配額帳本在單一程序內依憑據共享。執行多個程序的宿主仍須集中
+  控管平台配額。
+- 模型供應商、模型、base URL 與自訂本機端點授權只來自
+  `config.model`；直接覆蓋參數會被拒絕，雲端 base path 必須與
+  供應商預設完全相同。
+- 不支援個人 Facebook 時間軸與個人 Instagram 帳號。
+- 憑據由宿主程序於執行時提供，絕不得提交到這個倉庫。
+- 核心預期在電腦或自架主機上執行；手機是遠端操作介面，不是
+  長時間背景執行的宿主。
+- 本 MVP 的記憶與日記是程序內實作。持久化、排程宿主、插件宿主
+  整合與人設系統尚未實作；這個倉庫是已審查的核心，不是可直接
+  安裝到特定宿主的插件。
+
+### 開發
+
+```sh
+npm test
+npm run check
+```
+
+需要 Node.js 22.13 或更新版本。沒有需要安裝的 runtime dependencies。
+
+### 基礎文件
+
+2235 文明憲章作為未來移植地基，收錄於
+[`docs/foundation/2235-civilization-charter.md`](docs/foundation/2235-civilization-charter.md)。
+它對這個倉庫的讀者可見，但目前**不**規範這個插件、不授予任何
+授權，也不取代目前的插件規則。
+
+目前規則在
+[`docs/governance/current-plugin-rules.md`](docs/governance/current-plugin-rules.md)。
+未來採用要求在
+[`docs/governance/future-adoption.md`](docs/governance/future-adoption.md)。
+
+### 授權
+
+程式碼採 MIT 授權。憲章文本採 CC BY 4.0 授權。詳見 `LICENSE`
+與 `NOTICE.md`。
