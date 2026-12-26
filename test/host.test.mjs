@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+
 import { SafetyGate, Schedule } from '../src/core.mjs';
 import {
   FileQuotaStore, SchedulerHost, StateCorruptionError, StateStore, withFileLock,
@@ -117,7 +117,9 @@ test('file quota store shares YouTube counters across instances and processes', 
     /daily unit limit/,
   );
   // A separate process spending against the same directory is accounted.
-  const hostModule = fileURLToPath(new URL('../src/host.mjs', import.meta.url));
+  // A file URL, not a filesystem path: on Windows a bare "D:\..." import
+  // specifier is parsed as the unsupported URL scheme "d:".
+  const hostModule = new URL('../src/host.mjs', import.meta.url).href;
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { FileQuotaStore } from ${JSON.stringify(hostModule)};
     const store = new FileQuotaStore({ directory: ${JSON.stringify(directory)} });
