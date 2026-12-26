@@ -4,7 +4,7 @@ import {
   chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   LocalCompanionHost, defaultStateDir, readLocalEnvironment, startLocalHost,
   writeLocalEnvironmentValue,
@@ -110,10 +110,17 @@ test('local environment helpers read only known names and update values privatel
 });
 
 test('default state directory follows the platform convention', () => {
-  assert.equal(defaultStateDir({ platform: 'linux', env: { UCP_STATE_DIR: '/tmp/custom' }, home: '/home/u' }), '/tmp/custom');
-  assert.match(defaultStateDir({ platform: 'linux', env: {}, home: '/home/u' }), /\.local\/share\/universal-companion$/);
-  assert.match(defaultStateDir({ platform: 'darwin', env: {}, home: '/Users/u' }), /Library\/Application Support\/UniversalCompanion$/);
-  assert.match(defaultStateDir({ platform: 'win32', env: {}, home: 'C:\\Users\\u' }), /UniversalCompanion$/);
+  const slashes = (value) => value.split('\\').join('/');
+  assert.equal(
+    defaultStateDir({ platform: 'linux', env: { UCP_STATE_DIR: '/tmp/custom' }, home: '/home/u' }),
+    resolve('/tmp/custom'),
+  );
+  assert.match(slashes(defaultStateDir({ platform: 'linux', env: {}, home: '/home/u' })),
+    /\.local\/share\/universal-companion$/);
+  assert.match(slashes(defaultStateDir({ platform: 'darwin', env: {}, home: '/Users/u' })),
+    /Library\/Application Support\/UniversalCompanion$/);
+  assert.match(slashes(defaultStateDir({ platform: 'win32', env: {}, home: 'C:\\Users\\u' })),
+    /UniversalCompanion$/);
 });
 
 test('chat and state survive a restart without storing model keys in state', async (t) => {
