@@ -15,8 +15,12 @@
     `Hello. World!`, `Good. News`, `Nice. Fun`, `Hello. Today`,
     `我學了 Hello. World`) remain allowed; a lowercase TLD after period+space
     (for example `hello. world`) is treated as domain-like and rejected.
-  - Tests and docs updated; local Linux ARM64 sandbox verification still passes
-    133/133 tests, and the new local commit is not pushed.
+  - Tests and docs updated; local Linux ARM64 sandbox verification passes
+    133/133 tests. Commit `7d64260` was pushed to `review/installer`; CI run
+    51999821836 passed all three jobs: Ubuntu and Windows succeeded on the
+    first run, while macOS was initially cancelled before starting for runner
+    capacity (not a test failure) and succeeded after re-running the failed
+    job (2026-12-26T20:06:50Z–20:07:38Z), giving overall conclusion success.
 - **Review sentence-period and word-form follow-up (behavior unchanged):**
   - `src/host/requests.mjs` separates explicit-link detection (a compact view)
     from bare-domain detection (a dot-normalized view that preserves ordinary
@@ -32,8 +36,8 @@
     `donor`/`donors`, `sponsoring`, `sponsorships`, `billings`, `paypals`,
     `venmos`, `kofis`, and `cashapps`; tests cover them and confirm ordinary
     English `pay` in a normal sentence is still allowed.
-  - Local Linux ARM64 sandbox verification now passes 133/133 tests; CI status
-    is unchanged and the new local commit is not pushed.
+  - Local Linux ARM64 sandbox verification passes 133/133 tests; this work
+    was later included in the pushed `7d64260` commit (see above).
 - **Review residual follow-up (Hangul fillers, common TLDs, word forms;
   behavior unchanged):**
   - `src/host/requests.mjs` removes Hangul fillers (U+115F, U+1160, U+3164,
@@ -179,19 +183,21 @@
   fixed low-entropy placeholder labels from a closed word list, or
   low-entropy values instead of matching a short substring or arbitrary
   alphanumeric label segments.
-- **CI and docs:** CI run 51950895518 on `main` `639313d` and run
-  51979383362 on `review/installer` `2c10fd4` passed Ubuntu, Windows, and
-  macOS. Run 51979648605 on `0c05a59` failed overall because the macOS job
-  was cancelled before starting due to runner capacity (Ubuntu and Windows
-  passed). The new local commit (round-three review fixes N1–N6 plus
-  N3/N5/N6 residual, Hangul-filler, common-TLD, word-form, sentence-period
-  spacing/separator, and doc fixes)
-  has not been pushed; its three-platform CI result is unconfirmed. Docs
-  state exact per-commit status and do not claim branch-tip CI passed.
+- **CI and docs:** CI run 51950895518 on `main` `639313d` passed Ubuntu,
+  Windows, and macOS. On `review/installer`, run 51979383362 on `2c10fd4`
+  also passed all three jobs. The branch HEAD `7d64260` was pushed to
+  `review/installer`; run 51999821836 passed all three jobs: Ubuntu and
+  Windows succeeded on the first run, while macOS was initially cancelled
+  before starting due to runner capacity (not a test failure) and succeeded
+  after re-running the failed job (2026-12-26T20:06:50Z–20:07:38Z), giving
+  overall conclusion success. Earlier run 51979648605 on `0c05a59` failed
+  overall because the macOS job was cancelled before starting for runner
+  capacity (Ubuntu and Windows passed). Docs state exact per-commit status.
+  This documentation-only update commit itself has not been run through CI.
   Local Linux ARM64 sandbox verification passed integrity, secret scan, and
   133/133 tests.
 - Still unverified: Windows/macOS native double-click and Gatekeeper,
-  three-platform CI for the new local commit (not pushed yet), real platform
+  three-platform CI for this documentation-only commit, real platform
   credentials/writes, real model connections, DNS rebinding/redirect residual
   risk, and real browser screenshots.
 
