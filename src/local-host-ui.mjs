@@ -1,15 +1,30 @@
 // Self-contained local web page for the minimal host. No external scripts,
 // fonts, images, or links are loaded; all API calls stay on this loopback
 // origin and carry the per-run token in a custom header.
-export function renderLocalHostHtml({ token }) {
-  const safeToken = JSON.stringify(String(token));
+// JSON embedded in a <script> block must not be able to close the element or
+// break the script parser. Escaping <, >, & and the two JavaScript line
+// separators keeps the value identical as a JSON string while preventing
+// "</script>" and similar sequences from ending the block early.
+export function safeInlineScriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function renderLocalHostHtml({ token, nonce = '' }) {
+  const safeToken = safeInlineScriptJson(String(token));
+  const safeNonce = String(nonce).replace(/[^A-Za-z0-9+/=_-]/g, '');
+  const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
   return `<!doctype html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>陪伴角色｜本機私人通道</title>
-<style>
+<style${nonceAttr}>
   :root { color-scheme: light dark; --bg: #f7f5f2; --card: #ffffff; --text: #24211d; --muted: #6f6a62; --line: #ddd7ce; --accent: #7b4b2a; --accent-2: #a8683d; --danger: #9b2c2c; }
   @media (prefers-color-scheme: dark) { :root { --bg: #181614; --card: #24211e; --text: #f2ede6; --muted: #b8afa3; --line: #3c3731; --accent: #e0a878; --accent-2: #f0be91; --danger: #ff9b9b; } }
   * { box-sizing: border-box; }
@@ -47,6 +62,10 @@ export function renderLocalHostHtml({ token }) {
   .foot { color: var(--muted); font-size: .8rem; margin-top: 16px; }
   .error { color: var(--danger); font-size: .88rem; min-height: 1.2em; margin-top: 6px; }
   .hidden { display: none !important; }
+  .summary { cursor: pointer; font-weight: 600; }
+  .spacer { height: 10px; }
+  .row.spaced { margin-top: 10px; }
+  .warning.spaced { margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -69,8 +88,8 @@ export function renderLocalHostHtml({ token }) {
   </section>
 
   <details class="card" open>
-    <summary style="cursor:pointer; font-weight:600;">模型與撒嬌設定</summary>
-    <div style="height:10px"></div>
+    <summary class="summary">模型與撒嬌設定</summary>
+    <div class="spacer"></div>
     <div class="row">
       <label>模型來源
         <select id="provider">
@@ -95,15 +114,15 @@ export function renderLocalHostHtml({ token }) {
         <input id="api-key" type="password" placeholder="留空表示不更改" autocomplete="off">
       </label>
     </div>
-    <div class="row" style="margin-top:10px;">
+    <div class="row spaced">
       <label class="check"><input id="sleep-request-enabled" type="checkbox"> 睡覺時撒嬌討食（獨立紀錄與冷卻）</label>
       <label class="check"><input id="daily-request-enabled" type="checkbox"> 平常互動時撒嬌討食（獨立紀錄與冷卻）</label>
     </div>
-    <div class="row" style="margin-top:10px;">
+    <div class="row spaced">
       <button id="save-settings" type="button">儲存設定</button>
       <span id="settings-message" class="hint"></span>
     </div>
-    <p class="hint warning" style="margin-top:12px;">費用提醒：本機模型免費、沒有額度，但需要你自己先安裝並開啟本機模型服務。雲端模型可能有免費額度；用完或超量時，服務商可能要求你付款。這個宿主不會替你綁卡，也不會自動扣款，請自行到服務商網站確認。</p>
+    <p class="hint warning spaced">費用提醒：本機模型免費、沒有額度，但需要你自己先安裝並開啟本機模型服務。雲端模型可能有免費額度；用完或超量時，服務商可能要求你付款。這個宿主不會替你綁卡，也不會自動扣款，請自行到服務商網站確認。</p>
   </details>
 
   <section class="card">
@@ -119,7 +138,7 @@ export function renderLocalHostHtml({ token }) {
 
   <p class="foot">發文預設關閉。狀態保存在這台電腦上，重開會接續。金鑰只在本機使用，不會出現在這個頁面或狀態檔。</p>
 </main>
-<script>
+<script${nonceAttr}>
 const TOKEN = ${safeToken};
 const $ = (id) => document.getElementById(id);
 let settingsSynced = false;

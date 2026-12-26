@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assertPublicHostname, assertPublicImageUrl, isPrivateOrLoopbackHostname, isPublicIpAddress,
+  assertPublicHostname, assertPublicImageUrl, canonicalPublicImageUrl,
+  isPrivateOrLoopbackHostname, isPublicIpAddress,
 } from '../src/allowlist.mjs';
 import { MetaAdapter } from '../src/adapters.mjs';
 import { createUniversalCompanion } from '../src/factory.mjs';
@@ -199,4 +200,93 @@ test('write service refuses private DNS before creating a journal record and rec
   assert.match(failed.error, /private\/loopback/);
   assert.equal(calls, 0);
   assert.equal(c.writes.get(pending.id).status, 'failed');
+});
+
+test('special-purpose IPv4 ranges and trailing-dot or leading-zero local spellings are refused', async () => {
+  for (const host of [
+    '192.88.99.1', '192.88.99.255', '192.31.196.1', '192.52.193.1', '192.175.48.1',
+    'localhost.', 'foo.localhost.', '012.0.0.1', '127.0.0.01', '0177.0.0.1',
+  ]) {
+    assert.equal(isPrivateOrLoopbackHostname(host), true, host);
+    assert.equal(isPublicIpAddress(host), false, host);
+  }
+  for (const host of ['8.8.8.8', '1.1.1.1', '93.184.216.34']) {
+    assert.equal(isPrivateOrLoopbackHostname(host), false, host);
+    assert.equal(isPublicIpAddress(host), true, host);
+  }
+  for (const address of ['192.88.99.1', '192.31.196.1', '192.52.193.1', '192.175.48.1']) {
+    await assert.rejects(
+      () => assertPublicHostname('images.example.com', { lookup: async () => [{ address, family: 4 }] }),
+      /private\/loopback/,
+    );
+  }
+});
+test('canonical image URLs refuse parser-differential characters and normalize the validated value', async () => {
+  assert.equal(
+    canonicalPublicImageUrl('https://IMAGES.EXAMPLE.COM/pic.jpg'),
+    'https://images.example.com/pic.jpg',
+  );
+  assert.equal(
+    canonicalPublicImageUrl('https://images.example.com:443/pic.jpg'),
+    'https://images.example.com/pic.jpg',
+  );
+  let lookups = 0;
+  const lookup = async () => { lookups += 1; return [{ address: '93.184.216.34', family: 4 }]; };
+  for (const imageUrl of [
+    'https://example.com\\@127.0.0.1/pic.jpg',
+    'https://example.com%2f@127.0.0.1/pic.jpg',
+    'https://example.com%40evil/pic.jpg',
+    'https://images.example.com/pic.jpg\r\n',
+    'https://images.example.com/pic\u0000.jpg',
+    'https://images.example.com/pic.jpg ',
+  ]) {
+    assert.throws(() => canonicalPublicImageUrl(imageUrl), /imageUrl/);
+    await assert.rejects(() => assertPublicImageUrl(imageUrl, { lookup }), /imageUrl/);
+  }
+  assert.equal(lookups, 0);
+});
+test('Meta adapter sends the canonical image URL that was validated', async () => {
+  const bodies = [];
+  const adapter = new MetaAdapter({
+    accessToken: 'test-token',
+    fetchImpl: async (url, options) => {
+      bodies.push(new URLSearchParams(options.body));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ id: bodies.length === 1 ? 'container-1' : 'media-1' }),
+      };
+    },
+    config: mergeConfig({ write: { enabled: true, mode: 'auto' } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    dnsLookup: publicLookup,
+  });
+  await adapter.postInstagramProfessional('1234567890', {
+    caption: 'caption', imageUrl: 'https://IMAGES.EXAMPLE.COM:443/pic.jpg',
+  });
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].get('image_url'), 'https://images.example.com/pic.jpg');
+});
+test('write journal stores the canonical image URL and preview marks DNS as unchecked', async () => {
+  const c = createUniversalCompanion({
+    config: { write: { enabled: true, mode: 'pending' } },
+    credentials: { youtubeApiKey: 'yt-key', youtubeAccessToken: 'yt-oauth', metaAccessToken: 'meta-token' },
+    fetchImpl: async () => { throw new Error('must not send in pending mode'); },
+    dnsLookup: publicLookup,
+  });
+  const draft = {
+    platform: 'instagram', action: 'post', accountId: '666',
+    text: 'caption', imageUrl: 'https://IMAGES.EXAMPLE.COM/pic.jpg',
+  };
+  const preview = c.writes.preview(draft);
+  assert.equal(preview.dnsChecked, false);
+  assert.equal(preview.draft.imageUrl, 'https://images.example.com/pic.jpg');
+  const record = await c.writes.submit(draft);
+  assert.equal(record.imageUrl, 'https://images.example.com/pic.jpg');
+  assert.equal(c.writes.get(record.id).imageUrl, 'https://images.example.com/pic.jpg');
+  assert.throws(() => c.writes.preview({
+    platform: 'instagram', action: 'post', accountId: '666',
+    text: 'caption', imageUrl: 'https://example.com\\@127.0.0.1/pic.jpg',
+  }), /imageUrl/);
 });

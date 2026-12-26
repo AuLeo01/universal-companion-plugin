@@ -23,31 +23,53 @@
   journal record exists.
 - Cloud model base URLs must use the exact provider preset path
   (for example `https://api.openai.com/v1`, without a trailing slash).
-- **Image URLs are resolved and checked before use.** `assertPublicImageUrl`
-  accepts only `https://`, rejects userinfo, non-standard ports, fragments,
-  and any hostname that resolves to a non-public address. DNS lookups must
-  return only public addresses; private, loopback, link-local, CGNAT,
-  multicast, documentation, benchmark, and reserved ranges are refused.
-  Embedded IPv4 forms are parsed as full IPv6, including IPv4-mapped,
-  IPv4-compatible (`::7f00:1`), IPv4-translated (`::ffff:0:0/96`), NAT64
-  (`64:ff9b::/96`), 6to4 (`2002::/16`), Teredo (`2001:0000::/32`), ULA,
-  site-local, and link-local forms. The check runs again before dispatch
-  (`MetaAdapter` image fetch and `WriteService` submit/confirm), and a
-  failed re-check refuses the write as `failed` instead of dispatching
-  (this adds the `pending -> failed` journal transition).
+- **Image URLs are canonicalized and checked before use.**
+  `canonicalPublicImageUrl` requires `https://` and rejects backslashes,
+  control or whitespace characters, percent-encoded authority, userinfo,
+  non-standard ports, fragments, and non-public hostnames; `assertPublicImageUrl`
+  applies this canonical check plus DNS. DNS lookups must return only public
+  addresses; private, loopback, link-local, CGNAT, multicast, documentation,
+  benchmark, and reserved ranges are refused (including `192.31.196.0/24`,
+  `192.52.193.0/24`, `192.88.99.0/24`, and `192.175.48.0/24`). Trailing-dot
+  hostnames are normalized and leading-zero or non-canonical IPv4 literals
+  are rejected. Embedded IPv4 forms are parsed as full IPv6, including
+  IPv4-mapped, IPv4-compatible (`::7f00:1`), IPv4-translated (`::ffff:0:0/96`),
+  NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), Teredo (`2001:0000::/32`),
+  ULA, site-local, and link-local forms. The canonical URL is what is sent to
+  the platform and stored in the journal. The check runs again before
+  dispatch (`MetaAdapter` image fetch and `WriteService` submit/confirm), and
+  a failed re-check refuses the write as `failed` instead of dispatching
+  (this adds the `pending -> failed` journal transition). `WriteService.preview()`
+  is synchronous and reports `dnsChecked: false`; DNS runs at submit/confirm.
+  **Residual risk:** platforms fetch the image URL later, so DNS rebinding
+  and HTTP redirects cannot be pinned locally. This is best-effort validation
+  of the initial URL, not a complete SSRF defense.
 - **Local host is loopback-only.** `scripts/local-host.mjs` binds
   `127.0.0.1` only, validates the `Host` header and remote address, and
   requires a per-run token header plus a matching local `Origin` for every
   `/api/*` call. The page is self-contained (no external scripts, styles,
-  or images) with a restrictive Content-Security-Policy and no-store
-  caching. API keys stay in memory and in the local `.env` (`0600`), never
-  in state files or logs; the session token is never written to disk.
-  Posting and platform reads are disabled in this host.
+  or images) with a per-response Content-Security-Policy nonce (no
+  `unsafe-inline`; inline styles moved to CSS classes) and no-store caching;
+  the token is embedded via escaped script JSON (`<`, `>`, `&`, U+2028,
+  U+2029). Local endpoint URLs must be loopback and are canonicalized;
+  backslashes, whitespace, control characters, userinfo, query strings, and
+  fragments are rejected. API keys stay in memory and in the local `.env`
+  (`0600`), never in state files or logs, and a newly entered key is written
+  to `.env` only after the model configuration builds successfully; the
+  session token is never written to disk. Sleeping chat does not call the
+  model and `autoWakeOnChat` defaults to false; an explicit wake/reconnect
+  or a saved model-setting change probes once. Ask-for-a-treat lines reject
+  links, bare domains, and payment/subscription wording. Posting and platform
+  reads are disabled in this host.
 - **Secret scan is local-only.** `scripts/secret-scan.mjs` runs as part of
   `scripts/check.mjs`, reads only files in the local working tree (via
   `git ls-files`, with a directory walk fallback), never uploads or sends
   repository contents anywhere, and reports only file/line/type — never
-  the matched value. It is a backstop, not a guarantee.
+  the matched value. It covers private keys, OpenAI/Anthropic/Google/GitHub
+  (including `github_pat_`)/Slack/AWS tokens, JWTs, AWS secret access key
+  assignments, sensitive assignments, environment assignments, and URL
+  credentials; placeholder matching requires a complete fixture-like value
+  rather than a short substring. It is a backstop, not a guarantee.
 - **Writes are opt-in.** The default companion is read-only. Enabling
   writes (`config.write.enabled`) is the host's explicit authorization;
   `pending` mode holds drafts for host confirmation, `auto` mode

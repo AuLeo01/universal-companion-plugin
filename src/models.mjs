@@ -9,7 +9,7 @@ const PROVIDERS = Object.freeze({
   local: { host: null, baseUrl: 'http://127.0.0.1:11434/v1', path: '/chat/completions' },
 });
 
-function parseBaseUrl(value) {
+export function parseBaseUrl(value) {
   let url;
   try {
     url = new URL(value);

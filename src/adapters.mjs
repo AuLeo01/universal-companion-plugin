@@ -733,10 +733,13 @@ export class MetaAdapter {
     const mediaUrl = required(imageUrl, 'imageUrl', { allowWhitespace: false });
     this.#gate.assertSafeText(mediaUrl);
     // The platform fetches this URL server-side. Resolve DNS and require every
-    // address to be public before creating the media container.
-    await assertPublicImageUrl(mediaUrl, this.#dnsLookup ? { lookup: this.#dnsLookup } : {});
+    // address to be public before creating the media container, then send only
+    // the canonical URL this parser validated (never the raw input string).
+    const parsedImageUrl = await assertPublicImageUrl(
+      mediaUrl, this.#dnsLookup ? { lookup: this.#dnsLookup } : {});
+    const canonicalMediaUrl = parsedImageUrl.href;
     const container = await this.#post('instagramProfessional', `${id}/media`,
-      { image_url: mediaUrl, caption: safeCaption });
+      { image_url: canonicalMediaUrl, caption: safeCaption });
     const containerId = container?.id ?? null;
     if (!containerId) {
       const error = new Error('request failed: Instagram container creation returned no ID');

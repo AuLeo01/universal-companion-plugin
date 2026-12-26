@@ -11,13 +11,20 @@ const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const minimumNode = [22, 13, 0];
 const owner = 'AuLeo01';
 const repository = 'universal-companion-plugin';
-const branch = 'main';
-const apiRoot = `https://api.github.com/repos/${owner}/${repository}`;
-const rawRoot = `https://raw.githubusercontent.com/${owner}/${repository}`;
+const mainBranch = 'main';
+const defaultApiRoot = `https://api.github.com/repos/${owner}/${repository}`;
+const defaultRawRoot = `https://raw.githubusercontent.com/${owner}/${repository}`;
 const userAgent = 'Universal-Companion-Plugin-First-Run';
 const maximumFiles = 5_000;
 const maximumBytes = 100 * 1024 * 1024;
 const maximumMetadataBytes = 10 * 1024 * 1024;
+const maximumBranches = 30;
+const localHostFiles = [
+  'scripts/local-host.mjs',
+  'src/local-host.mjs',
+  'src/local-host-ui.mjs',
+  'src/requests.mjs',
+];
 const envVariables = [
   ['YOUTUBE_API_KEY', 'YouTube 讀取'],
   ['YOUTUBE_ACCESS_TOKEN', 'YouTube 留言／按讚'],
@@ -58,10 +65,10 @@ function assertSafeRelativePath(path) {
   }
 }
 
-async function fetchResponse(url, { json = false } = {}) {
+async function fetchResponse(url, { json = false, fetchImpl = fetch } = {}) {
   let response;
   try {
-    response = await fetch(url, {
+    response = await fetchImpl(url, {
       headers: json
         ? { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': userAgent }
         : { 'User-Agent': userAgent },
@@ -83,8 +90,8 @@ async function fetchResponse(url, { json = false } = {}) {
   return response;
 }
 
-async function fetchJson(url) {
-  const response = await fetchResponse(url, { json: true });
+async function fetchJson(url, { fetchImpl = fetch } = {}) {
+  const response = await fetchResponse(url, { json: true, fetchImpl });
   const bytes = await readBoundedResponse(response, maximumMetadataBytes, 'GitHub API metadata');
   try {
     return JSON.parse(bytes.toString('utf8'));
@@ -138,21 +145,17 @@ function verifyGitTreeSha(treeItems, expectedRootSha) {
   }
 }
 
-async function resolveOfficialSnapshot() {
-  console.log('正在向官方 GitHub API 解析當下版本，並固定本次安裝使用的單一快照……');
-  const ref = await fetchJson(`${apiRoot}/git/ref/heads/${branch}`);
-  const commitSha = ref?.object?.sha;
-  if (ref?.object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(commitSha ?? '')) {
-    fail('官方分支回應沒有有效 commit。');
-  }
-
-  const commit = await fetchJson(`${apiRoot}/git/commits/${commitSha}`);
+async function fetchCommitMetadata(commitSha, { fetchImpl, apiRoot }) {
+  const commit = await fetchJson(`${apiRoot}/git/commits/${commitSha}`, { fetchImpl });
   const treeSha = commit?.tree?.sha;
   if (commit?.sha !== commitSha || !/^[a-f0-9]{40}$/.test(treeSha ?? '')) {
     fail('官方 commit 回應沒有有效 commit 或 Git tree。');
   }
+  return { commitSha, treeSha };
+}
 
-  const tree = await fetchJson(`${apiRoot}/git/trees/${treeSha}?recursive=1`);
+async function fetchTreeSnapshot({ commitSha, treeSha }, { fetchImpl, apiRoot }) {
+  const tree = await fetchJson(`${apiRoot}/git/trees/${treeSha}?recursive=1`, { fetchImpl });
   if (tree?.sha !== treeSha || tree.truncated === true || !Array.isArray(tree.tree)) {
     fail('官方 Git tree 不完整或與 commit 不一致，已停止下載。');
   }
@@ -189,6 +192,129 @@ function gitBlobSha(bytes) {
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
+function gitTreeShaFromEntries(entries) {
+  const root = { files: new Map(), dirs: new Map() };
+  for (const { path, sha } of entries) {
+    const parts = path.split('/');
+    let node = root;
+    for (const part of parts.slice(0, -1)) {
+      if (!node.dirs.has(part)) node.dirs.set(part, { files: new Map(), dirs: new Map() });
+      node = node.dirs.get(part);
+    }
+    node.files.set(parts.at(-1), sha);
+  }
+  function hash(node) {
+    const items = [];
+    for (const [name, sha] of node.files) {
+      items.push({ sort: Buffer.from(`${name}\0`), header: `100644 ${name}\0`, sha });
+    }
+    for (const [name, child] of node.dirs) {
+      items.push({ sort: Buffer.from(`${name}/`), header: `40000 ${name}\0`, sha: hash(child) });
+    }
+    items.sort((left, right) => Buffer.compare(left.sort, right.sort));
+    const chunks = [];
+    for (const item of items) {
+      chunks.push(Buffer.from(item.header), Buffer.from(item.sha, 'hex'));
+    }
+    const body = Buffer.concat(chunks);
+    return createHash('sha1').update(`tree ${body.length}\0`).update(body).digest('hex');
+  }
+  return hash(root);
+}
+
+/**
+ * Compute the Git tree SHA of this installer package from the files listed in
+ * SHA256SUMS plus SHA256SUMS itself. The result is compared with official
+ * branch heads so a fresh install downloads the exact source version that
+ * shipped in this package, regardless of which branch it came from.
+ */
+export function computeLocalTreeSha(root = projectRoot) {
+  const manifestPath = join(root, 'SHA256SUMS');
+  let manifest;
+  try {
+    manifest = readFileSync(manifestPath, 'utf8');
+  } catch {
+    fail('找不到安裝包的 SHA256SUMS，無法判斷這個安裝包對應的官方版本。');
+  }
+  const paths = [];
+  const seen = new Set();
+  for (const line of manifest.split('\n')) {
+    if (!line.trim()) continue;
+    if (!/^[a-f0-9]{64}  .+$/.test(line)) fail('安裝包的 SHA256SUMS 格式不正確，無法判斷官方版本。');
+    const path = line.slice(66);
+    assertSafeRelativePath(path);
+    if (path === 'SHA256SUMS' || seen.has(path)) fail(`安裝包的 SHA256SUMS 含有重複或自身項目：${path}`);
+    seen.add(path);
+    paths.push(path);
+  }
+  paths.push('SHA256SUMS');
+  const resolvedRoot = resolve(root);
+  const entries = paths.map((path) => {
+    const destination = resolve(resolvedRoot, ...path.split('/'));
+    const relative = destination.slice(resolvedRoot.length + 1);
+    if (relative.startsWith(`..${sep}`) || relative === '..') fail(`安裝包檔案路徑超出資料夾：${path}`);
+    let bytes;
+    try {
+      bytes = readFileSync(destination);
+    } catch {
+      fail(`安裝包缺少 SHA256SUMS 列出的檔案：${path}`);
+    }
+    return { path, sha: gitBlobSha(bytes) };
+  });
+  return gitTreeShaFromEntries(entries);
+}
+
+async function resolveOfficialSnapshot({
+  fetchImpl = fetch,
+  apiRoot = defaultApiRoot,
+  root = projectRoot,
+  log = console.log,
+} = {}) {
+  log('正在向官方 GitHub API 解析與這個安裝包相同版本的官方來源，並固定本次安裝使用的單一快照……');
+  const localTreeSha = computeLocalTreeSha(root);
+  log(`安裝包本機 Git tree：${localTreeSha}`);
+
+  const ref = await fetchJson(`${apiRoot}/git/ref/heads/${mainBranch}`, { fetchImpl });
+  const mainSha = ref?.object?.sha;
+  if (ref?.object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(mainSha ?? '')) {
+    fail('官方分支回應沒有有效 commit。');
+  }
+  const mainMeta = await fetchCommitMetadata(mainSha, { fetchImpl, apiRoot });
+  if (mainMeta.treeSha === localTreeSha) {
+    const snapshot = await fetchTreeSnapshot(mainMeta, { fetchImpl, apiRoot });
+    return { ...snapshot, sourceBranch: mainBranch, localTreeSha, matchedLocalTree: true };
+  }
+
+  let branches = [];
+  try {
+    const listed = await fetchJson(`${apiRoot}/branches?per_page=100`, { fetchImpl });
+    if (Array.isArray(listed)) branches = listed;
+  } catch {
+    log('無法列出官方分支；將改用官方 main 最新版本。');
+  }
+  const candidates = [];
+  for (const branch of branches) {
+    if (typeof branch?.name !== 'string' || branch.name === '' || branch.name === mainBranch) continue;
+    if (branch?.commit?.sha === mainSha) continue;
+    if (!/^[a-f0-9]{40}$/.test(branch?.commit?.sha ?? '')) continue;
+    candidates.push(branch);
+    if (candidates.length >= maximumBranches) break;
+  }
+  for (const branch of candidates) {
+    let meta;
+    try {
+      meta = await fetchCommitMetadata(branch.commit.sha, { fetchImpl, apiRoot });
+    } catch {
+      continue;
+    }
+    if (meta.treeSha !== localTreeSha) continue;
+    const snapshot = await fetchTreeSnapshot(meta, { fetchImpl, apiRoot });
+    return { ...snapshot, sourceBranch: branch.name, localTreeSha, matchedLocalTree: true };
+  }
+  const snapshot = await fetchTreeSnapshot(mainMeta, { fetchImpl, apiRoot });
+  return { ...snapshot, sourceBranch: mainBranch, localTreeSha, matchedLocalTree: false };
+}
+
 async function readBoundedResponse(response, maximumSize, path) {
   const announcedLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(announcedLength) && announcedLength > maximumSize) {
@@ -213,13 +339,13 @@ async function readBoundedResponse(response, maximumSize, path) {
   return Buffer.concat(chunks, total);
 }
 
-function rawFileUrl(commitSha, path) {
+function rawFileUrl(rawRoot, commitSha, path) {
   const encodedPath = path.split('/').map((part) => encodeURIComponent(part)).join('/');
   return `${rawRoot}/${commitSha}/${encodedPath}`;
 }
 
-async function downloadEntry(entry, commitSha, installationRoot) {
-  const response = await fetchResponse(rawFileUrl(commitSha, entry.path));
+async function downloadEntry(entry, commitSha, installationRoot, { fetchImpl, rawRoot }) {
+  const response = await fetchResponse(rawFileUrl(rawRoot, commitSha, entry.path), { fetchImpl });
   const bytes = await readBoundedResponse(response, entry.size, entry.path);
   if (bytes.length !== entry.size) fail(`官方檔案大小與 Git tree 不符：${entry.path}`);
   const actualSha = gitBlobSha(bytes);
@@ -234,7 +360,11 @@ async function downloadEntry(entry, commitSha, installationRoot) {
   await writeFile(destination, bytes, { flag: 'wx', mode: entry.mode === '100755' ? 0o755 : 0o644 });
 }
 
-async function downloadOfficialSource(snapshot, installationRoot) {
+async function downloadOfficialSource(
+  snapshot,
+  installationRoot,
+  { fetchImpl = fetch, rawRoot = defaultRawRoot } = {},
+) {
   console.log(`官方 commit：${snapshot.commitSha}`);
   console.log(`官方 tree：${snapshot.treeSha}；檔案 ${snapshot.entries.length} 個，約 ${Math.ceil(snapshot.totalBytes / 1024)} KB。`);
   let completed = 0;
@@ -242,7 +372,7 @@ async function downloadOfficialSource(snapshot, installationRoot) {
   for (let start = 0; start < snapshot.entries.length; start += batchSize) {
     const batch = snapshot.entries.slice(start, start + batchSize);
     const results = await Promise.allSettled(
-      batch.map((entry) => downloadEntry(entry, snapshot.commitSha, installationRoot)),
+      batch.map((entry) => downloadEntry(entry, snapshot.commitSha, installationRoot, { fetchImpl, rawRoot })),
     );
     const rejected = results.find((result) => result.status === 'rejected');
     if (rejected) throw rejected.reason;
@@ -301,8 +431,8 @@ export function documentsPath({
   return platformJoin(home, 'Documents');
 }
 
-async function makeInstallationDirectory(commitSha) {
-  const documents = documentsPath();
+async function makeInstallationDirectory(commitSha, { documentsDir = null } = {}) {
+  const documents = documentsDir ?? documentsPath();
   await mkdir(documents, { recursive: true });
   const base = `Universal-Companion-Plugin-${commitSha.slice(0, 8)}`;
   for (let number = 1; number <= 100; number += 1) {
@@ -319,7 +449,9 @@ async function makeInstallationDirectory(commitSha) {
 }
 
 function testEnvironment() {
-  const env = { ...process.env, CI: '1' };
+  // The marker lets the fresh-install regression test skip recursive copies
+  // of itself when the installer runs the downloaded suite.
+  const env = { ...process.env, CI: '1', UCP_INSTALLER_CHECK_ACTIVE: '1' };
   for (const name of Object.keys(env)) {
     if (/(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|SESSION|COOKIE|AUTH)/i.test(name) || name === 'NODE_OPTIONS' || name === 'NODE_PATH') {
       delete env[name];
@@ -524,6 +656,9 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
   const content = [
     'Universal Companion Plugin installation result',
     `Source: official GitHub API and raw files for ${owner}/${repository}`,
+    `Source branch: ${snapshot.sourceBranch}`,
+    `Installer package Git tree: ${snapshot.localTreeSha}`,
+    `Installer package Git tree matches source tree: ${snapshot.matchedLocalTree ? 'yes' : 'no'}`,
     `Commit: ${snapshot.commitSha}`,
     `Tree: ${snapshot.treeSha}`,
     `Git blob SHA-1 verified files: ${snapshot.entries.length}`,
@@ -531,7 +666,7 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
     `Node.js: ${process.versions.node}`,
     `Installer host platform: ${process.platform} ${process.arch}`,
     `Installer package SHA256SUMS: local integrity check only; it does not authenticate source origin.`,
-    'Each run resolves the current official source and pins one commit/tree for this installation; every file matched its Git tree blob SHA.',
+    'Each run resolves the official branch head whose Git tree matches this installer package (falling back to main when no branch head matches), and pins that commit/tree; every file matched its Git tree blob SHA.',
     'The GitHub API/HTTPS response is not a separate publisher signature or independent review.',
     'Local host: open this installed folder and double-click the same START_HERE launcher; it serves a loopback-only settings/chat page and posting stays disabled.',
     '',
@@ -539,16 +674,26 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
   await writeFile(join(installationRoot, 'INSTALL-RESULT.txt'), content, { flag: 'wx' });
 }
 
-async function main() {
+/**
+ * Run the installer. Tests pass a local mock GitHub API and documents
+ * directory so the fresh-install path can be exercised end to end.
+ */
+export async function main({
+  root = projectRoot,
+  apiRoot = defaultApiRoot,
+  rawRoot = defaultRawRoot,
+  fetchImpl = fetch,
+  documentsDir = null,
+} = {}) {
   console.log('Universal Companion Plugin｜新手安裝與官方來源自我檢查');
   console.log('此安裝包包含插件核心與內建本地宿主（本機網頁）；可用本機模型或雲端免費額度聊天，發文維持關閉。');
   assertNodeVersion();
   console.log(`目前 Node.js：${process.versions.node}`);
-  if (existsSync(join(projectRoot, 'INSTALL-RESULT.txt'))) {
+  if (existsSync(join(root, 'INSTALL-RESULT.txt'))) {
     console.log('\n偵測到這是已安裝的資料夾；接下來開啟本地宿主（本機網頁；只綁 localhost、發文關閉）。');
     console.log('若你要重新安裝，請重新下載維護者提供的安裝包，不要在已安裝資料夾內重複安裝。');
     const integrity = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], {
-      cwd: projectRoot,
+      cwd: root,
       stdio: 'inherit',
       env: testEnvironment(),
       timeout: 60_000,
@@ -559,13 +704,13 @@ async function main() {
     const smoke = process.env.UCP_LOCAL_HOST_SMOKE === '1'
       || process.env.CI === '1'
       || process.env.UCP_SETUP_NONINTERACTIVE === '1';
-    runLocalHost(projectRoot, { smoke });
+    runLocalHost(root, { smoke });
     return;
   }
 
   console.log('\n第 1 步：先檢查你開啟的安裝套件本機完整性與安全回歸測試。');
   const localCheck = spawnSync(process.execPath, ['scripts/check.mjs'], {
-    cwd: projectRoot,
+    cwd: root,
     stdio: 'inherit',
     env: testEnvironment(),
     timeout: 180_000,
@@ -575,11 +720,23 @@ async function main() {
   if (localCheck.status !== 0) fail('安裝套件本機完整性或回歸測試未通過；未開始下載官方檔案。');
   console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
 
-  const snapshot = await resolveOfficialSnapshot();
-  const installationRoot = await makeInstallationDirectory(snapshot.commitSha);
+  const snapshot = await resolveOfficialSnapshot({ fetchImpl, apiRoot, root });
+  if (snapshot.matchedLocalTree) {
+    console.log(`官方來源分支：${snapshot.sourceBranch}（Git tree 與這個安裝包完全相同）。`);
+  } else {
+    console.log(`官方來源分支：${snapshot.sourceBranch}（沒有分支的 Git tree 與這個安裝包相同；改用官方 main 最新版本）。`);
+  }
+  if (existsSync(join(root, 'scripts', 'local-host.mjs'))) {
+    for (const path of localHostFiles) {
+      if (!snapshot.entries.some((entry) => entry.path === path)) {
+        fail(`官方來源（${snapshot.sourceBranch}）缺少這個安裝包需要的本地宿主檔案：${path}。請下載維護者提供的最新安裝包，或等官方分支包含本地宿主後再試。`);
+      }
+    }
+  }
+  const installationRoot = await makeInstallationDirectory(snapshot.commitSha, { documentsDir });
   let keepInstallation = false;
   try {
-    await downloadOfficialSource(snapshot, installationRoot);
+    await downloadOfficialSource(snapshot, installationRoot, { fetchImpl, rawRoot });
     console.log(`\n官方檔案已下載到：${installationRoot}`);
     console.log(`Git blob SHA 比對通過：${snapshot.entries.length}/${snapshot.entries.length} 個官方檔案。`);
     const testCount = runOfficialCheck(installationRoot);
@@ -601,7 +758,7 @@ async function main() {
     console.log('本地宿主只綁 localhost、發文維持關閉；它不讀取也不發文到社群平台。本專案仍沒有完整社群介面，也沒有官方相容宿主清單。');
     console.log('本地宿主會讀取 .env 與 persona.local.json；金鑰只留在這台電腦的記憶體，不寫進狀態檔。');
     console.log('persona 範例：docs/persona/example.json；空白模板：docs/persona/template.json。');
-    console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
+    console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。安裝器會優先選擇 Git tree 與這個安裝包完全相同的官方分支版本，沒有相符分支時才改用官方 main 最新版本。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
     const interactive = process.stdin.isTTY && process.env.CI !== '1' && process.env.UCP_SETUP_NONINTERACTIVE !== '1';
     if (interactive) {
       if ((await askLine('要現在開啟本地宿主看看嗎？（y/N）：')).toLowerCase().startsWith('y')) {

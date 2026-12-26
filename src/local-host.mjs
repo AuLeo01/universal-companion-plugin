@@ -16,6 +16,7 @@ import { createUniversalCompanion } from './factory.mjs';
 import { StateStore } from './host.mjs';
 import { isLoopbackHostname } from './allowlist.mjs';
 import { renderLocalHostHtml } from './local-host-ui.mjs';
+import { parseBaseUrl } from './models.mjs';
 import { validatePersona } from './persona.mjs';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
@@ -348,6 +349,7 @@ export class LocalCompanionHost {
   #reconnectCooldownMs;
   #proactiveMinGapMs;
   #shareSilenceMs;
+  #proactiveInFlight = null;
   #stateDir;
   #envPath;
   #personaInfo;
@@ -373,7 +375,7 @@ export class LocalCompanionHost {
     requestChance = REQUEST_CHANCE,
     requestCooldownMs = REQUEST_COOLDOWN_MS,
     requestIgnoreAfterMs = REQUEST_IGNORE_AFTER_MS,
-    autoWakeOnChat = true,
+    autoWakeOnChat = false,
     timers = {},
   } = {}) {
     if (typeof now !== 'function') throw new TypeError('now must be a function');
@@ -560,7 +562,10 @@ export class LocalCompanionHost {
       lastProbeAt: null,
     };
     this.#appendMessage('companion', farewell, 'sleep-farewell');
-    const request = this.requestTracker.maybeTrigger('sleep', { now });
+    // Confirmed scope: the sleep-scene request belongs only to quota
+    // exhaustion. Unreachable/unavailable model failures still put the
+    // companion to sleep with the same farewell, but never ask for a treat.
+    const request = reason === 'quota' ? this.requestTracker.maybeTrigger('sleep', { now }) : null;
     if (request) {
       this.state.sleep.requestLine = request.line;
       this.#appendMessage('companion', request.line, 'sleep-request');
@@ -745,7 +750,18 @@ export class LocalCompanionHost {
     return { ...result, state: this.snapshot() };
   }
 
-  async tickProactive({ now = this.#now() } = {}) {
+  async tickProactive(options = {}) {
+    if (this.#proactiveInFlight) return null;
+    const run = this.#runTickProactive(options);
+    this.#proactiveInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.#proactiveInFlight === run) this.#proactiveInFlight = null;
+    }
+  }
+
+  async #runTickProactive({ now = this.#now() } = {}) {
     if (this.state.sleep.sleeping) return null;
     const at = toDate(now, 'now');
     if (!this.companion.schedule.isAwake(at)) return null;
@@ -763,6 +779,7 @@ export class LocalCompanionHost {
       reason = 'share';
     }
     if (!reason) return null;
+    const beforeLastProactive = this.state.proactive.lastProactiveAt;
     let text;
     try {
       text = await this.#generateProactive(reason);
@@ -772,6 +789,17 @@ export class LocalCompanionHost {
       this.save();
       return { sleeping: true };
     }
+    // Re-check state after the model await: sleep may have started, another
+    // path may have posted, or the active window may have ended.
+    if (this.state.sleep.sleeping) return null;
+    if (this.state.proactive.lastProactiveAt !== beforeLastProactive) return null;
+    const currentNow = this.#now();
+    const recheckAt = currentNow instanceof Date && currentNow.getTime() > at.getTime()
+      ? currentNow : at;
+    if (!this.companion.schedule.isAwake(recheckAt)) return null;
+    const latestLast = this.state.proactive.lastProactiveAt
+      ? Date.parse(this.state.proactive.lastProactiveAt) : 0;
+    if (latestLast && recheckAt.getTime() - latestLast < this.#proactiveMinGapMs) return null;
     this.#appendMessage('companion', text, `proactive-${reason}`);
     this.state.proactive.lastProactiveAt = at.toISOString();
     this.state.proactive.lastReason = reason;
@@ -818,11 +846,19 @@ export class LocalCompanionHost {
     }
     if (settings.provider !== 'local') settings.baseUrl = null;
     if (settings.provider === 'local' && settings.baseUrl) {
+      if (/[\\\u0000-\u0020\u007f]/.test(settings.baseUrl)) {
+        throw new TypeError('本機模型網址不能包含反斜線、空白或控制字元');
+      }
       let parsed;
-      try { parsed = new URL(settings.baseUrl); } catch { throw new TypeError('本機模型網址不是有效網址'); }
+      try {
+        parsed = parseBaseUrl(settings.baseUrl);
+      } catch {
+        throw new TypeError('本機模型網址不是有效網址，或含有帳號密碼、查詢參數、# 片段');
+      }
       if (!['http:', 'https:'].includes(parsed.protocol) || !isLoopbackHostname(parsed.hostname)) {
         throw new TypeError('本機模型網址必須是這台電腦的 loopback 位址');
       }
+      settings.baseUrl = parsed.href;
       const isDefault = parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1'
         && parsed.port === '11434' && parsed.pathname === '/v1';
       if (!isDefault && !settings.allowCustomLocalEndpoint) {
@@ -849,11 +885,13 @@ export class LocalCompanionHost {
       newKey = payload.modelApiKey.trim();
       if (/\s/.test(newKey)) throw new TypeError('API 金鑰不能包含空白');
     }
+    const modelChanged = previous.provider !== settings.provider
+      || previous.model !== settings.model
+      || (previous.baseUrl ?? null) !== (settings.baseUrl ?? null)
+      || Boolean(previous.allowCustomLocalEndpoint) !== Boolean(settings.allowCustomLocalEndpoint)
+      || newKey !== null;
     this.state.settings = settings;
-    if (newKey !== null) {
-      this.#environment.MODEL_API_KEY = newKey;
-      if (this.#envPath) writeLocalEnvironmentValue(this.#envPath, 'MODEL_API_KEY', newKey);
-    }
+    if (newKey !== null) this.#environment.MODEL_API_KEY = newKey;
     try {
       this.companion = this.#buildCompanion();
     } catch (error) {
@@ -862,11 +900,14 @@ export class LocalCompanionHost {
       this.companion = this.#buildCompanion();
       throw error;
     }
+    if (newKey !== null && this.#envPath) {
+      writeLocalEnvironmentValue(this.#envPath, 'MODEL_API_KEY', newKey);
+    }
     for (const scene of ['sleep', 'daily']) {
       this.requestTracker.setEnabled(scene, settings.requests[scene].enabled);
     }
     let wakeMessage = null;
-    if (this.state.sleep.sleeping && this.companion.model) {
+    if (this.state.sleep.sleeping && this.companion.model && modelChanged) {
       const result = await this.#tryWake({ now, force: true });
       if (result.woke) wakeMessage = '模型已可用，角色醒來了。';
     }
@@ -972,12 +1013,15 @@ export async function startLocalHost(options = {}) {
   const port = Number.isInteger(options.port) && options.port >= 0 ? options.port : 0;
   let boundPort = null;
   const server = createServer(async (req, res) => {
+    // A fresh nonce per response lets the inline page script and stylesheet
+    // run without allowing injected inline script/style through unsafe-inline.
+    const nonce = randomBytes(18).toString('base64');
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('cache-control', 'no-store');
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('content-security-policy',
-      "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
     try {
       const remote = req.socket.remoteAddress ?? '';
       if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
@@ -991,7 +1035,7 @@ export async function startLocalHost(options = {}) {
       }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (req.method === 'GET' && url.pathname === '/') {
-        const html = renderLocalHostHtml({ token: host.token });
+        const html = renderLocalHostHtml({ token: host.token, nonce });
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-length': Buffer.byteLength(html),

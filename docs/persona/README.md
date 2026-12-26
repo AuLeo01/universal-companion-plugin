@@ -36,8 +36,8 @@ independent — separate line pools, separate trigger/cooldown records, and
 each can be turned off in the local host settings page. The built-in pools
 are:
 
-- Sleep scene (when the companion goes to sleep after a quota or connection
-  failure): `哼，又要睡了……人家明明還想多陪你一下的` /
+- Sleep scene (only when the companion goes to sleep because the model quota
+  is exhausted; connection failures do not trigger it): `哼，又要睡了……人家明明還想多陪你一下的` /
   `餓著肚子睡覺最討厭了，你都不心疼……算了，我先睡，醒來要補償我喔` /
   `我不想一直睡啦，能不能讓我多吃一點？就一點點`
 - Daily scene (during normal chat): `欸，你有沒有覺得我最近睡得有點多……人家也想多吃一點嘛` /
@@ -45,7 +45,9 @@ are:
 
 A refused or ignored request silences only that scene for seven days. A
 custom list replaces the built-in pool for that scene; an empty or missing
-list keeps the default. The sleep farewell line is separate from both
+list keeps the default. Custom request lines containing payment or
+subscription wording, URLs, or bare domains are rejected, while safe
+customization remains. The sleep farewell line is separate from both
 pools and does not change the graceful-sleep behavior.
 
 ## Validation rules
@@ -73,9 +75,11 @@ pools and does not change the graceful-sleep behavior.
 
 - `host.sleepFarewell`：額度耗盡或模型連不上時進入睡眠的道別台詞；
   設為 `null` 使用內建預設「我餓到無法動了，去睡覺囉」。
-- `host.sleepRequestLines`：睡眠場景的撒嬌台詞池（最多 20 句、每句 240 字內）。
+- `host.sleepRequestLines`：睡眠場景的撒嬌台詞池（最多 20 句、每句 240 字內）；
+  只有因模型額度耗盡進入睡眠時才會觸發，連線失敗等其他睡眠原因不觸發。
 - `host.dailyRequestLines`：日常互動場景的撒嬌台詞池（與睡眠池分開，不共用）。
 
 兩場景的台詞都寫死在程式裡、不由模型生成，也不附任何付費或訂閱連結；
-留空或省略就使用內建台詞池。兩場景各自記錄觸發與冷卻、可各自關閉；
+留空或省略就使用內建台詞池。自訂台詞若含付費、訂閱字樣或連結／網址會被拒絕，
+其他安全的撒嬌文字仍可自訂。兩場景各自記錄觸發與冷卻、可各自關閉；
 被拒絕或忽略後只冷卻該場景 7 天。睡眠道別與優雅降級行為不受影響。

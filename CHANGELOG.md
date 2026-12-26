@@ -2,43 +2,79 @@
 
 ## Unreleased
 
-- Installer guide plain-language pass and local read-only demo host
-  (review/installer); CI re-run to confirm macOS after a runner-capacity
-  cancellation.
+- **Installer guide plain-language pass and fresh-install source matching:**
+  the beginner guide explains terms and labels mockups; `scripts/first-run.mjs`
+  computes the installer package's Git tree and installs the official branch
+  head whose tree matches it (falling back to `main` with an explicit notice),
+  so a fresh double-click install from `review/installer` gets that branch's
+  local-host files. `INSTALL-RESULT.txt` records the source branch, package
+  tree, and whether it matched. A fresh-install end-to-end test uses a local
+  mock GitHub API; real Windows/macOS double-click flows remain unverified.
 - **Bundled local host (`scripts/local-host.mjs`, `src/local-host.mjs`):**
   loopback-only web settings/chat page, private local channel, reads `.env`
   and `persona.local.json`, persists host state separately from core state
   and resumes after restart. Supports local OpenAI-compatible models
   (no subscription or key needed) and cloud providers with free tiers
   (no card collection, no auto-charge). Restrained proactive messages based
-  on the persona's active windows and share desire.
+  on the persona's active windows and share desire; proactive ticks are
+  single-flight and recheck sleep, time window, and cooldown after awaits.
 - **Graceful sleep and wake:** on quota exhaustion or an unreachable model,
   the companion says a hardcoded (persona-overridable) goodbye, default
   `我餓到無法動了，去睡覺囉`, stops calling the model, does not pretend to
-  reply, keeps memory/diary, and greets the user again after a successful
-  probe or model switch. Posting stays disabled in the local host.
-- **Two ask-for-a-treat scenes (`src/requests.mjs`):** sleep-time and
-  daily-chat scenes each trigger with probability 0.001, use separate
-  hardcoded line pools and separate trigger/cooldown records, can be
-  disabled independently, never include payment/subscription links, and
-  cool down for seven days only for the scene that was refused or ignored.
-  Persona `host.sleepFarewell`, `host.sleepRequestLines`, and
-  `host.dailyRequestLines` allow customization.
-- **Security fixes (authorized `src/` changes):** image URLs are resolved
-  via DNS and must map only to public addresses (`assertPublicImageUrl`);
-  embedded IPv6 forms such as `::7f00:1`, IPv4-mapped/translated, NAT64,
-  6to4, Teredo, ULA, link-local, and reserved ranges are blocked; the check
-  repeats before dispatch in `MetaAdapter` and `WriteService`, and a failed
-  re-check marks the write `failed` (new `pending -> failed` journal
-  transition) without entering `dispatching`.
+  reply, and keeps memory/diary. Sleeping chat does not call the model or
+  auto-wake (`autoWakeOnChat` defaults to false); an explicit wake/reconnect
+  action or a saved model-setting change probes once and greets after
+  success. Posting stays disabled in the local host.
+- **Two ask-for-a-treat scenes (`src/requests.mjs`):** the sleep scene
+  triggers with probability 0.001 only when the companion goes to sleep
+  because the model quota is exhausted (not on connection failures); the
+  daily scene triggers with probability 0.001 after a normal chat reply.
+  Each uses a separate hardcoded line pool and separate trigger/cooldown
+  records, can be disabled independently, never includes payment or
+  subscription links, and cools down for seven days only for the scene that
+  was refused or ignored. Persona `host.sleepFarewell`,
+  `host.sleepRequestLines`, and `host.dailyRequestLines` allow customization;
+  custom request lines with payment/subscription wording or links/URLs are
+  rejected.
+- **Security fixes (authorized `src/` changes):** image URLs are canonicalized
+  (`canonicalPublicImageUrl`) to reject backslashes, control characters,
+  percent-encoded authority, userinfo, non-standard ports, fragments, and
+  non-public hosts; the canonical URL is sent and stored in the journal.
+  DNS must map only to public addresses (`assertPublicImageUrl`); embedded
+  IPv6 forms such as `::7f00:1`, IPv4-mapped/translated, NAT64, 6to4,
+  Teredo, ULA, link-local, and reserved ranges are blocked, along with
+  `192.31.196.0/24`, `192.52.193.0/24`, `192.88.99.0/24`, and
+  `192.175.48.0/24`; trailing-dot hostnames are normalized and leading-zero
+  or non-canonical IPv4 literals are rejected. The check repeats before
+  dispatch in `MetaAdapter` and `WriteService`, and a failed re-check marks
+  the write `failed` (new `pending -> failed` journal transition) without
+  entering `dispatching`. `WriteService.preview()` is synchronous and
+  reports `dnsChecked: false`; DNS runs at submit/confirm. The check is
+  best-effort for the initial URL: DNS rebinding and HTTP redirects at
+  platform fetch time cannot be pinned locally (documented in SECURITY.md).
+- **Local-host hardening:** per-response CSP nonce (no `unsafe-inline`),
+  escaped script JSON for the token and line separators, validated loopback
+  base URL (rejects backslashes/whitespace/control characters/userinfo/query/
+  hash), `.env` key written only after the model builds successfully, and
+  single-flight proactive ticks.
 - **Local-only secret scan (`scripts/secret-scan.mjs`):** runs in
   `scripts/check.mjs`, reads only local files, never uploads contents,
   reports file/line/type without values, and exits non-zero on findings.
-- Docs updated (README, beginner guide, state contract, persona template
-  and docs, SECURITY); new tests cover requests, local host, and security.
+  Added detection for `github_pat_` tokens, JWTs, and AWS secret access key
+  assignments; placeholder matching now requires a complete fixture-like
+  value instead of matching a short substring.
+- **CI and docs:** CI run 51950895518 on `main` `639313d` and run
+  51979383362 on `review/installer` `2c10fd4` passed Ubuntu, Windows, and
+  macOS. Run 51979648605 on `0c05a59` failed overall because the macOS job
+  was cancelled before starting due to runner capacity (Ubuntu and Windows
+  passed). The later local fix commit has not been pushed; its three-platform
+  CI result is unconfirmed. Docs state exact per-commit status and do not
+  claim branch-tip CI passed. Local Linux ARM64 sandbox verification passed
+  integrity, secret scan, and 119/119 tests.
 - Still unverified: Windows/macOS native double-click and Gatekeeper,
-  macOS CI for this branch at first (run 51979383362 on 2c10fd4 passed on Ubuntu, Windows, and macOS), real platform
-  credentials/writes, and real browser screenshots.
+  three-platform CI for the new local commit (not pushed yet), real platform
+  credentials/writes, real model connections, DNS rebinding/redirect residual
+  risk, and real browser screenshots.
 
 ## 0.2.0 — public release
 

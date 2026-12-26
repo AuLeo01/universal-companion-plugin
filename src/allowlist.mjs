@@ -19,7 +19,7 @@ const ALLOWED_HOST_SET = new Set(ALLOWED_HOSTS);
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 export function normalizeHostname(hostname) {
-  return String(hostname).toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  return String(hostname).toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.+$/, '');
 }
 
 export function isLoopbackHostname(hostname) {
@@ -30,7 +30,11 @@ export function isLoopbackHostname(hostname) {
 function parseIPv4(value) {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(value));
   if (!match) return null;
-  const bytes = match.slice(1).map(Number);
+  const parts = match.slice(1);
+  // Reject non-canonical leading-zero IPv4 literals (for example
+  // 012.0.0.1) instead of guessing how another parser might read them.
+  if (parts.some((part) => part.length > 1 && part.startsWith('0'))) return null;
+  const bytes = parts.map(Number);
   if (bytes.some((byte) => byte < 0 || byte > 255)) return null;
   return bytes;
 }
@@ -79,6 +83,10 @@ function isPrivateOrLoopbackIPv4(bytes) {
     || (a === 169 && b === 254) // link-local
     || (a === 172 && b >= 16 && b <= 31) // private
     || (a === 192 && b === 0 && (c === 0 || c === 2)) // reserved / documentation
+    || (a === 192 && b === 31 && c === 196) // AS112 special purpose
+    || (a === 192 && b === 52 && c === 193) // AMT special purpose
+    || (a === 192 && b === 88 && c === 99) // deprecated 6to4 relay anycast
+    || (a === 192 && b === 175 && c === 48) // direct delegation AS112
     || (a === 192 && b === 168) // private
     || (a === 198 && (b === 18 || b === 19)) // benchmarking
     || (a === 198 && b === 51 && c === 100) // documentation
@@ -137,7 +145,10 @@ export function isPrivateOrLoopbackHostname(hostname) {
     // Malformed IPv6 is refused rather than guessed at.
     return groups === null ? true : isPrivateOrLoopbackIPv6(groups);
   }
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+  if (/^\d+(?:\.\d+){3}$/.test(host)) {
+    // Any dotted-numeric spelling that is not a canonical IPv4 literal
+    // (leading zeros, out-of-range bytes, too many digits) is refused rather
+    // than guessed at by a different parser.
     const bytes = parseIPv4(host);
     return bytes === null ? true : isPrivateOrLoopbackIPv4(bytes);
   }
@@ -194,19 +205,47 @@ export async function assertPublicHostname(hostname, { lookup = dnsLookup } = {}
   return Object.freeze(normalized);
 }
 
+// Characters that different URL parsers can disagree about. Backslashes and
+// raw control/whitespace characters are refused outright, and the authority
+// section may not contain percent escapes (which could hide host delimiters).
+const IMAGE_URL_FORBIDDEN_CHARS = /[\u0000-\u0020\u007f\\]/;
+
 /**
- * Validate a public https image URL: literal host checks first, then DNS.
- * The platform will fetch this URL server-side, so a hostname that resolves
- * to any internal address is refused before any request is made.
+ * Validate and canonicalize a public https image URL synchronously. Callers
+ * must send the returned parsed.href, never the original input string, so
+ * every downstream consumer sees the same parser's interpretation.
  */
-export async function assertPublicImageUrl(input, { lookup = dnsLookup } = {}) {
+export function canonicalPublicImageUrl(input) {
+  if (typeof input !== 'string' || input === '') {
+    throw new TypeError('imageUrl must be a valid URL');
+  }
   let parsed;
   try { parsed = new URL(input); } catch { throw new TypeError('imageUrl must be a valid URL'); }
+  if (IMAGE_URL_FORBIDDEN_CHARS.test(input)) {
+    throw new TypeError('imageUrl must be a public https URL without backslashes or control characters');
+  }
+  const authority = /^https:\/\/([^/?#]*)/i.exec(input)?.[1];
+  if (authority === undefined || authority.includes('%')) {
+    throw new TypeError('imageUrl must be a public https URL without percent-encoded host delimiters');
+  }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password
       || parsed.port || parsed.hash || isPrivateOrLoopbackHostname(parsed.hostname)) {
     throw new TypeError(
       'imageUrl must be a public https URL without userinfo, non-standard port, fragment, or private/loopback host');
   }
+  return parsed.href;
+}
+
+/**
+ * Validate a public https image URL: literal host checks first, then DNS.
+ * The platform will fetch this URL server-side, so a hostname that resolves
+ * to any internal address is refused before any request is made. This is a
+ * best-effort initial-URL check: the platform performs its own fetch later,
+ * so DNS rebinding or an HTTP redirect after this check cannot be pinned
+ * locally (see SECURITY.md).
+ */
+export async function assertPublicImageUrl(input, { lookup = dnsLookup } = {}) {
+  const parsed = new URL(canonicalPublicImageUrl(input));
   await assertPublicHostname(parsed.hostname, { lookup });
   return parsed;
 }

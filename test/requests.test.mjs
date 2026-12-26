@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
-  REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, isRefusalText,
+  REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, assertRequestLineAllowed,
+  isRefusalText,
 } from '../src/requests.mjs';
+import { validatePersona } from '../src/persona.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -166,4 +168,44 @@ test('refusal detector recognizes common refusals without treating normal engage
   for (const text of ['好啊', '今天過得怎樣？', '我在忙', '吃飽了沒']) {
     assert.equal(isRefusalText(text), false, text);
   }
+});
+
+test('custom request lines refuse payment, subscription, and link wording while keeping wishes', () => {
+  const safeLines = ['我想多吃一點布丁', '今天可以多陪我一下嗎', '吃飽才有力氣陪你'];
+  for (const line of [...SLEEP_REQUEST_LINES, ...DAILY_REQUEST_LINES, ...safeLines]) {
+    assert.equal(assertRequestLineAllowed(line), line);
+  }
+  for (const line of [
+    '訂閱我的頻道就給你更多',
+    '快來 paypal.me/someone 贊助我',
+    '去 example.com/pay 付費吧',
+    'https://example.com/reward',
+    'www.example.com',
+    '加入會員才有更多',
+    'subscribe to my channel for more',
+    '刷卡買點心給我',
+    '斗內我一點',
+    '我的連結在下面',
+  ]) {
+    assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, or link content/, line);
+  }
+  for (const key of ['sleepRequestLines', 'dailyRequestLines']) {
+    assert.throws(
+      () => validatePersona({ name: 'x', host: { [key]: ['訂閱我的頻道'] } }),
+      /must not include payment, subscription, or link content/,
+    );
+    assert.throws(
+      () => new RequestTracker({ [key === 'sleepRequestLines' ? 'sleepLines' : 'dailyLines']: ['https://example.com'] }),
+      /must not include payment, subscription, or link content/,
+    );
+  }
+  const persona = validatePersona({
+    name: 'x',
+    host: {
+      sleepRequestLines: ['睡前再讓我吃一口嘛'],
+      dailyRequestLines: ['今天也想吃點甜的'],
+    },
+  });
+  assert.deepEqual(persona.host.sleepRequestLines, ['睡前再讓我吃一口嘛']);
+  assert.deepEqual(persona.host.dailyRequestLines, ['今天也想吃點甜的']);
 });

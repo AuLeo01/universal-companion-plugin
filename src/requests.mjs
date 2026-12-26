@@ -26,6 +26,30 @@ const SCENE_SET = new Set(REQUEST_SCENES);
 const MAX_HISTORY = 20;
 const MAX_LINE_LENGTH = 240;
 
+// Request lines are wishes, never payment or subscription solicitations.
+// Persona customization is still allowed, but links and payment/subscription
+// wording are refused so a persona file cannot turn the companion into an
+// advertisement. The patterns cover both explicit URLs and bare domains such
+// as "paypal.me/name" or "example.com/pay".
+const LINK_PATTERN = /(?:https?:\/\/|ftp:\/\/|mailto:|www\.|(?:[a-z0-9-]+\.)+(?:com|net|org|io|tw|co|app|me|ly|gg|cc|is|shop|store|pay|link|site|xyz|info|biz|dev|ai|cn|hk|jp|kr|uk|us|de|fr|ca|au|club|top|vip|pro)(?:[/?#]|$))/i;
+const PAYMENT_TERMS_CJK = /(?:付費|付錢|付款|訂閱|贊助|斗內|抖內|打賞|課金|儲值|充值|刷卡|信用卡|轉帳|匯款|購買|買會員|加入會員|連結|網址)/;
+const PAYMENT_TERMS_EN = /\b(?:link|links|url|subscribe|subscription|patreon|paypal|venmo|zelle|onlyfans|ko-fi|kofi|buymeacoffee|buy me a coffee|cash ?app|donate|donation|tip ?jar|paywall|payment|billing|checkout|membership)\b/i;
+
+/**
+ * Throw when a request line contains a link or payment/subscription wording.
+ * Used by both persona validation and RequestTracker custom pools.
+ */
+export function assertRequestLineAllowed(line, name = 'request line') {
+  if (typeof line !== 'string') throw new TypeError(`${name} must be a string`);
+  const compact = line.replace(/\s+/g, '');
+  if (LINK_PATTERN.test(compact)
+      || PAYMENT_TERMS_CJK.test(compact)
+      || PAYMENT_TERMS_EN.test(line)) {
+    throw new TypeError(`${name} must not include payment, subscription, or link content`);
+  }
+  return line;
+}
+
 function isPlainObject(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
@@ -47,7 +71,9 @@ function validateLines(lines, fallback, name) {
     if (typeof line !== 'string' || line.trim() === '' || line.trim().length > MAX_LINE_LENGTH) {
       throw new TypeError(`${name}[${index}] must be a non-empty string no longer than ${MAX_LINE_LENGTH} characters`);
     }
-    return line.trim();
+    const trimmed = line.trim();
+    assertRequestLineAllowed(trimmed, `${name}[${index}]`);
+    return trimmed;
   }));
 }
 

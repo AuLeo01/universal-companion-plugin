@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -258,5 +259,185 @@ test('manifest hashes match checkout line-ending conversion', async () => {
     else if (!text.endsWith('\n')) text += '\n';
     const content = Buffer.from(text, 'utf8');
     assert.equal(createHash('sha256').update(content).digest('hex'), expected, path);
+  }
+});
+
+test('fresh install resolves the matching branch snapshot and installs the local host files', {
+  skip: process.env.UCP_INSTALLER_CHECK_ACTIVE === '1',
+  timeout: 240_000,
+}, async () => {
+  const { computeLocalTreeSha } = await import('../scripts/first-run.mjs');
+  const manifest = await readFile(join(projectRoot, 'SHA256SUMS'), 'utf8');
+  const files = new Map();
+  for (const line of manifest.split('\n')) {
+    if (!line.trim()) continue;
+    const path = line.slice(66);
+    files.set(path, await readFile(join(projectRoot, path)));
+  }
+  files.set('SHA256SUMS', Buffer.from(manifest, 'utf8'));
+  const blobSha = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const treeShaFromChildren = (children) => {
+    const sorted = [...children].sort((left, right) => Buffer.compare(Buffer.from(left.sort), Buffer.from(right.sort)));
+    const body = Buffer.concat(sorted.flatMap((child) => [Buffer.from(child.header), Buffer.from(child.sha, 'hex')]));
+    return createHash('sha1').update(`tree ${body.length}\0`).update(body).digest('hex');
+  };
+  const makeNode = () => ({ files: new Map(), dirs: new Map() });
+  const treeRoot = makeNode();
+  for (const [path, bytes] of files) {
+    const parts = path.split('/');
+    let node = treeRoot;
+    for (const part of parts.slice(0, -1)) {
+      if (!node.dirs.has(part)) node.dirs.set(part, makeNode());
+      node = node.dirs.get(part);
+    }
+    node.files.set(parts.at(-1), bytes);
+  }
+  const treeItems = [];
+  const finalizeTree = (node, prefix) => {
+    const children = [];
+    for (const [name, bytes] of node.files) {
+      const sha = blobSha(bytes);
+      const path = prefix ? `${prefix}/${name}` : name;
+      treeItems.push({ path, mode: '100644', type: 'blob', sha, size: bytes.length });
+      children.push({ sort: `${name}\0`, header: `100644 ${name}\0`, sha });
+    }
+    for (const [name, child] of node.dirs) {
+      const path = prefix ? `${prefix}/${name}` : name;
+      const sha = finalizeTree(child, path);
+      treeItems.push({ path, mode: '040000', type: 'tree', sha });
+      children.push({ sort: `${name}/`, header: `40000 ${name}\0`, sha });
+    }
+    return treeShaFromChildren(children);
+  };
+  const branchTreeSha = finalizeTree(treeRoot, '');
+  assert.equal(branchTreeSha, computeLocalTreeSha(projectRoot));
+  const branchSha = 'b'.repeat(40);
+  const mainSha = 'a'.repeat(40);
+  const mainReadme = Buffer.from('# old main snapshot without local host\n', 'utf8');
+  const mainBlobSha = blobSha(mainReadme);
+  const mainTreeSha = treeShaFromChildren([
+    { sort: 'README.md\0', header: '100644 README.md\0', sha: mainBlobSha },
+  ]);
+  const mainItems = [{ path: 'README.md', mode: '100644', type: 'blob', sha: mainBlobSha, size: mainReadme.length }];
+  const rawRequests = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const send = (status, body, type = 'application/json') => {
+      const bytes = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+      res.writeHead(status, { 'content-type': type, 'content-length': bytes.length });
+      res.end(bytes);
+    };
+    const path = url.pathname;
+    if (path === '/api/git/ref/heads/main') {
+      send(200, { object: { type: 'commit', sha: mainSha } });
+      return;
+    }
+    if (path === `/api/git/commits/${mainSha}`) {
+      send(200, { sha: mainSha, tree: { sha: mainTreeSha } });
+      return;
+    }
+    if (path === `/api/git/commits/${branchSha}`) {
+      send(200, { sha: branchSha, tree: { sha: branchTreeSha } });
+      return;
+    }
+    if (path === `/api/git/trees/${mainTreeSha}`) {
+      send(200, { sha: mainTreeSha, truncated: false, tree: mainItems });
+      return;
+    }
+    if (path === `/api/git/trees/${branchTreeSha}`) {
+      send(200, { sha: branchTreeSha, truncated: false, tree: treeItems });
+      return;
+    }
+    if (path === '/api/branches') {
+      send(200, [
+        { name: 'main', commit: { sha: mainSha } },
+        { name: 'review/installer', commit: { sha: branchSha } },
+      ]);
+      return;
+    }
+    if (path.startsWith('/raw/')) {
+      const parts = path.slice('/raw/'.length).split('/');
+      const commit = parts.shift();
+      const filePath = parts.map((part) => decodeURIComponent(part)).join('/');
+      if (commit === branchSha && files.has(filePath)) {
+        rawRequests.push(filePath);
+        send(200, files.get(filePath), 'application/octet-stream');
+        return;
+      }
+      if (commit === mainSha && filePath === 'README.md') {
+        send(200, mainReadme, 'text/plain');
+        return;
+      }
+    }
+    send(404, { error: 'not found' });
+  });
+  const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-fresh-'));
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const firstRunUrl = new URL('../scripts/first-run.mjs', import.meta.url).href;
+    const wrapperPath = join(sandbox, 'run-installer.mjs');
+    await writeFile(wrapperPath, [
+      `import { main } from ${JSON.stringify(firstRunUrl)};`,
+      'await main({ root: process.env.UCP_TEST_ROOT, apiRoot: process.env.UCP_TEST_API_ROOT, rawRoot: process.env.UCP_TEST_RAW_ROOT, documentsDir: process.env.UCP_TEST_DOCUMENTS_DIR });',
+      '',
+    ].join('\n'));
+    const child = spawn(process.execPath, [wrapperPath], {
+      cwd: projectRoot,
+      env: {
+        ...process.env,
+        CI: '1',
+        UCP_SETUP_NONINTERACTIVE: '1',
+        UCP_INSTALLER_CHECK_ACTIVE: '1',
+        UCP_TEST_ROOT: projectRoot,
+        UCP_TEST_API_ROOT: `http://127.0.0.1:${port}/api`,
+        UCP_TEST_RAW_ROOT: `http://127.0.0.1:${port}/raw`,
+        UCP_TEST_DOCUMENTS_DIR: join(sandbox, 'documents'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    const output = `${stdout}\n${stderr}`;
+    assert.equal(code, 0, output);
+    assert.match(output, /官方來源分支：review\/installer（Git tree 與這個安裝包完全相同）/);
+    assert.doesNotMatch(output, /沒有分支的 Git tree 與這個安裝包相同/);
+    const installedRoot = /安裝位置：(.+)/.exec(stdout)?.[1]?.trim();
+    assert.ok(installedRoot, output);
+    for (const path of [
+      'scripts/local-host.mjs', 'src/local-host.mjs', 'src/local-host-ui.mjs', 'src/requests.mjs',
+    ]) {
+      assert.ok(rawRequests.includes(path), `missing raw download: ${path}`);
+      const bytes = await readFile(join(installedRoot, path));
+      assert.ok(bytes.length > 0, path);
+    }
+    const resultText = await readFile(join(installedRoot, 'INSTALL-RESULT.txt'), 'utf8');
+    assert.match(resultText, /Source branch: review\/installer/);
+    assert.match(resultText, new RegExp(`Commit: ${branchSha}`));
+    assert.match(resultText, /Installer package Git tree matches source tree: yes/);
+    assert.match(resultText, /Official node scripts\/check\.mjs: PASS/);
+    const installedReadme = await readFile(join(installedRoot, 'README.md'), 'utf8');
+    assert.notEqual(installedReadme, mainReadme.toString());
+    const hostCheck = spawnSync(process.execPath, ['scripts/local-host.mjs', '--check'], {
+      cwd: installedRoot,
+      encoding: 'utf8',
+      env: { ...process.env, UCP_STATE_DIR: join(sandbox, 'host-state') },
+    });
+    const hostOutput = `${hostCheck.stdout ?? ''}\n${hostCheck.stderr ?? ''}`;
+    assert.equal(hostCheck.status, 0, hostOutput);
+    assert.match(hostOutput, /本地宿主（本機網頁）/);
+    assert.match(hostOutput, /發文：關閉（預設）/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(sandbox, { recursive: true, force: true });
   }
 });

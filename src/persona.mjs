@@ -1,4 +1,5 @@
 import { SafetyGate } from './core.mjs';
+import { assertRequestLineAllowed } from './requests.mjs';
 
 // Persona template loading and validation. A persona describes who the
 // companion presents as: personality, daily rhythm, speaking style, and
@@ -40,6 +41,14 @@ function safeTextList(gate, value, name, { maxItems = MAX_LIST } = {}) {
   }
   return Object.freeze(value.map((item, index) =>
     safeText(gate, item, `${name}[${index}]`, { required: true })));
+}
+
+function safeRequestLineList(gate, value, name, { maxItems = MAX_LIST } = {}) {
+  const lines = safeTextList(gate, value, name, { maxItems });
+  for (const [index, line] of lines.entries()) {
+    assertRequestLineAllowed(line, `${name}[${index}]`);
+  }
+  return lines;
 }
 
 function validateWindows(value, name) {
@@ -171,8 +180,8 @@ export function validatePersona(input, { safetyGate = new SafetyGate() } = {}) {
   rejectUnknownKeys(hostInput, ['sleepFarewell', 'sleepRequestLines', 'dailyRequestLines'], 'persona.host');
   const host = Object.freeze({
     sleepFarewell: safeText(gate, hostInput.sleepFarewell, 'persona.host.sleepFarewell', { maxLength: 240 }),
-    sleepRequestLines: safeTextList(gate, hostInput.sleepRequestLines, 'persona.host.sleepRequestLines', { maxItems: 20 }),
-    dailyRequestLines: safeTextList(gate, hostInput.dailyRequestLines, 'persona.host.dailyRequestLines', { maxItems: 20 }),
+    sleepRequestLines: safeRequestLineList(gate, hostInput.sleepRequestLines, 'persona.host.sleepRequestLines', { maxItems: 20 }),
+    dailyRequestLines: safeRequestLineList(gate, hostInput.dailyRequestLines, 'persona.host.dailyRequestLines', { maxItems: 20 }),
   });
 
   return Object.freeze({ name, personality, schedule, speakingStyle, interests, boundaries, host });

@@ -20,7 +20,10 @@ const SKIP_FILES = [
 ];
 
 const PLACEHOLDER_PATTERNS = [
-  /abcdefgh/i,
+  // Only treat a complete fixture-like value as a placeholder. A bare
+  // /abcdefgh/i substring test would silently skip a real key that happens
+  // to contain those characters.
+  /^(?:sk_live_|GOCSPX-)?abcdefghijklmnop(?:1234)?$/i,
   /1234567890/,
   /123456789/,
   /example/i,
@@ -62,12 +65,24 @@ export const SECRET_PATTERNS = Object.freeze([
     regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
   },
   {
+    type: 'github-token',
+    regex: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  },
+  {
+    type: 'jwt',
+    regex: /\beyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\b/g,
+  },
+  {
     type: 'slack-token',
     regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
   },
   {
     type: 'aws-access-key',
     regex: /\bAKIA[0-9A-Z]{16}\b/g,
+  },
+  {
+    type: 'aws-secret-access-key',
+    regex: /\b(?:aws[_-]?)?secret[_-]?access[_-]?key\b["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?/gi,
   },
   {
     type: 'stripe-key',

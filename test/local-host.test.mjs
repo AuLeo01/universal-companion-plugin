@@ -9,6 +9,7 @@ import {
   LocalCompanionHost, defaultStateDir, readLocalEnvironment, startLocalHost,
   writeLocalEnvironmentValue,
 } from '../src/local-host.mjs';
+import { renderLocalHostHtml, safeInlineScriptJson } from '../src/local-host-ui.mjs';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, SLEEP_REQUEST_LINES,
 } from '../src/requests.mjs';
@@ -407,6 +408,14 @@ test('loopback HTTP server requires its per-run token, checks Origin, and serves
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /本機私人通道/);
+  const csp = page.headers.get('content-security-policy');
+  assert.ok(csp);
+  assert.doesNotMatch(csp, /unsafe-inline/);
+  const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
+  assert.ok(nonce);
+  assert.ok(html.includes(`<style nonce="${nonce}">`));
+  assert.ok(html.includes(`<script nonce="${nonce}">`));
+  assert.ok(!/\sstyle=/i.test(html));
   assert.ok(!/<script[^>]+src=/i.test(html));
   assert.ok(!/<link[^>]+href=/i.test(html));
   assert.ok(!/https?:\/\/(?!127\.0\.0\.1)/i.test(html));
@@ -454,4 +463,172 @@ test('loopback HTTP server requires its per-run token, checks Origin, and serves
   assert.equal(wake.status, 200);
   const wakeBody = await wake.json();
   assert.equal(wakeBody.alreadyAwake, true);
+});
+
+test('sleep request appears only when the sleep reason is quota exhaustion', async (t) => {
+  const t0 = new Date('2026-01-01T12:00:00.000Z');
+  const scenarios = [
+    ['quota', async () => failure(429), true],
+    ['quota', async () => failure(402), true],
+    ['unreachable', async () => { throw new Error('fetch failed'); }, false],
+    ['unavailable', async () => failure(400), false],
+  ];
+  for (const [reason, fetchImpl, expectsRequest] of scenarios) {
+    const { host } = makeHost(t, { fetchImpl, requestChance: 1 });
+    const result = await host.chat('嗨', { now: t0 });
+    assert.equal(result.sleeping, true, reason);
+    assert.equal(result.state.sleep.reason, reason);
+    assert.equal(result.state.sleep.farewell, DEFAULT_SLEEP_FAREWELL);
+    assert.ok(result.state.messages.some((m) => m.kind === 'sleep-farewell'));
+    const requestMessages = result.state.messages.filter((m) => m.kind === 'sleep-request');
+    if (expectsRequest) {
+      assert.equal(requestMessages.length, 1, reason);
+      assert.ok(SLEEP_REQUEST_LINES.includes(result.state.sleep.requestLine));
+      assert.equal(result.state.requests.sleep.triggers, 1);
+      assert.equal(host.requestTracker.snapshot().scenes.sleep.history.length, 1);
+    } else {
+      assert.equal(requestMessages.length, 0, reason);
+      assert.equal(result.state.sleep.requestLine, null);
+      assert.equal(result.state.requests.sleep.triggers, 0);
+      assert.equal(host.requestTracker.snapshot().scenes.sleep.history.length, 0);
+    }
+  }
+});
+test('autoWakeOnChat defaults to false: a sleeping host does not probe the model on chat', async (t) => {
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1; return failure(429); };
+  const { host } = makeHost(t, { fetchImpl });
+  const t0 = new Date('2026-01-01T12:00:00.000Z');
+  const slept = await host.chat('嗨', { now: t0 });
+  assert.equal(slept.sleeping, true);
+  assert.equal(calls, 1);
+  const asleep = await host.chat('你在嗎？', { now: new Date(t0.getTime() + 600_000) });
+  assert.equal(asleep.sleeping, true);
+  assert.equal(calls, 1, 'sleeping chat must not call the model with default settings');
+  assert.match(asleep.notice, /睡覺/);
+});
+test('settings changes only probe a sleeping host when model settings actually change', async (t) => {
+  let mode = 'fail';
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return mode === 'fail' ? failure(429) : localOk('我在。');
+  };
+  const { host } = makeHost(t, { fetchImpl });
+  const t0 = new Date('2026-01-01T12:00:00.000Z');
+  const slept = await host.chat('嗨', { now: t0 });
+  assert.equal(slept.sleeping, true);
+  assert.equal(calls, 1);
+  mode = 'ok';
+  const toggled = await host.updateSettings(
+    { requests: { daily: { enabled: false } } }, { now: new Date(t0.getTime() + 1_000) });
+  assert.equal(toggled.state.sleep.sleeping, true);
+  assert.equal(calls, 1, 'toggling a request scene must not wake the model');
+  const modelChanged = await host.updateSettings(
+    { model: 'llama3.2:1b' }, { now: new Date(t0.getTime() + 2_000) });
+  assert.equal(calls, 2);
+  assert.equal(modelChanged.state.sleep.sleeping, false);
+  assert.match(modelChanged.message, /醒來/);
+});
+test('updateSettings rejects baseUrl with userinfo, query, hash, or backslashes and stores no secret', async (t) => {
+  const fetchImpl = async () => localOk('好。');
+  const { host, dir } = makeHost(t, { fetchImpl });
+  const badUrls = [
+    'http://user:pass@127.0.0.1:11434/v1',
+    'http://127.0.0.1:11434/v1?token=secret-query-value',
+    'http://127.0.0.1:11434/v1#secret-fragment-value',
+    'http://127.0.0.1:11434\\@evil.example/v1',
+  ];
+  for (const baseUrl of badUrls) {
+    await assert.rejects(
+      () => host.updateSettings({ baseUrl, allowCustomLocalEndpoint: true }),
+      /本機模型網址/,
+      baseUrl,
+    );
+    const snapshotText = JSON.stringify(host.snapshot());
+    for (const secret of ['user:pass', 'secret-query-value', 'secret-fragment-value', 'evil.example']) {
+      assert.ok(!snapshotText.includes(secret), `${secret} leaked into snapshot`);
+    }
+    const statePath = join(dir, 'state', 'host', 'state.json');
+    if (existsSync(statePath)) {
+      const stateText = readFileSync(statePath, 'utf8');
+      for (const secret of ['user:pass', 'secret-query-value', 'secret-fragment-value', 'evil.example']) {
+        assert.ok(!stateText.includes(secret), `${secret} leaked into state.json`);
+      }
+    }
+  }
+});
+test('concurrent proactive ticks are single-flight and a sleep during the model await suppresses the message', async (t) => {
+  const t0 = new Date('2026-01-01T12:00:00.000Z');
+  // Concurrent ticks: only one model call and one proactive message.
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const fetchImpl = async () => {
+    calls += 1;
+    if (calls === 1) return localOk('嗨。');
+    return gate;
+  };
+  const { host } = makeHost(t, {
+    fetchImpl,
+    persona: personaJson(),
+    host: {
+      reconnectAfterMs: 60_000,
+      reconnectCooldownMs: 300_000,
+      proactiveMinGapMs: 30_000,
+      shareSilenceMs: 60_000,
+    },
+  });
+  await host.chat('嗨', { now: t0 });
+  assert.equal(calls, 1);
+  const first = host.tickProactive({ now: new Date(t0.getTime() + 60_000) });
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = await host.tickProactive({ now: new Date(t0.getTime() + 60_000) });
+  assert.equal(second, null);
+  release(localOk('好久沒看到你了。'));
+  const firstResult = await first;
+  assert.equal(firstResult.reason, 'reconnect');
+  assert.equal(calls, 2);
+  assert.equal(host.snapshot().messages.filter((m) => m.kind === 'proactive-reconnect').length, 1);
+
+  // Sleep race: sleep begins while the proactive model call is pending.
+  let raceCalls = 0;
+  let releaseRace;
+  const raceGate = new Promise((resolve) => { releaseRace = resolve; });
+  const raceHost = makeHost(t, {
+    fetchImpl: async () => {
+      raceCalls += 1;
+      if (raceCalls === 1) return localOk('嗨。');
+      if (raceCalls === 2) return raceGate;
+      return failure(429);
+    },
+    persona: personaJson(),
+    host: {
+      reconnectAfterMs: 60_000,
+      reconnectCooldownMs: 300_000,
+      proactiveMinGapMs: 30_000,
+      shareSilenceMs: 60_000,
+    },
+  }).host;
+  await raceHost.chat('嗨', { now: t0 });
+  const pending = raceHost.tickProactive({ now: new Date(t0.getTime() + 60_000) });
+  await new Promise((resolve) => setImmediate(resolve));
+  const slept = await raceHost.chat('晚安', { now: new Date(t0.getTime() + 61_000) });
+  assert.equal(slept.sleeping, true);
+  releaseRace(localOk('這句不該出現。'));
+  assert.equal(await pending, null);
+  assert.equal(raceHost.snapshot().messages.filter((m) => m.kind?.startsWith('proactive')).length, 0);
+  assert.ok(!raceHost.snapshot().messages.some((m) => m.text === '這句不該出現。'));
+});
+test('local host page escapes script token content and line separators', () => {
+  const hostileToken = ['abc</script>', '<script>alert(1)</script>'].join('');
+  const html = renderLocalHostHtml({ token: hostileToken, nonce: 'test-nonce' });
+  assert.ok(!html.includes('abc</script><script>'));
+  assert.ok(html.includes('abc\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e'));
+  assert.ok(html.includes('<script nonce="test-nonce">'));
+  const json = safeInlineScriptJson('a\u2028b\u2029c');
+  assert.ok(json.includes('\\u2028'));
+  assert.ok(json.includes('\\u2029'));
+  assert.ok(!json.includes('\u2028'));
+  assert.ok(!json.includes('\u2029'));
 });
