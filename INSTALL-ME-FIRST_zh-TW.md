@@ -336,7 +336,7 @@ Universal Companion Plugin｜本地示範宿主（唯讀）
 
 - **已在本分支的 Linux ARM64 沙盒（ARM64 是一種處理器架構；沙盒是隔離的測試環境；Node.js 24.22.1）實測：**本機完整性檢查、本機 secret 掃描（0 處疑似金鑰或密碼）與自動測試 **102/102 通過**；本地宿主 `--check`／`--smoke`、本機網頁只綁 `127.0.0.1`、token／Origin／Host 檢查、狀態重啟接續、額度耗盡睡眠與喚醒、兩場景撒嬌（機率可注入、紀錄分開、7 天冷卻、可關閉、台詞來自寫死台詞池）、圖片網址 DNS 與嵌入式 IPv6／NAT64／6to4／Teredo 阻擋、DNS rebinding 派送前重檢、已安裝資料夾開啟本地宿主，以及 `scripts/minimal-host.mjs` 的唯讀示範與不洩漏 `.env` 值。全新安裝時的互動問答流程未在本分支重新實跑；實際測試數以本分支執行結果為準。
 - **先前 main 的 Linux 紀錄：**Linux x64（另一種處理器架構）沙盒曾實際跑過「Node.js 缺失」提示分支，以及 `.tar.xz` 官方 SHA-256 驗證與自動解壓分支（Node.js 22.13.0）。這不代表各種 Linux 發行版桌面環境都已測試。
-- **尚未原生測試：**Windows、macOS 的安裝流程、PowerShell（Windows 內建命令列工具）／Gatekeeper、桌面雙擊、PATH（電腦找可執行檔的搜尋路徑）更新與不同檔案管理器互動。本分支 commit 的三平台 CI（持續整合，改動後自動跑檢查的系統；設定為 Ubuntu（Linux 的一種）／Windows／macOS）中 Ubuntu 與 Windows 已通過，macOS 仍在排隊、結果尚未確認，不代表已通過；即使 CI 通過也不等於實機雙擊驗證。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
+- **尚未原生測試：**Windows、macOS 的安裝流程、PowerShell（Windows 內建命令列工具）／Gatekeeper、桌面雙擊、PATH（電腦找可執行檔的搜尋路徑）更新與不同檔案管理器互動。本分支 commit 的三平台 CI（持續整合，改動後自動跑檢查的系統；設定為 Ubuntu（Linux 的一種）／Windows／macOS）中 Ubuntu、Windows、macOS 已全部通過；macOS 一開始在排隊，當時結果尚未確認、不代表已通過，之後補跑成功。即使 CI 通過也不等於實機雙擊驗證。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
 - **其他尚未驗證：**Windows／macOS 的 Node.js 缺失分支仍未原生實跑；實際平台帳號、真實憑證與發文流程也未在本次測試中驗證（官方自動測試使用模擬資料）；本地宿主與模型的實際連線在自動測試中使用模擬回應，沒有用真實雲端或本機模型實測；瀏覽器畫面是依實際頁面文字整理的文字示意，沒有真機截圖。
 - 安裝位置會跟隨系統的「文件」資料夾設定：Windows 讀取已知資料夾（包含 OneDrive 導向），Linux 讀取 XDG（Linux 桌面設定慣例）的 `XDG_DOCUMENTS_DIR`（指定「文件」資料夾位置的名稱）導向；路徑含空格時安裝器本身可處理。官方原本的測試對含空格的完整檔案路徑處理有限，若家目錄（你的使用者資料夾）本身含空格，官方測試仍可能失敗。
 - Linux 自動驗證並解壓 Node 壓縮包需要 `curl`、`sha256sum` 和 `tar`；不支援的處理器架構需透過發行版圖形化軟體管理器安裝合格 Node.js。

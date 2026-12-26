@@ -81,7 +81,7 @@ The local host works without a model subscription: you can use a model running o
 
 The launcher also keeps the **local read-only demo host** (`scripts/minimal-host.mjs`) as a smallest-runnable-host example: it creates the companion with posting disabled, every network platform turned off, and no state written to disk, shows only the credential field count from `.env` (never values), and prefers `persona.local.json`. This repository still has no complete social interface and no official compatible-host list. When an already-installed folder is launched again, the launcher verifies local integrity and opens the local host instead of reinstalling.
 
-**CI status (as of 2026-12-27):** on `main` at `639313d`, the Ubuntu and Windows jobs pass; the macOS job has not earned a green check for this version — it was cancelled twice because GitHub's hosted macOS runners had no capacity (the job never got a machine), not because tests failed, and an earlier version did pass on macOS. On `review/installer` at `6ad0952`, the Ubuntu and Windows jobs pass; the macOS job is queued and has not completed yet. The branch was also verified in a Linux ARM64 sandbox (102/102 tests). Native double-click flows on Windows and macOS (including Gatekeeper) are still not verified on real hardware.
+**CI status (as of 2026-12-27):** on `main` at `639313d`, the Ubuntu and Windows jobs pass; the macOS job has not earned a green check for this version — it was cancelled twice because GitHub's hosted macOS runners had no capacity (the job never got a machine), not because tests failed, and an earlier version did pass on macOS. On `review/installer`, CI run 51979383362 at `2c10fd4` passes all three jobs (Ubuntu, Windows, and macOS). The branch was also verified in a Linux ARM64 sandbox (102/102 tests). Native double-click flows on Windows and macOS (including Gatekeeper) are still not verified on real hardware.
 
 ### Local host (bundled)
 
@@ -446,7 +446,7 @@ npm run local-host                   # 同第一行
 - **安全：** 只綁 `127.0.0.1`，檢查 `Host` 標頭與連線來源，`/api/*` 需要每次啟動的 token 標頭與相符的本機 `Origin`，網頁自包含且 CSP 限制外部資源，發文與平台讀取維持關閉。
 - **模型費用：** 本機模型免費、無額度；雲端模型使用你自己的 API 金鑰與免費額度。本地宿主不收集卡片、不會自動扣款；各服務的計費與免費額度限制仍由你自行確認。
 
-**CI 狀態（2026-12-27）**：`main` 的 `639313d` 上 Ubuntu 與 Windows 已通過；macOS 這一版**還沒拿到綠勾**——不是測試失敗，而是 GitHub 的 macOS 機器兩次都排不到、job 被系統取消，根本沒開始跑；前一版程式在 macOS 曾經成功。包含本地宿主、撒嬌請求與安全修復的 `review/installer`（`6ad0952`）已在 Linux ARM64 沙盒實測通過（102/102），Ubuntu 與 Windows job 已通過；macOS job 仍在排隊、尚未完成。Windows 與 macOS 的原生雙擊流程（含 Gatekeeper）仍未真機驗證。
+**CI 狀態（2026-12-27）**：`main` 的 `639313d` 上 Ubuntu 與 Windows 已通過；macOS 這一版**還沒拿到綠勾**——不是測試失敗，而是 GitHub 的 macOS 機器兩次都排不到、job 被系統取消，根本沒開始跑；前一版程式在 macOS 曾經成功。包含本地宿主、撒嬌請求與安全修復的 `review/installer`（`2c10fd4`）已在 Linux ARM64 沙盒實測通過（102/102），CI run 51979383362 的 Ubuntu、Windows、macOS 三個 job 也全部通過。Windows 與 macOS 的原生雙擊流程（含 Gatekeeper）仍未真機驗證。
 
 ### 安裝（開發者命令列方式）
 
