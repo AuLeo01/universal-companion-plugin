@@ -10,7 +10,8 @@
   "name": "universal-companion-plugin",
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node --test"
+    "setup:check": "node scripts/first-run.mjs",
+    "test": "node scripts/check.mjs"
   },
   "type": "module",
   "version": "0.2.0"

@@ -1,5 +1,7 @@
 # Universal Companion Plugin
 
+> **Before you start:** this is a plugin core for a compatible Node.js host, not a standalone desktop app. Node.js **22.13.0 or newer** is required to run its checks and integrate it. If you are new to Node.js, follow the [beginner install guide](INSTALL-ME-FIRST_zh-TW.md) first. After the local check passes, choose a compatible host and follow that host's documentation to load the core. “Smallest working example” below is a developer API example, not a host setup guide; depending on configuration, it may require platform credentials to run.
+
 So, you've seen those AI companion plugins where the AI has its own
 schedule, mood, and opinions, and occasionally pops up like "hey, look
 at this cool thing I found"? This is a general-purpose version of that
@@ -65,7 +67,13 @@ posted until you, the host, explicitly turn writes on.
 - Zero runtime dependencies (nothing extra to install), no telemetry
   (it doesn't phone home about you).
 
-## Install
+## New here? Start with the beginner install pack
+
+The plugin is a core library with no UI; real use still requires a compatible Node.js host. Follow [`INSTALL-ME-FIRST_zh-TW.md`](INSTALL-ME-FIRST_zh-TW.md) and double-click the launcher for your operating system. It guides Node.js installation and re-checks the version, resolves the current official source at the start of each run and pins one commit/tree for that installation, verifies Git blob hashes, runs the official syntax checks and tests, then offers optional local `.env` and persona questions. You do not need GitHub experience or terminal commands for that path. The packaged SHA256SUMS verifies local file integrity only; it does not prove source authenticity.
+
+## Install (developer / command-line route)
+
+The beginner double-click flow is described above. The commands in this section are for developers who already use Node.js and a terminal.
 
 You need Node.js 22.13 or newer. Check yours first:
 
@@ -95,6 +103,8 @@ Both should pass. If they don't, jump to Troubleshooting below.
 
 ### Keys and tokens
 
+The beginner installer can collect these values through hidden prompts and save them in a local plain-text `.env`. The installer does not upload the values; this core library does not load `.env` by itself, so a compatible host must load it and pass the values to the plugin. The commands below are the advanced manual alternative.
+
 The companion needs your own platform keys. Copy the names from
 [`.env.example`](.env.example) into your environment — never commit
 real values to git, that's how keys leak:
@@ -107,23 +117,32 @@ real values to git, that's how keys leak:
 | `META_ACCESS_TOKEN` | Facebook Page / Instagram / Threads |
 | `MODEL_API_KEY` | Your model provider, if you set one |
 
-On macOS/Linux:
+On macOS/Linux (Bash or zsh; type the key only at the hidden prompt):
 
 ```sh
-export YOUTUBE_API_KEY="your-key-here"
+printf 'YOUTUBE_API_KEY (input hidden): '
+read -r -s YOUTUBE_API_KEY
+printf '\n'
+export YOUTUBE_API_KEY
 ```
 
 On Windows PowerShell:
 
 ```powershell
-$env:YOUTUBE_API_KEY = "your-key-here"
+$secureKey = Read-Host "YOUTUBE_API_KEY (input hidden)" -AsSecureString
+$env:YOUTUBE_API_KEY = [System.Net.NetworkCredential]::new('', $secureKey).Password
 ```
+
+These commands keep the typed value out of the command text/history; the variable is available to programs launched from that same terminal session. Never paste a real key into a command, chat, or source file.
 
 ### Smallest working example
 
-Save this as `hello.mjs` in the project folder and run
-`node hello.mjs`. It only does a dry-run preview — nothing is posted,
-nothing even leaves your machine:
+This is a developer API example, not a beginner host connection flow.
+Save it as `hello.mjs` in the project folder and run `node hello.mjs`
+only after adapting the configuration and supplying any credentials the
+enabled platforms require. `writes.preview()` creates a preview object;
+this example does not submit a platform write. The code may not run as-is
+with the default platform settings and missing credentials:
 
 ```js
 import { createUniversalCompanion } from './src/index.mjs';
@@ -313,6 +332,10 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 
 ## 繁體中文說明
 
+### 開始前先確認
+
+這是給相容的 Node.js 宿主程式載入的插件核心函式庫，沒有自己的使用者介面，也不是獨立桌面 App。實際使用仍需要相容的宿主。新手請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)雙擊啟動檔；若缺少或 Node.js 版本太舊，啟動器會開官方下載頁並在安裝後自動重檢。安裝器每次執行都解析當時的官方來源，並為該次安裝固定單一 commit/tree、逐檔比對 Git blob SHA，再執行官方測試。SHA256SUMS 只代表本機檔案完整性，不證明來源真偽。測試通過後，需選擇相容宿主並依宿主文件載入 `src/index.mjs`；README 的 Smallest working example 是開發者 API 範例，依設定可能需要平台憑證，並非宿主安裝或連接步驟。
+
 ### 通用版陪伴插件
 
 大家應該看過那種 AI 陪伴插件吧，就是 AI 有自己的作息、心情，偶爾
@@ -366,7 +389,11 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 - 零 runtime dependencies（不用另外裝一堆東西），無遙測（不會
   偷偷回報你的事）。
 
-### 安裝
+### 新手安裝
+
+請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)選擇 Windows、macOS 或 Linux 的雙擊啟動檔。新手流程不需 GitHub 經驗或輸入終端機命令；它會每次解析當時的官方來源、為該次安裝固定版本、執行測試，再用問答引導可選的金鑰與 persona 設定。金鑰保存在本機 `.env` 純文字檔，persona 通過官方 validator 後存為 `persona.local.json`；兩者都需由宿主程式自行載入，不會自動生效。Windows 與 macOS 尚未原生測試，詳細平台狀態及限制請看新手指南。
+
+### 安裝（開發者命令列方式）
 
 需要 Node.js 22.13 或更新的版本。先檢查你的：
 
@@ -393,7 +420,7 @@ npm run check
 
 兩個都要過。沒過的話往下看疑難排解。
 
-#### 鑰匙和 token
+#### 鑰匙和 token（開發者手動設定）
 
 要用你自己的平台鑰匙。把 [`.env.example`](.env.example) 裡的名字
 抄到你的環境變數，真正的值絕對不要 commit 進 git，鑰匙就是這樣
@@ -407,22 +434,30 @@ npm run check
 | `META_ACCESS_TOKEN` | Facebook 粉專／Instagram／Threads |
 | `MODEL_API_KEY` | 你設定的模型供應商 |
 
-macOS／Linux：
+macOS／Linux（Bash 或 zsh；請只在隱藏輸入提示處輸入金鑰）：
 
 ```sh
-export YOUTUBE_API_KEY="你的鑰匙"
+printf 'YOUTUBE_API_KEY（輸入不會顯示）：'
+read -r -s YOUTUBE_API_KEY
+printf '\n'
+export YOUTUBE_API_KEY
 ```
 
 Windows PowerShell：
 
 ```powershell
-$env:YOUTUBE_API_KEY = "你的鑰匙"
+$secureKey = Read-Host "YOUTUBE_API_KEY（輸入不會顯示）" -AsSecureString
+$env:YOUTUBE_API_KEY = [System.Net.NetworkCredential]::new('', $secureKey).Password
 ```
+
+輸入的值不會出現在命令文字／歷史紀錄裡；環境變數只提供給同一個終端機工作階段啟動的程式。不要把真實金鑰貼進命令、聊天或原始碼。
 
 #### 最小範例
 
-把下面存成專案資料夾裡的 `hello.mjs`，跑 `node hello.mjs`。它只做
-預覽，什麼都不會發，連網路都不會連：
+以下是開發者 API 範例，不是新手連接宿主的步驟。將它存成
+`hello.mjs` 後，需依設定準備必要的平台憑證再執行；預設平台設定
+與缺少憑證時，程式可能無法直接執行。`writes.preview()` 會建立預覽
+物件，這段範例不會提交平台寫入：
 
 ```js
 import { createUniversalCompanion } from './src/index.mjs';
