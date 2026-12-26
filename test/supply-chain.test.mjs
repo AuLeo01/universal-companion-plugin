@@ -112,6 +112,104 @@ test('launchers warn on unverified Node signatures and guide states platform lim
   assert.match(guide, /XDG/);
 });
 
+test('beginner guide labels text mockups and explains the local demo host honestly', async () => {
+  const guide = await readFile(join(projectRoot, 'INSTALL-ME-FIRST_zh-TW.md'), 'utf8');
+  assert.match(guide, /文字示意（非真機截圖）/);
+  assert.match(guide, /本地示範宿主/);
+  assert.match(guide, /沒有內建完整社群介面/);
+  assert.match(guide, /沒有官方相容宿主清單/);
+  assert.match(guide, /發文：關閉（預設）/);
+  assert.match(guide, /金鑰就是密碼/);
+  assert.match(guide, /完整性檢查不能證明來源/);
+  assert.match(guide, /不適合/);
+  assert.match(guide, /終端機（[^）]*命令列/);
+  assert.match(guide, /GitHub（[^）]*公開存放/);
+  assert.match(guide, /PATH[^\n]*搜尋路徑/);
+  assert.match(guide, /commit[^\n]*版本存檔/);
+  assert.match(guide, /snapshot[^\n]*固定/);
+  assert.match(guide, /HTTPS[^\n]*加密/);
+  assert.match(guide, /PowerShell[^\n]*命令列/);
+  assert.match(guide, /CI（持續整合）/);
+  assert.match(guide, /XDG[^\n]*設定慣例/);
+  assert.match(guide, /repository[^\n]*資料夾/);
+  assert.match(guide, /branch[^\n]*版本線/);
+  assert.match(guide, /PR（Pull Request）/);
+  assert.match(guide, /SHA-1[^\n]*指紋/);
+  assert.match(guide, /Git blob SHA[^\n]*指紋/);
+  assert.match(guide, /三平台 CI[^\n]*結果尚未確認/);
+  assert.match(guide, /不代表已通過/);
+  assert.match(guide, /即使 CI 通過也不等於實機雙擊驗證/);
+  assert.match(guide, /Windows、macOS 的安裝流程/);
+});
+
+test('local demo host is read-only, reports posting off, and never prints .env values', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-demo-'));
+  const copy = join(sandbox, 'project');
+  try {
+    await cp(projectRoot, copy, {
+      recursive: true,
+      filter: (source) => !source.split(/[\\/]/).includes('.git'),
+    });
+    const youtubeSecret = 'YOUTUBE-SECRET-VALUE-123';
+    const metaSecret = 'META-SECRET-VALUE-456';
+    const unrelatedSecret = 'UNRELATED-SECRET-VALUE-789';
+    await writeFile(
+      join(copy, '.env'),
+      [
+        `YOUTUBE_API_KEY=${youtubeSecret}`,
+        `META_ACCESS_TOKEN="${metaSecret}"`,
+        `UNRELATED_SECRET=${unrelatedSecret}`,
+        '',
+      ].join('\n'),
+    );
+
+    const result = spawnSync(process.execPath, ['scripts/minimal-host.mjs', '--check'], {
+      cwd: copy,
+      encoding: 'utf8',
+    });
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    assert.equal(result.status, 0, output);
+    assert.match(output, /本地示範宿主（唯讀）/);
+    assert.match(output, /發文：關閉（預設）/);
+    assert.match(output, /唯讀模式：是/);
+    assert.match(output, /網路平台：全部關閉/);
+    assert.match(output, /已從 \.env 讀取 2 個欄位（不顯示內容）/);
+    assert.ok(!output.includes(youtubeSecret), 'YouTube secret leaked to demo output');
+    assert.ok(!output.includes(metaSecret), 'Meta secret leaked to demo output');
+    assert.ok(!output.includes(unrelatedSecret), 'Unrelated .env value leaked to demo output');
+    assert.ok(!output.includes('UNRELATED_SECRET'), 'Unrelated .env name should not be reported');
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('first-run on an installed folder verifies integrity and opens the demo host without reinstalling', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-installed-'));
+  const copy = join(sandbox, 'project');
+  try {
+    await cp(projectRoot, copy, {
+      recursive: true,
+      filter: (source) => !source.split(/[\\/]/).includes('.git'),
+    });
+    await writeFile(join(copy, 'INSTALL-RESULT.txt'), 'installed by test\n');
+
+    const result = spawnSync(process.execPath, ['scripts/first-run.mjs'], {
+      cwd: copy,
+      encoding: 'utf8',
+      env: { ...process.env, UCP_SETUP_NONINTERACTIVE: '1' },
+    });
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    assert.equal(result.status, 0, output);
+    assert.match(output, /完整性檢查通過/);
+    assert.match(output, /偵測到這是已安裝的資料夾/);
+    assert.match(output, /本地示範宿主（唯讀）/);
+    assert.match(output, /發文：關閉（預設）/);
+    assert.doesNotMatch(output, /正在向官方 GitHub API 解析/);
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
 test('an unlisted test file is rejected before the test runner executes it', async () => {
   const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-integrity-'));
   const copy = join(sandbox, 'project');

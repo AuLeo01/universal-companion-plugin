@@ -116,9 +116,9 @@ echo "使用 Node.js：$("$node_path" -p 'process.versions.node')"
 result=$?
 echo
 if [ "$result" -eq 0 ]; then
-  echo '安裝與官方測試完成。按 Enter 關閉視窗。'
+  echo '流程完成（安裝或本地示範宿主）。按 Enter 關閉視窗。'
 else
-  echo '安裝或檢查未完成。請記下第一個錯誤，依照 INSTALL-ME-FIRST_zh-TW.md 處理。按 Enter 關閉視窗。'
+  echo '流程未完成。請記下第一個錯誤，依照 INSTALL-ME-FIRST_zh-TW.md 處理。按 Enter 關閉視窗。'
 fi
 IFS= read -r _
 exit "$result"

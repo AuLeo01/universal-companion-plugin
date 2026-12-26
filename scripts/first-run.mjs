@@ -347,6 +347,18 @@ function runOfficialCheck(installationRoot) {
   const testCount = output.match(/ℹ tests\s+(\d+)/)?.[1] ?? '請看上方測試摘要';
   return testCount;
 }
+function runLocalDemoHost(cwd) {
+  console.log('\n正在開啟本地示範宿主（唯讀、不連線、不發文）……');
+  const result = spawnSync(process.execPath, ['scripts/minimal-host.mjs', '--no-wait'], {
+    cwd,
+    stdio: 'inherit',
+    env: testEnvironment(),
+    timeout: 60_000,
+    windowsHide: true,
+  });
+  if (result.error) fail(`無法開啟本地示範宿主：${result.error.message}`);
+  if (result.status !== 0) fail(`本地示範宿主未完成（結束狀態 ${result.status}）。`);
+}
 
 function askLine(question) {
   const input = createInterface({ input: process.stdin, output: process.stdout });
@@ -520,6 +532,7 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
     `Installer package SHA256SUMS: local integrity check only; it does not authenticate source origin.`,
     'Each run resolves the current official source and pins one commit/tree for this installation; every file matched its Git tree blob SHA.',
     'The GitHub API/HTTPS response is not a separate publisher signature or independent review.',
+    'Local demo host: open this installed folder and double-click the same START_HERE launcher; it is read-only and does not post.',
     '',
   ].join('\n');
   await writeFile(join(installationRoot, 'INSTALL-RESULT.txt'), content, { flag: 'wx' });
@@ -530,6 +543,21 @@ async function main() {
   console.log('此程式是沒有 UI 的插件核心函式庫；需要相容的 Node.js 宿主程式才能實際使用。');
   assertNodeVersion();
   console.log(`目前 Node.js：${process.versions.node}`);
+  if (existsSync(join(projectRoot, 'INSTALL-RESULT.txt'))) {
+    console.log('\n偵測到這是已安裝的資料夾；接下來開啟本地示範宿主（唯讀、不連線、不發文）。');
+    console.log('若你要重新安裝，請重新下載維護者提供的安裝包，不要在已安裝資料夾內重複安裝。');
+    const integrity = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], {
+      cwd: projectRoot,
+      stdio: 'inherit',
+      env: testEnvironment(),
+      timeout: 60_000,
+      windowsHide: true,
+    });
+    if (integrity.error) fail(`無法執行本機完整性檢查：${integrity.error.message}`);
+    if (integrity.status !== 0) fail('安裝資料夾本機完整性檢查未通過；未開啟本地示範宿主。');
+    runLocalDemoHost(projectRoot);
+    return;
+  }
 
   console.log('\n第 1 步：先檢查你開啟的安裝套件本機完整性與安全回歸測試。');
   const localCheck = spawnSync(process.execPath, ['scripts/check.mjs'], {
@@ -565,10 +593,21 @@ async function main() {
 
     console.log('\n安裝與官方測試完成。');
     console.log(`安裝位置：${installationRoot}`);
-    console.log('下一步：找一個相容的 Node.js 宿主程式，依該宿主的文件整合並載入 src/index.mjs。README.md 的 Smallest working example 是開發者 API 範例，不是宿主安裝／連接步驟，且執行時可能需要平台憑證。');
+    console.log('下一步：先開啟本地示範宿主（唯讀、不連線、不發文）確認插件核心可以載入。');
+    console.log('本地示範宿主不是社群 App；真正的讀取、聊天或發文仍需要支援此插件的宿主。本專案目前沒有內建完整社群介面，也沒有官方相容宿主清單。');
     console.log('API 金鑰需由宿主載入 .env 後傳入；若建立了 persona.local.json，也需由宿主讀取並傳入。兩者都不會自行連接或生效。');
     console.log('persona 範例：docs/persona/example.json；空白模板：docs/persona/template.json。');
     console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
+    const interactive = process.stdin.isTTY && process.env.CI !== '1' && process.env.UCP_SETUP_NONINTERACTIVE !== '1';
+    if (interactive) {
+      if ((await askLine('要現在開啟本地示範宿主看看嗎？（y/N）：')).toLowerCase().startsWith('y')) {
+        runLocalDemoHost(installationRoot);
+      } else {
+        console.log('稍後可打開安裝資料夾，雙擊同一平台的 START_HERE_* 啟動檔，就會開啟本地示範宿主。');
+      }
+    } else {
+      console.log('之後可打開安裝資料夾，雙擊同一平台的 START_HERE_* 啟動檔，就會開啟本地示範宿主。');
+    }
   } finally {
     if (!keepInstallation) await rm(installationRoot, { recursive: true, force: true });
   }

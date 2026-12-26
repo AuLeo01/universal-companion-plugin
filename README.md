@@ -1,6 +1,6 @@
 # Universal Companion Plugin
 
-> **Before you start:** this is a plugin core for a compatible Node.js host, not a standalone desktop app. Node.js **22.13.0 or newer** is required to run its checks and integrate it. If you are new to Node.js, follow the [beginner install guide](INSTALL-ME-FIRST_zh-TW.md) first. After the local check passes, choose a compatible host and follow that host's documentation to load the core. “Smallest working example” below is a developer API example, not a host setup guide; depending on configuration, it may require platform credentials to run.
+> **Before you start:** this is a plugin core for a compatible Node.js host, not a standalone desktop app. Node.js **22.13.0 or newer** is required to run its checks and integrate it. If you are new to Node.js, follow the [beginner install guide](INSTALL-ME-FIRST_zh-TW.md) first. The installer can open a local, read-only demo host (`scripts/minimal-host.mjs`) that proves the core loads with posting disabled, but it is not a chat or social app. Real reading, chatting, or posting still needs a compatible Node.js host; this repository does not include a complete social interface or an official list of compatible hosts. “Smallest working example” below is a developer API example, not a host setup guide; depending on configuration, it may require platform credentials to run.
 
 So, you've seen those AI companion plugins where the AI has its own
 schedule, mood, and opinions, and occasionally pops up like "hey, look
@@ -71,6 +71,21 @@ posted until you, the host, explicitly turn writes on.
 
 The plugin is a core library with no UI; real use still requires a compatible Node.js host. Follow [`INSTALL-ME-FIRST_zh-TW.md`](INSTALL-ME-FIRST_zh-TW.md) and double-click the launcher for your operating system. It guides Node.js installation and re-checks the version, resolves the current official source at the start of each run and pins one commit/tree for that installation, verifies Git blob hashes, runs the official syntax checks and tests, then offers optional local `.env` and persona questions. You do not need GitHub experience or terminal commands for that path. The packaged SHA256SUMS verifies local file integrity only; it does not prove source authenticity.
 
+After installation, the launcher can open the **local read-only demo host** (`scripts/minimal-host.mjs`). It creates the companion with posting disabled, every network platform turned off, and no state written to disk. It only reads the credential field count from `.env` (never prints values) and prefers `persona.local.json`, falling back to the shipped example. It is a smallest-runnable-host example, not a full social app: this repository currently has no built-in complete host UI and no official compatible-host list. For a quick check without the installer:
+
+```sh
+node scripts/minimal-host.mjs --check
+```
+
+The demo host is also the entry point when an already-installed folder is launched again: the launcher verifies local integrity and opens the demo instead of reinstalling.
+
+**CI status (as of 2026-12-26):** the Ubuntu and Windows jobs pass. The
+macOS job has **not** earned a green check for this version — it was
+cancelled twice because GitHub's hosted macOS runners had no capacity
+(the job never got a machine), not because tests failed. An earlier
+version did pass on macOS. Native double-click flows on Windows and
+macOS (including Gatekeeper) are still not verified on real hardware.
+
 ## Install (developer / command-line route)
 
 The beginner double-click flow is described above. The commands in this section are for developers who already use Node.js and a terminal.
@@ -137,7 +152,7 @@ These commands keep the typed value out of the command text/history; the variabl
 
 ### Smallest working example
 
-This is a developer API example, not a beginner host connection flow.
+This is a developer API example, not a beginner host connection flow and not the local demo host. The read-only demo host lives in `scripts/minimal-host.mjs`; see the beginner section above.
 Save it as `hello.mjs` in the project folder and run `node hello.mjs`
 only after adapting the configuration and supplying any credentials the
 enabled platforms require. `writes.preview()` creates a preview object;
@@ -296,10 +311,11 @@ And again: PowerShell environment variables are `$env:NAME = "value"`.
   runtime and must never be committed to this repository.
 - Model provider, model, and base URL come only from `config.model`;
   sneaky override arguments are rejected.
-- This runs on a computer or self-hosted machine. A phone interface
-  and integration with a specific plugin host are not implemented yet;
-  this repository is a reviewed core plus host layer, not a
-  one-click installable plugin for a specific host.
+- This runs on a computer or self-hosted machine. A phone interface,
+  a complete social UI, and integration with a specific plugin host are
+  not implemented yet; this repository is a reviewed core plus a local
+  read-only demo host, not a one-click installable plugin for a specific
+  host.
 
 ## Development
 
@@ -334,7 +350,7 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 
 ### 開始前先確認
 
-這是給相容的 Node.js 宿主程式載入的插件核心函式庫，沒有自己的使用者介面，也不是獨立桌面 App。實際使用仍需要相容的宿主。新手請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)雙擊啟動檔；若缺少或 Node.js 版本太舊，啟動器會開官方下載頁並在安裝後自動重檢。安裝器每次執行都解析當時的官方來源，並為該次安裝固定單一 commit/tree、逐檔比對 Git blob SHA，再執行官方測試。SHA256SUMS 只代表本機檔案完整性，不證明來源真偽。測試通過後，需選擇相容宿主並依宿主文件載入 `src/index.mjs`；README 的 Smallest working example 是開發者 API 範例，依設定可能需要平台憑證，並非宿主安裝或連接步驟。
+這是給相容的 Node.js 宿主程式載入的插件核心函式庫，沒有自己的使用者介面，也不是獨立桌面 App。實際使用仍需要相容的宿主。新手請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)雙擊啟動檔；若缺少或 Node.js 版本太舊，啟動器會開官方下載頁並在安裝後自動重檢。安裝器每次執行都解析當時的官方來源，並為該次安裝固定單一 commit/tree、逐檔比對 Git blob SHA，再執行官方測試。SHA256SUMS 只代表本機檔案完整性，不證明來源真偽。安裝完成後可開啟**本地唯讀示範宿主**（`scripts/minimal-host.mjs`）確認插件核心能載入；它關閉發文與所有網路平台、不寫入狀態，只顯示 `.env` 讀到的金鑰欄位數（不顯示值），並優先載入 `persona.local.json`。這個示範宿主不是聊天或社群 App：本倉庫目前沒有內建完整社群介面，也沒有官方相容宿主清單。真正的讀取、聊天或發文仍需選擇相容宿主並依其文件載入 `src/index.mjs`；README 的 Smallest working example 是開發者 API 範例，依設定可能需要平台憑證，並非宿主安裝或連接步驟。
 
 ### 通用版陪伴插件
 
@@ -391,7 +407,9 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 
 ### 新手安裝
 
-請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)選擇 Windows、macOS 或 Linux 的雙擊啟動檔。新手流程不需 GitHub 經驗或輸入終端機命令；它會每次解析當時的官方來源、為該次安裝固定版本、執行測試，再用問答引導可選的金鑰與 persona 設定。金鑰保存在本機 `.env` 純文字檔，persona 通過官方 validator 後存為 `persona.local.json`；兩者都需由宿主程式自行載入，不會自動生效。Windows 與 macOS 尚未原生測試，詳細平台狀態及限制請看新手指南。
+請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)選擇 Windows、macOS 或 Linux 的雙擊啟動檔。新手流程不需 GitHub 經驗或輸入終端機命令；它會每次解析當時的官方來源、為該次安裝固定版本、執行測試，再用問答引導可選的金鑰與 persona 設定。金鑰保存在本機 `.env` 純文字檔，persona 通過官方 validator 後存為 `persona.local.json`；兩者都需由宿主程式自行載入，不會自動生效。安裝完成後，安裝器可以開啟本地唯讀示範宿主（`scripts/minimal-host.mjs`），或之後在已安裝資料夾再雙擊同一啟動檔開啟；它不會重新安裝，只會先做本機完整性檢查。示範宿主關閉發文與所有網路平台、不寫入狀態，用來確認插件核心能載入，但不是完整社群介面；目前沒有官方相容宿主清單。Windows 與 macOS 尚未原生測試，詳細平台狀態及限制請看新手指南。
+
+**CI 狀態（2026-12-26）**：Ubuntu 與 Windows 已通過。macOS 這一版**還沒拿到綠勾**——不是測試失敗，而是 GitHub 的 macOS 機器兩次都排不到、job 被系統取消，根本沒開始跑；前一版程式在 macOS 曾經成功。Windows 與 macOS 的原生雙擊流程（含 Gatekeeper）仍未真機驗證。
 
 ### 安裝（開發者命令列方式）
 
@@ -592,8 +610,9 @@ new FileQuotaStore({ directory: './companion-state' }).quarantine();
   宿主程序在執行時提供，絕對不要 commit 到這個倉庫。
 - 模型供應商、模型、base URL 只認 `config.model`，偷偷塞覆蓋
   參數會被拒絕。
-- 這東西跑在電腦或自架主機上。手機介面和特定插件宿主整合還沒
-  做；這個倉庫是審查過的核心加宿主層，不是一鍵安裝的插件。
+- 這東西跑在電腦或自架主機上。手機介面、完整社群介面和特定插件
+  宿主整合還沒做；這個倉庫是審查過的核心加本地唯讀示範宿主，
+  不是一鍵安裝的特定宿主插件。
 
 ### 開發
 

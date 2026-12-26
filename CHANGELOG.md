@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Installer guide plain-language pass and local read-only demo host
+  (review/installer); CI re-run to confirm macOS after a runner-capacity
+  cancellation.
+
 ## 0.2.0 — public release
 
 The companion grows from a read-only core into the full companion loop:
