@@ -37,8 +37,8 @@
 - Docs updated (README, beginner guide, state contract, persona template
   and docs, SECURITY); new tests cover requests, local host, and security.
 - Still unverified: Windows/macOS native double-click and Gatekeeper,
-  three-platform CI for this branch, real platform credentials/writes, and
-  real browser screenshots.
+  macOS CI for this branch (queued; Ubuntu and Windows pass), real platform
+  credentials/writes, and real browser screenshots.
 
 ## 0.2.0 — public release
 
