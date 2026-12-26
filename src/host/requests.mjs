@@ -31,9 +31,23 @@ const MAX_LINE_LENGTH = 240;
 // wording are refused so a persona file cannot turn the companion into an
 // advertisement. The patterns cover both explicit URLs and bare domains such
 // as "paypal.me/name" or "example.com/pay".
-const LINK_PATTERN = /(?:https?:\/\/|ftp:\/\/|mailto:|www\.|(?:[a-z0-9-]+\.)+(?:com|net|org|io|tw|co|app|me|ly|gg|cc|is|shop|store|pay|link|site|xyz|info|biz|dev|ai|cn|hk|jp|kr|uk|us|de|fr|ca|au|club|top|vip|pro)(?:[/?#]|$))/i;
+const LINK_PATTERN = /(?:https?:\/\/|ftp:\/\/|mailto:|www\.|(?:[a-z0-9-]+\.)+(?:com|net|org|io|tw|co|app|me|ly|gg|cc|is|shop|store|pay|link|site|xyz|info|biz|dev|ai|cn|hk|jp|kr|uk|us|de|fr|ca|au|club|top|vip|pro)(?![a-z0-9-]))/i;
 const PAYMENT_TERMS_CJK = /(?:付費|付錢|付款|訂閱|贊助|斗內|抖內|打賞|課金|儲值|充值|刷卡|信用卡|轉帳|匯款|購買|買會員|加入會員|連結|網址)/;
-const PAYMENT_TERMS_EN = /\b(?:link|links|url|subscribe|subscription|patreon|paypal|venmo|zelle|onlyfans|ko-fi|kofi|buymeacoffee|buy me a coffee|cash ?app|donate|donation|tip ?jar|paywall|payment|billing|checkout|membership)\b/i;
+const PAYMENT_TERM_WORDS = Object.freeze([
+  'link', 'links', 'url', 'subscribe', 'subscription', 'patreon', 'paypal',
+  'venmo', 'zelle', 'onlyfans', 'kofi', 'buymeacoffee', 'cashapp',
+  'donate', 'donation', 'tipjar', 'paywall', 'payment', 'billing',
+  'checkout', 'membership',
+]);
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Allow whitespace and punctuation/symbol separators between letters so
+// "sub scribe", "pay pal", and "s-u-b-s-c-r-i-b-e" match the same terms.
+const PAYMENT_TERMS_EN = new RegExp(
+  `(?<![A-Za-z])(?:${PAYMENT_TERM_WORDS
+    .map((word) => [...word].map(escapeRegExp).join('[\\s\\p{P}\\p{S}]*'))
+    .join('|')})(?![A-Za-z])`,
+  'iu',
+);
 
 /**
  * Throw when a request line contains a link or payment/subscription wording.
@@ -41,22 +55,23 @@ const PAYMENT_TERMS_EN = /\b(?:link|links|url|subscribe|subscription|patreon|pay
  */
 export function assertRequestLineAllowed(line, name = 'request line') {
   if (typeof line !== 'string') throw new TypeError(`${name} must be a string`);
-  // Normalize compatibility forms and drop invisible format characters so
-  // fullwidth text, zero-width characters, and punctuation separators cannot
-  // hide a payment/subscription term or a link. English single-letter
-  // obfuscation such as "s-u-b-s-c-r-i-b-e" is collapsed back to a word.
-  const normalized = line.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  // Normalize compatibility forms, drop combining marks and invisible format
+  // characters so fullwidth text, accented letters, zero-width characters,
+  // and punctuation separators cannot hide a payment/subscription term or a
+  // link. English single-letter obfuscation such as "s-u-b-s-c-r-i-b-e" is
+  // collapsed back to a word.
+  const normalized = line.normalize('NFKD').replace(/\p{M}/gu, '').replace(/\p{Cf}/gu, '');
   const collapsed = normalized.replace(
     /(?<![A-Za-z])(?:[A-Za-z][\s\p{P}\p{S}]+){2,}[A-Za-z](?![A-Za-z])/gu,
     (match) => match.replace(/[^A-Za-z]/g, ''),
   );
-  const linkView = collapsed.replace(/[\s\-_\u2010-\u2015[\](){}<>]+/gu, '');
+  const linkView = collapsed
+    .replace(/[\u3002\uff61]/g, '.')
+    .replace(/[\s\-_\u2010-\u2015[\](){}<>]+/gu, '');
   const cjkView = collapsed.replace(/[\p{P}\p{S}\s]/gu, '');
-  const enCompact = collapsed.replace(/[\p{P}\p{S}]/gu, '');
   if (LINK_PATTERN.test(linkView)
       || PAYMENT_TERMS_CJK.test(cjkView)
-      || PAYMENT_TERMS_EN.test(collapsed)
-      || PAYMENT_TERMS_EN.test(enCompact)) {
+      || PAYMENT_TERMS_EN.test(collapsed)) {
     throw new TypeError(`${name} must not include payment, subscription, or link content`);
   }
   return line;

@@ -30,12 +30,14 @@
   applies this canonical check plus DNS. DNS lookups must return only public
   addresses; private, loopback, link-local, CGNAT, multicast, documentation,
   benchmark, and reserved ranges are refused (including `192.31.196.0/24`,
-  `192.52.193.0/24`, `192.88.99.0/24`, and `192.175.48.0/24`). Trailing-dot
+  `192.52.193.0/24`, `192.88.99.0/24`, `192.175.48.0/24`, and the entire
+  non-globally-reachable `2001::/23` special-purpose block; public addresses
+  such as `2001:4860:4860::8888` remain allowed). Trailing-dot
   hostnames are normalized and leading-zero or non-canonical IPv4 literals
   are rejected. Embedded IPv4 forms are parsed as full IPv6, including
   IPv4-mapped, IPv4-compatible (`::7f00:1`), IPv4-translated (`::ffff:0:0/96`),
-  NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), Teredo (`2001:0000::/32`),
-  ULA, site-local, and link-local forms. The canonical URL is what is sent to
+  NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), Teredo (`2001:0000::/32`,
+  inside `2001::/23`), ULA, site-local, and link-local forms. The canonical URL is what is sent to
   the platform and stored in the journal. The check runs again before
   dispatch (`MetaAdapter` image fetch and `WriteService` submit/confirm), and
   a failed re-check refuses the write as `failed` instead of dispatching
@@ -59,11 +61,14 @@
   session token is never written to disk. Sleeping chat does not call the
   model and `autoWakeOnChat` defaults to false; an explicit wake/reconnect
   or a saved model-setting change probes once. Ask-for-a-treat lines and
-  `persona.host.sleepFarewell` reject links, bare domains, and
-  payment/subscription wording after NFKC normalization and removal of
-  zero-width characters and punctuation/letter separators (for example
-  `付-費`, `訂·閱`, `s-u-b-s-c-r-i-b-e`, or a zero-width character inside a
-  word). Posting and platform reads are disabled in this host.
+  `persona.host.sleepFarewell` reject links, bare domains (including domains
+  followed by Chinese text or punctuation), and payment/subscription wording
+  after NFKD compatibility normalization, removal of combining marks and
+  zero-width characters, normalization of ideographic full stops
+  (U+3002/U+FF61) for link checks, and collapsing punctuation/letter
+  separators or spaces inside English terms (for example `付-費`, `訂·閱`,
+  `s-u-b-s-c-r-i-b-e`, `s\u0301ubscribe`, `pay pal`, `sub scribe`, or
+  `example。com/pay`). Posting and platform reads are disabled in this host.
 - **Core/host layer split.** The core entry (`src/index.mjs`) exports core
   logic only, and its recursive import graph excludes `src/host.mjs`, the
   local host modules, host persona validation, the ask-for-a-treat module,
@@ -93,10 +98,12 @@
   the matched value. It covers private keys, OpenAI/Anthropic/Google/GitHub
   (including `github_pat_`)/Slack/AWS tokens, JWTs, AWS secret access key
   assignments, sensitive assignments, environment assignments, and URL
-  credentials; placeholder matching is limited to anchored fixture-like or
-  low-entropy values rather than a broad substring, so high-entropy keys
-  containing words such as `example` or `dummy` are still reported. It is a
-  backstop, not a guarantee.
+  credentials; placeholder matching is limited to exact fixture values,
+  fixed low-entropy placeholder labels from a closed word list, or
+  low-entropy values — never broad substrings or arbitrary alphanumeric label
+  segments — so high-entropy keys containing words such as `example` or
+  `dummy`, or hidden in `test-...-token`/`api-...-key` style labels, are
+  still reported. It is a backstop, not a guarantee.
 - **Writes are opt-in.** The default companion is read-only. Enabling
   writes (`config.write.enabled`) is the host's explicit authorization;
   `pending` mode holds drafts for host confirmation, `auto` mode

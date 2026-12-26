@@ -55,8 +55,30 @@ test('high-entropy keys containing example, dummy, fake, sample, or xxxx are sti
 test('anchored placeholder labels and fixture prefixes remain skipped', () => {
   for (const value of [
     'example', 'sample', 'dummy', 'fake', 'xxxx', 'test-token',
-    'your-api-key', 'YOUTUBE-SECRET-VALUE-123', 'https://user:pass@example.com/pic.jpg',
+    'meta-token', 'client-secret', 'your-token', 'your-api-key',
+    'x-rollback-test-token', 'YOUTUBE-SECRET-VALUE-123',
+    'https://user:pass@example.com/pic.jpg',
   ]) {
     assert.equal(looksLikePlaceholder(value), true, value);
   }
+});
+test('high-entropy values hidden inside placeholder-like labels are reported', () => {
+  const middles = [
+    'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6',
+    'AbCdEfGhIjKlMnOpQrStUvWxYz',
+  ];
+  for (const middle of middles) {
+    for (const value of [
+      `test-${middle}-token`,
+      `api-${middle}-key`,
+      `client-${middle}-secret`,
+      `your-${middle}-token`,
+    ]) {
+      assert.equal(looksLikePlaceholder(value), false, value);
+      assert.ok(scanText(`TOKEN="${value}"`, 'x').length > 0, value);
+    }
+  }
+  const exact = 'test-A1b2C3d4E5f6G7h8I9j0-token';
+  const findings = scanText(`TOKEN="${exact}"`, 'x');
+  assert.ok(findings.some((item) => item.type === 'sensitive-assignment'), exact);
 });

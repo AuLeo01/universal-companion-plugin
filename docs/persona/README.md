@@ -51,11 +51,14 @@ settings page. The built-in pools are:
 A refused or ignored request silences only that scene for seven days. A
 custom list replaces the built-in pool for that scene; an empty or missing
 list keeps the default. Custom request lines and `sleepFarewell` containing payment or
-subscription wording, URLs, or bare domains are rejected after NFKC
-normalization and removal of zero-width characters and punctuation/letter
-separators (including separated English letters), while safe customization
-remains. The sleep farewell line is separate from both pools and does not
-change the graceful-sleep behavior.
+subscription wording, URLs, or bare domains are rejected after NFKD
+normalization, removal of combining marks and zero-width characters,
+normalization of ideographic full stops (U+3002/U+FF61) for link checks, and
+collapsing punctuation/letter separators or spaces inside English terms
+(including separated English letters), while safe customization remains.
+Bare domains are also caught when followed by Chinese text or punctuation.
+The sleep farewell line is separate from both pools and does not change the
+graceful-sleep behavior.
 
 ## Validation rules
 
@@ -64,8 +67,9 @@ change the graceful-sleep behavior.
   contain credentials, tokens, or local paths.
 - The core validator checks the persona body only and ignores `host`; the
   host layer validates `host` (including payment/link filtering for request
-  lines and `sleepFarewell`, after normalizing punctuation, zero-width, and
-  letter separators) before the local host uses it.
+  lines and `sleepFarewell`, after NFKD normalization and removing combining
+  marks, zero-width characters, punctuation/letter separators, and spaces
+  inside English terms) before the local host uses it.
 - The validated persona is deeply frozen; later mutation of the input
   object cannot change it.
 - The persona is not persisted into companion state; the host supplies it
@@ -98,6 +102,8 @@ change the graceful-sleep behavior.
 兩場景的台詞與觸發邏輯都在宿主層純邏輯模組 `src/host/requests.mjs`，
 寫死在程式裡、不由模型生成，也不附任何付費或訂閱連結；
 留空或省略就使用內建台詞池。自訂台詞與 `host.sleepFarewell` 若含付費、訂閱字樣或
-連結／網址，會在 NFKC 正規化、移除零寬字元與標點／連字號等分隔符（英文也處理
-字母間分隔）後被拒絕，其他安全的文字仍可自訂。兩場景各自記錄觸發與冷卻、可各自關閉；
+連結／網址，會在 NFKD 正規化、移除組合重音與零寬字元、將表意句點
+（U+3002／U+FF61）正規化為 `.`、移除標點／連字號等分隔符（英文也處理字母間分隔與
+詞內空白）後被拒絕；裸網域後接中文或標點也會被攔截，其他安全的文字仍可自訂。
+兩場景各自記錄觸發與冷卻、可各自關閉；
 被拒絕或忽略後只冷卻該場景 7 天。睡眠道別與優雅降級行為不受影響。

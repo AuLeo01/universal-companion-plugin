@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Round-three residual fixes (N3, N5, N6; behavior unchanged):**
+  - `src/allowlist.mjs` now blocks the entire IANA non-globally-reachable
+    `2001::/23` block (instead of enumerating sub-ranges), while public
+    `2001:4860:4860::8888` remains allowed; comments and tests updated.
+  - `scripts/secret-scan.mjs` limits placeholder labels to a closed list of
+    fixed low-entropy words plus exact fixture values; high-entropy values
+    hidden in `test-...-token`, `api-...-key`, `client-...-secret`, or
+    `your-...-token` labels are reported, while the repository scan stays
+    clean.
+  - `src/host/requests.mjs` normalizes with NFKD, removes combining marks
+    (`\p{M}`), maps U+3002/U+FF61 ideographic full stops to `.` for link
+    checks, catches bare domains followed by Chinese text or punctuation,
+    and collapses separators or spaces inside English payment terms
+    (`s\u0301ubscribe`, `付\u0301費`, `pay pal`, `sub scribe`,
+    `example。com/pay`). `sleepFarewell` uses the same filter, and default
+    and ordinary affectionate lines remain allowed.
+  - Docs corrected: fail-closed fresh install stops before creating the
+    install folder and explains only on screen/console (no
+    `INSTALL-RESULT.txt`); successful installs record the result file.
+    `SECURITY.md`, persona docs, README, and the beginner guide match the
+    new behavior.
 - **Round-three review fixes (N1–N6, behavior unchanged):**
   - The core entry's recursive import graph no longer includes
     `src/host.mjs`: `StateStore`, `FileQuotaStore`, and `SchedulerHost` now
@@ -12,17 +33,22 @@
     `node:http`/`node:https`/`node:http2`.
   - Fresh install is fail-closed when no official branch tree matches the
     installer package: `scripts/first-run.mjs` stops without downloading
-    `main` and explains why in the console and `INSTALL-RESULT.txt`.
+    `main`, before creating the install folder, and explains why only in
+    the console/screen (no `INSTALL-RESULT.txt` is written on this path).
   - `src/allowlist.mjs` blocks additional IANA special-purpose IPv6 ranges
-    (AMT, AS112-v6, SRv6, Dummy IPv6 prefix, and related ranges) and rejects
-    every non-canonical IP-like host literal (short dotted forms, bare
-    integer, hex) before DNS lookup.
-  - `scripts/secret-scan.mjs` limits placeholder skipping to anchored
-    fixture values and low-entropy values, so high-entropy keys containing
-    `example`, `dummy`, `fake`, `sample`, or `xxxx` are reported.
-  - `src/host/requests.mjs` normalizes NFKC, removes zero-width characters,
-    handles punctuation/separator obfuscation including separated English
-    letters, and applies the same filter to `persona.host.sleepFarewell`.
+    (the entire `2001::/23` block, plus SRv6, Dummy IPv6 prefix, and related
+    ranges) and rejects every non-canonical IP-like host literal (short
+    dotted forms, bare integer, hex) before DNS lookup.
+  - `scripts/secret-scan.mjs` limits placeholder skipping to exact fixture
+    values, fixed low-entropy placeholder labels from a closed word list,
+    and low-entropy values, so high-entropy keys containing `example`,
+    `dummy`, `fake`, `sample`, or `xxxx`, or hidden in `test-...-token`
+    style labels, are reported.
+  - `src/host/requests.mjs` normalizes NFKD, removes combining marks and
+    zero-width characters, normalizes ideographic full stops for link
+    checks, handles punctuation/separator or word-space obfuscation
+    including separated English letters, and applies the same filter to
+    `persona.host.sleepFarewell`.
 - **Core/host layer split (behavior unchanged):** the core entry
   (`src/index.mjs`) no longer exports host modules (`host.mjs`,
   `requests.mjs`, `local-host.mjs`); host code loads from the new host entry
@@ -46,10 +72,12 @@
   the beginner guide explains terms and labels mockups; `scripts/first-run.mjs`
   computes the installer package's Git tree and installs the official branch
   head whose tree matches it; if no branch matches, it stops without
-  downloading `main` and records the reason, so a fresh double-click install
-  from `review/installer` gets that branch's local-host files. `INSTALL-RESULT.txt` records the source branch, package
-  tree, and whether it matched. A fresh-install end-to-end test uses a local
-  mock GitHub API; real Windows/macOS double-click flows remain unverified.
+  downloading `main` and explains the reason in the console only (no
+  `INSTALL-RESULT.txt` on that path), so a fresh double-click install from
+  `review/installer` gets that branch's local-host files. Successful installs
+  write `INSTALL-RESULT.txt`, which records the source branch, package tree,
+  and whether it matched. A fresh-install end-to-end test uses a local mock
+  GitHub API; real Windows/macOS double-click flows remain unverified.
 - **Bundled local host (`scripts/local-host.mjs`, `src/local-host.mjs`):**
   loopback-only web settings/chat page, private local channel, reads `.env`
   and `persona.local.json`, persists host state separately from core state
@@ -101,16 +129,19 @@
   `scripts/check.mjs`, reads only local files, never uploads contents,
   reports file/line/type without values, and exits non-zero on findings.
   Added detection for `github_pat_` tokens, JWTs, and AWS secret access key
-  assignments; placeholder matching is limited to anchored fixture-like or
-  low-entropy values instead of matching a short substring.
+  assignments; placeholder matching is limited to exact fixture values,
+  fixed low-entropy placeholder labels from a closed word list, or
+  low-entropy values instead of matching a short substring or arbitrary
+  alphanumeric label segments.
 - **CI and docs:** CI run 51950895518 on `main` `639313d` and run
   51979383362 on `review/installer` `2c10fd4` passed Ubuntu, Windows, and
   macOS. Run 51979648605 on `0c05a59` failed overall because the macOS job
   was cancelled before starting due to runner capacity (Ubuntu and Windows
-  passed). The new local commit (round-three review fixes N1–N6) has not been
-  pushed; its three-platform CI result is unconfirmed. Docs state exact
-  per-commit status and do not claim branch-tip CI passed. Local Linux ARM64
-  sandbox verification passed integrity, secret scan, and 129/129 tests.
+  passed). The new local commit (round-three review fixes N1–N6 plus
+  N3/N5/N6 residual and doc fixes) has not been pushed; its three-platform
+  CI result is unconfirmed. Docs state exact per-commit status and do not
+  claim branch-tip CI passed. Local Linux ARM64 sandbox verification passed
+  integrity, secret scan, and 131/131 tests.
 - Still unverified: Windows/macOS native double-click and Gatekeeper,
   three-platform CI for the new local commit (not pushed yet), real platform
   credentials/writes, real model connections, DNS rebinding/redirect residual

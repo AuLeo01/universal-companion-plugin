@@ -197,8 +197,12 @@ test('custom request lines refuse payment, subscription, and link wording while 
   // separators must not hide the same payment/subscription/link wording.
   for (const line of [
     '付-費', '訂·閱', '付 費', '訂\u200b閱', '付\u200b費', '付😀費',
+    '付\u0301費',
     'ｓｕｂｓｃｒｉｂｅ', 's-u-b-s-c-r-i-b-e', 's u b s c r i b e',
     's.u.b.s.c.r.i.b.e', 'sub\u200bscribe', 'sub-scribe', 'pay-pal',
+    's\u0301ubscribe', 'sub scribe', 'pay pal',
+    'example。com/pay', 'www。example。com', 'example｡com',
+    '去 example.com 看看', 'example.com!', 'example.com，看看',
     'h-t-t-p-s://example.com',
   ]) {
     assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, or link content/, line);
@@ -219,7 +223,8 @@ test('custom request lines refuse payment, subscription, and link wording while 
   }
   for (const sleepFarewell of [
     '訂閱我的頻道', '訂·閱我的頻道', '付-費後再見', 's-u-b-s-c-r-i-b-e to me',
-    'sub\u200bscribe to me', 'https://example.com',
+    'sub\u200bscribe to me', 's\u0301ubscribe', '付\u0301費', 'example。com/pay',
+    '去 example.com 看看', 'https://example.com',
   ]) {
     assert.throws(
       () => validatePersonaHost({ sleepFarewell }),

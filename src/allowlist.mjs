@@ -115,27 +115,17 @@ function isPrivateOrLoopbackIPv6(groups) {
   if (groups.slice(0, 6).every((group) => group === 0)) return true;
   // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48).
   if (first === 0x0064 && groups[1] === 0xff9b) return true;
-  // 6to4 (2002::/16) and Teredo (2001:0000::/32) tunnels can embed IPv4.
+  // 6to4 (2002::/16) tunnels can embed IPv4.
   if (first === 0x2002) return true;
-  if (first === 0x2001 && groups[1] === 0x0000) return true;
-  // IANA IPv6 special-purpose ranges. Do not block all of 2001::/23:
-  // normal global unicast addresses (for example 2001:4860:4860::8888)
-  // live inside that larger block.
-  if (first === 0x2001 && groups[1] === 0x0001
-      && groups.slice(2, 7).every((group) => group === 0)
-      && (groups[7] === 1 || groups[7] === 2 || groups[7] === 3)) {
-    return true; // 2001:1::1/128, 2001:1::2/128, 2001:1::3/128
-  }
-  if (first === 0x2001 && groups[1] === 0x0003) return true; // 2001:3::/32 AMT
-  if (first === 0x2001 && groups[1] === 0x0004 && groups[2] === 0x0112) return true; // 2001:4:112::/48 AS112-v6
-  if (first === 0x2001 && (groups[1] & 0xfff0) === 0x0030) return true; // 2001:30::/28
+  // IANA lists the entire 2001::/23 block as non-globally-reachable
+  // special-purpose space (Teredo, AMT, AS112-v6, ORCHID, and related
+  // allocations). Public addresses such as 2001:4860:4860::8888 are outside
+  // this /23 and remain allowed.
+  if (first === 0x2001 && groups[1] <= 0x01ff) return true; // 2001::/23
   if (first === 0x2620 && groups[1] === 0x004f && groups[2] === 0x8000) return true; // 2620:4f:8000::/48
   if (first === 0x5f00) return true; // 5f00::/16 SRv6
-  // Documentation, benchmarking, ORCHID, discard, and other non-public.
+  // Documentation, benchmarking, discard, and other non-public ranges.
   if (first === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32
-  if (first === 0x2001 && groups[1] === 0x0002 && groups[2] === 0) return true; // 2001:2::/48
-  if (first === 0x2001 && (groups[1] & 0xfff0) === 0x0010) return true; // 2001:10::/28
-  if (first === 0x2001 && (groups[1] & 0xfff0) === 0x0020) return true; // 2001:20::/28
   if (first === 0x0100 && groups.slice(1, 4).every((group) => group === 0)) return true; // 100::/64
   if (first === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 1) return true; // 100:0:0:1::/64
   if (first === 0x3fff && (groups[1] & 0xf000) === 0) return true; // 3fff::/20

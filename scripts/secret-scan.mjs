@@ -19,10 +19,22 @@ const SKIP_FILES = [
   /\.corrupt-/,
 ];
 
+const PLACEHOLDER_LABEL_WORDS = Object.freeze([
+  'your', 'my', 'test', 'fixture', 'placeholder', 'sample', 'dummy', 'fake',
+  'mock', 'demo', 'example', 'local', 'dev', 'api', 'client', 'app',
+  'youtube', 'meta', 'x', 'file', 'model', 'rollback', 'main', 'disabled',
+  'verified', 'conservative', 'quota', 'midnight', 'segment', 'snapshot',
+  'shared', 'mismatch', 'unverified', 'factory',
+]);
+const PLACEHOLDER_LABEL_PATTERN = new RegExp(
+  `^(?:(?:${PLACEHOLDER_LABEL_WORDS.join('|')})-)*(?:key|token|secret)(?:-\\d+)?$`,
+  'i',
+);
 const PLACEHOLDER_PATTERNS = [
-  // Only complete fixture values, anchored low-entropy word-like labels, or
-  // the documented placeholder URL prefix are skipped. Broad substrings such
-  // as /example/i would hide a real high-entropy key containing that word.
+  // Only complete fixture values or fixed low-entropy placeholder labels are
+  // skipped. Broad substrings such as /example/i would hide a real
+  // high-entropy key containing that word, and arbitrary alphanumeric label
+  // segments such as "test-A1b2...-token" must not be skipped either.
   /^(?:sk_live_|GOCSPX-)?abcdefghijklmnop(?:1234)?$/i,
   /^xoxb-1234567890-abcdefghij$/i,
   /^(?:example|sample|dummy|fake|xxxx|placeholder|redacted|changeme|not[-_]?real)$/i,
@@ -30,8 +42,7 @@ const PLACEHOLDER_PATTERNS = [
   /^secret[-_]?value$/i,
   /^user:pass$/i,
   /^https?:\/\/user:pass@/i,
-  /^(?:[A-Za-z]+-)*(?:test|fixture|placeholder)-(?:[A-Za-z]+-)*(?:key|token|secret)(?:-\d+)?$/i,
-  /^(?:youtube|meta|x|file|test|model|api|client|app|your)(?:-[A-Za-z0-9]+)*(?:-key|-token|-secret)$/i,
+  PLACEHOLDER_LABEL_PATTERN,
   /^(?:youtube|meta|unrelated)-secret-value-\d+$/i,
   /^secret-(?:query|fragment)-value$/i,
 ];
