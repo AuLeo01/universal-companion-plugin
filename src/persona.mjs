@@ -103,7 +103,7 @@ export function validatePersona(input, { safetyGate = new SafetyGate() } = {}) {
   if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
   if (!isPlainObject(input)) throw new TypeError('persona must be an object');
   rejectUnknownKeys(input,
-    ['name', 'personality', 'schedule', 'speakingStyle', 'interests', 'boundaries'], 'persona');
+    ['name', 'personality', 'schedule', 'speakingStyle', 'interests', 'boundaries', 'host'], 'persona');
   const gate = safetyGate;
 
   const name = safeText(gate, input.name, 'persona.name', { required: true, maxLength: 100 });
@@ -166,7 +166,16 @@ export function validatePersona(input, { safetyGate = new SafetyGate() } = {}) {
     notes: safeText(gate, boundariesInput.notes, 'persona.boundaries.notes', { maxLength: 2_000 }),
   });
 
-  return Object.freeze({ name, personality, schedule, speakingStyle, interests, boundaries });
+  const hostInput = input.host ?? {};
+  if (!isPlainObject(hostInput)) throw new TypeError('persona.host must be an object');
+  rejectUnknownKeys(hostInput, ['sleepFarewell', 'sleepRequestLines', 'dailyRequestLines'], 'persona.host');
+  const host = Object.freeze({
+    sleepFarewell: safeText(gate, hostInput.sleepFarewell, 'persona.host.sleepFarewell', { maxLength: 240 }),
+    sleepRequestLines: safeTextList(gate, hostInput.sleepRequestLines, 'persona.host.sleepRequestLines', { maxItems: 20 }),
+    dailyRequestLines: safeTextList(gate, hostInput.dailyRequestLines, 'persona.host.dailyRequestLines', { maxItems: 20 }),
+  });
+
+  return Object.freeze({ name, personality, schedule, speakingStyle, interests, boundaries, host });
 }
 
 export function loadPersonaJson(text, options = {}) {

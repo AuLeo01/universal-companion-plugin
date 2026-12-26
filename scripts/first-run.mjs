@@ -347,17 +347,18 @@ function runOfficialCheck(installationRoot) {
   const testCount = output.match(/ℹ tests\s+(\d+)/)?.[1] ?? '請看上方測試摘要';
   return testCount;
 }
-function runLocalDemoHost(cwd) {
-  console.log('\n正在開啟本地示範宿主（唯讀、不連線、不發文）……');
-  const result = spawnSync(process.execPath, ['scripts/minimal-host.mjs', '--no-wait'], {
+function runLocalHost(cwd, { smoke = false } = {}) {
+  console.log('\n正在開啟本地宿主（本機網頁；只綁 localhost、發文關閉、不連接社群平台）……');
+  const args = ['scripts/local-host.mjs'];
+  if (smoke) args.push('--smoke');
+  const result = spawnSync(process.execPath, args, {
     cwd,
     stdio: 'inherit',
-    env: testEnvironment(),
-    timeout: 60_000,
+    env: { ...testEnvironment(), ...(smoke ? { UCP_LOCAL_HOST_SMOKE: '1' } : {}) },
     windowsHide: true,
   });
-  if (result.error) fail(`無法開啟本地示範宿主：${result.error.message}`);
-  if (result.status !== 0) fail(`本地示範宿主未完成（結束狀態 ${result.status}）。`);
+  if (result.error) fail(`無法開啟本地宿主：${result.error.message}`);
+  if (result.status !== 0) fail(`本地宿主未完成（結束狀態 ${result.status}）。`);
 }
 
 function askLine(question) {
@@ -462,7 +463,7 @@ async function configureEnvironment(installationRoot) {
   }
   const body = `${Object.entries(selected).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join('\n')}\n`;
   await writeFile(join(installationRoot, '.env'), body, { flag: 'wx', mode: 0o600 });
-  console.log('金鑰已寫入安裝資料夾的 .env。它不會自動生效；相容的宿主程式必須自行載入這個檔案並把值傳給插件。');
+  console.log('金鑰已寫入安裝資料夾的 .env。內建本地宿主會讀取這個檔案並把值傳給插件；其他宿主也必須自行載入。');
   return true;
 }
 
@@ -511,7 +512,7 @@ async function configurePersona(installationRoot) {
     const validated = loadPersonaJson(JSON.stringify(persona));
     const output = `${JSON.stringify(validated, null, 2)}\n`;
     await writeFile(join(installationRoot, 'persona.local.json'), output, { flag: 'wx', mode: 0o600 });
-    console.log('persona 已經官方 validator 驗證並存為安裝資料夾的 persona.local.json。宿主程式仍需自行讀取並傳入；安裝器不會替你接上宿主。');
+    console.log('persona 已經官方 validator 驗證並存為安裝資料夾的 persona.local.json。內建本地宿主會讀取並傳入；其他宿主仍需自行讀取。');
     return true;
   } catch (error) {
     console.log(`persona 未儲存：官方 validator 檢查未通過（${error.message}）。可稍後重新執行安裝器再設定。`);
@@ -532,7 +533,7 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
     `Installer package SHA256SUMS: local integrity check only; it does not authenticate source origin.`,
     'Each run resolves the current official source and pins one commit/tree for this installation; every file matched its Git tree blob SHA.',
     'The GitHub API/HTTPS response is not a separate publisher signature or independent review.',
-    'Local demo host: open this installed folder and double-click the same START_HERE launcher; it is read-only and does not post.',
+    'Local host: open this installed folder and double-click the same START_HERE launcher; it serves a loopback-only settings/chat page and posting stays disabled.',
     '',
   ].join('\n');
   await writeFile(join(installationRoot, 'INSTALL-RESULT.txt'), content, { flag: 'wx' });
@@ -540,11 +541,11 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
 
 async function main() {
   console.log('Universal Companion Plugin｜新手安裝與官方來源自我檢查');
-  console.log('此程式是沒有 UI 的插件核心函式庫；需要相容的 Node.js 宿主程式才能實際使用。');
+  console.log('此安裝包包含插件核心與內建本地宿主（本機網頁）；可用本機模型或雲端免費額度聊天，發文維持關閉。');
   assertNodeVersion();
   console.log(`目前 Node.js：${process.versions.node}`);
   if (existsSync(join(projectRoot, 'INSTALL-RESULT.txt'))) {
-    console.log('\n偵測到這是已安裝的資料夾；接下來開啟本地示範宿主（唯讀、不連線、不發文）。');
+    console.log('\n偵測到這是已安裝的資料夾；接下來開啟本地宿主（本機網頁；只綁 localhost、發文關閉）。');
     console.log('若你要重新安裝，請重新下載維護者提供的安裝包，不要在已安裝資料夾內重複安裝。');
     const integrity = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], {
       cwd: projectRoot,
@@ -554,8 +555,11 @@ async function main() {
       windowsHide: true,
     });
     if (integrity.error) fail(`無法執行本機完整性檢查：${integrity.error.message}`);
-    if (integrity.status !== 0) fail('安裝資料夾本機完整性檢查未通過；未開啟本地示範宿主。');
-    runLocalDemoHost(projectRoot);
+    if (integrity.status !== 0) fail('安裝資料夾本機完整性檢查未通過；未開啟本地宿主。');
+    const smoke = process.env.UCP_LOCAL_HOST_SMOKE === '1'
+      || process.env.CI === '1'
+      || process.env.UCP_SETUP_NONINTERACTIVE === '1';
+    runLocalHost(projectRoot, { smoke });
     return;
   }
 
@@ -593,20 +597,20 @@ async function main() {
 
     console.log('\n安裝與官方測試完成。');
     console.log(`安裝位置：${installationRoot}`);
-    console.log('下一步：先開啟本地示範宿主（唯讀、不連線、不發文）確認插件核心可以載入。');
-    console.log('本地示範宿主不是社群 App；真正的讀取、聊天或發文仍需要支援此插件的宿主。本專案目前沒有內建完整社群介面，也沒有官方相容宿主清單。');
-    console.log('API 金鑰需由宿主載入 .env 後傳入；若建立了 persona.local.json，也需由宿主讀取並傳入。兩者都不會自行連接或生效。');
+    console.log('下一步：先開啟本地宿主（本機網頁）確認插件核心可以載入，並設定模型後在私人通道聊天。');
+    console.log('本地宿主只綁 localhost、發文維持關閉；它不讀取也不發文到社群平台。本專案仍沒有完整社群介面，也沒有官方相容宿主清單。');
+    console.log('本地宿主會讀取 .env 與 persona.local.json；金鑰只留在這台電腦的記憶體，不寫進狀態檔。');
     console.log('persona 範例：docs/persona/example.json；空白模板：docs/persona/template.json。');
     console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
     const interactive = process.stdin.isTTY && process.env.CI !== '1' && process.env.UCP_SETUP_NONINTERACTIVE !== '1';
     if (interactive) {
-      if ((await askLine('要現在開啟本地示範宿主看看嗎？（y/N）：')).toLowerCase().startsWith('y')) {
-        runLocalDemoHost(installationRoot);
+      if ((await askLine('要現在開啟本地宿主看看嗎？（y/N）：')).toLowerCase().startsWith('y')) {
+        runLocalHost(installationRoot);
       } else {
-        console.log('稍後可打開安裝資料夾，雙擊同一平台的 START_HERE_* 啟動檔，就會開啟本地示範宿主。');
+        console.log('稍後可打開安裝資料夾，雙擊同一平台的 START_HERE_* 啟動檔，就會開啟本地宿主。');
       }
     } else {
-      console.log('之後可打開安裝資料夾，雙擊同一平台的 START_HERE_* 啟動檔，就會開啟本地示範宿主。');
+      console.log('之後可打開安裝資料夾，雙擊同一平台的 START_HERE_* 啟動檔，就會開啟本地宿主。');
     }
   } finally {
     if (!keepInstallation) await rm(installationRoot, { recursive: true, force: true });

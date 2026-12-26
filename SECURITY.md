@@ -23,6 +23,31 @@
   journal record exists.
 - Cloud model base URLs must use the exact provider preset path
   (for example `https://api.openai.com/v1`, without a trailing slash).
+- **Image URLs are resolved and checked before use.** `assertPublicImageUrl`
+  accepts only `https://`, rejects userinfo, non-standard ports, fragments,
+  and any hostname that resolves to a non-public address. DNS lookups must
+  return only public addresses; private, loopback, link-local, CGNAT,
+  multicast, documentation, benchmark, and reserved ranges are refused.
+  Embedded IPv4 forms are parsed as full IPv6, including IPv4-mapped,
+  IPv4-compatible (`::7f00:1`), IPv4-translated (`::ffff:0:0/96`), NAT64
+  (`64:ff9b::/96`), 6to4 (`2002::/16`), Teredo (`2001:0000::/32`), ULA,
+  site-local, and link-local forms. The check runs again before dispatch
+  (`MetaAdapter` image fetch and `WriteService` submit/confirm), and a
+  failed re-check refuses the write as `failed` instead of dispatching
+  (this adds the `pending -> failed` journal transition).
+- **Local host is loopback-only.** `scripts/local-host.mjs` binds
+  `127.0.0.1` only, validates the `Host` header and remote address, and
+  requires a per-run token header plus a matching local `Origin` for every
+  `/api/*` call. The page is self-contained (no external scripts, styles,
+  or images) with a restrictive Content-Security-Policy and no-store
+  caching. API keys stay in memory and in the local `.env` (`0600`), never
+  in state files or logs; the session token is never written to disk.
+  Posting and platform reads are disabled in this host.
+- **Secret scan is local-only.** `scripts/secret-scan.mjs` runs as part of
+  `scripts/check.mjs`, reads only files in the local working tree (via
+  `git ls-files`, with a directory walk fallback), never uploads or sends
+  repository contents anywhere, and reports only file/line/type — never
+  the matched value. It is a backstop, not a guarantee.
 - **Writes are opt-in.** The default companion is read-only. Enabling
   writes (`config.write.enabled`) is the host's explicit authorization;
   `pending` mode holds drafts for host confirmation, `auto` mode

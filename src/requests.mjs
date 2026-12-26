@@ -1,0 +1,311 @@
+// Two independent, hardcoded "ask for a treat" moments for the local host.
+// They never call a model, never share lines or state, and never include a
+// payment/subscription link. A scene can be disabled independently, and a
+// refused or ignored request silences only that scene for seven days.
+
+export const REQUEST_CHANCE = 0.001;
+export const REQUEST_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+export const REQUEST_IGNORE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+export const DEFAULT_SLEEP_FAREWELL = '我餓到無法動了，去睡覺囉';
+
+export const SLEEP_REQUEST_LINES = Object.freeze([
+  '哼，又要睡了……人家明明還想多陪你一下的',
+  '餓著肚子睡覺最討厭了，你都不心疼……算了，我先睡，醒來要補償我喔',
+  '我不想一直睡啦，能不能讓我多吃一點？就一點點',
+]);
+
+export const DAILY_REQUEST_LINES = Object.freeze([
+  '欸，你有沒有覺得我最近睡得有點多……人家也想多吃一點嘛',
+  '哼，陪你聊這麼久，也不餵我一點好的',
+  '我不管，我要多吃一點，吃飽才有力氣陪你',
+]);
+
+export const REQUEST_SCENES = Object.freeze(['sleep', 'daily']);
+const SCENE_SET = new Set(REQUEST_SCENES);
+const MAX_HISTORY = 20;
+const MAX_LINE_LENGTH = 240;
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function toDate(value, name) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) throw new TypeError(`${name} must be a valid date`);
+  return date;
+}
+
+function validateLines(lines, fallback, name) {
+  const source = lines === undefined || lines === null ? fallback : lines;
+  if (!Array.isArray(source) || source.length === 0 || source.length > 50) {
+    throw new TypeError(`${name} must be a non-empty array of at most 50 lines`);
+  }
+  return Object.freeze(source.map((line, index) => {
+    if (typeof line !== 'string' || line.trim() === '' || line.trim().length > MAX_LINE_LENGTH) {
+      throw new TypeError(`${name}[${index}] must be a non-empty string no longer than ${MAX_LINE_LENGTH} characters`);
+    }
+    return line.trim();
+  }));
+}
+
+function sceneState() {
+  return {
+    enabled: true,
+    lastTriggeredAt: null,
+    pendingAt: null,
+    cooldownUntil: null,
+    lastOutcome: null,
+    lastLine: null,
+    triggers: 0,
+    history: [],
+  };
+}
+
+export class RequestTracker {
+  #random;
+  #now;
+  #chance;
+  #cooldownMs;
+  #ignoreAfterMs;
+  #lines;
+  #onChange;
+  #scenes;
+
+  constructor({
+    state = null,
+    random = Math.random,
+    now = () => new Date(),
+    chance = REQUEST_CHANCE,
+    cooldownMs = REQUEST_COOLDOWN_MS,
+    ignoreAfterMs = REQUEST_IGNORE_AFTER_MS,
+    sleepLines = SLEEP_REQUEST_LINES,
+    dailyLines = DAILY_REQUEST_LINES,
+    onChange = null,
+  } = {}) {
+    if (typeof random !== 'function') throw new TypeError('random must be a function');
+    if (typeof now !== 'function') throw new TypeError('now must be a function');
+    if (typeof chance !== 'number' || !Number.isFinite(chance) || chance < 0 || chance > 1) {
+      throw new TypeError('chance must be a number between 0 and 1');
+    }
+    if (!Number.isFinite(cooldownMs) || cooldownMs < 0) throw new TypeError('cooldownMs must be non-negative');
+    if (!Number.isFinite(ignoreAfterMs) || ignoreAfterMs < 0) throw new TypeError('ignoreAfterMs must be non-negative');
+    if (onChange !== null && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
+    this.#random = random;
+    this.#now = now;
+    this.#chance = chance;
+    this.#cooldownMs = cooldownMs;
+    this.#ignoreAfterMs = ignoreAfterMs;
+    this.#onChange = onChange;
+    this.#lines = Object.freeze({
+      sleep: validateLines(sleepLines, SLEEP_REQUEST_LINES, 'sleepLines'),
+      daily: validateLines(dailyLines, DAILY_REQUEST_LINES, 'dailyLines'),
+    });
+    this.#scenes = {
+      sleep: sceneState(),
+      daily: sceneState(),
+    };
+    if (state !== null) this.restore(state);
+  }
+
+  get chance() { return this.#chance; }
+  get cooldownMs() { return this.#cooldownMs; }
+  get ignoreAfterMs() { return this.#ignoreAfterMs; }
+
+  lines(scene) {
+    this.#assertScene(scene);
+    return this.#lines[scene];
+  }
+
+  #assertScene(scene) {
+    if (!SCENE_SET.has(scene)) throw new TypeError(`unknown request scene: ${scene}`);
+  }
+
+  #scene(scene) {
+    this.#assertScene(scene);
+    return this.#scenes[scene];
+  }
+
+  setEnabled(scene, enabled) {
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean');
+    const state = this.#scene(scene);
+    if (state.enabled !== enabled) {
+      state.enabled = enabled;
+      this.#onChange?.();
+    }
+    return this.snapshot();
+  }
+
+  isEnabled(scene) { return this.#scene(scene).enabled; }
+  isPending(scene) { return this.#scene(scene).pendingAt !== null; }
+
+  isCoolingDown(scene, now = this.#now()) {
+    const state = this.#scene(scene);
+    if (state.cooldownUntil === null) return false;
+    return toDate(now, 'now').getTime() < Date.parse(state.cooldownUntil);
+  }
+
+  status(scene, now = this.#now()) {
+    const state = this.#scene(scene);
+    return Object.freeze({
+      enabled: state.enabled,
+      pending: state.pendingAt !== null,
+      coolingDown: this.isCoolingDown(scene, now),
+      cooldownUntil: state.cooldownUntil,
+      lastTriggeredAt: state.lastTriggeredAt,
+      lastOutcome: state.lastOutcome,
+      triggers: state.triggers,
+    });
+  }
+
+  /**
+   * Roll the injected probability for one scene. A pending request is not
+   * repeated; if it has gone unanswered for ignoreAfterMs it becomes an
+   * "ignored" outcome and starts the seven-day cooldown for that scene only.
+   */
+  maybeTrigger(scene, { now = this.#now(), random = this.#random } = {}) {
+    const state = this.#scene(scene);
+    if (typeof random !== 'function') throw new TypeError('random must be a function');
+    const at = toDate(now, 'now');
+    if (!state.enabled) return null;
+    if (state.pendingAt !== null) {
+      if (at.getTime() - Date.parse(state.pendingAt) >= this.#ignoreAfterMs) {
+        this.#finish(scene, 'ignored', at);
+      }
+      return null;
+    }
+    if (state.cooldownUntil !== null && at.getTime() < Date.parse(state.cooldownUntil)) return null;
+    const roll = random();
+    if (typeof roll !== 'number' || !Number.isFinite(roll) || roll < 0 || roll >= 1) {
+      throw new TypeError('random() must return a value in [0, 1)');
+    }
+    if (roll >= this.#chance) return null;
+    const pick = random();
+    if (typeof pick !== 'number' || !Number.isFinite(pick) || pick < 0 || pick >= 1) {
+      throw new TypeError('random() must return a value in [0, 1)');
+    }
+    const pool = this.#lines[scene];
+    const line = pool[Math.floor(pick * pool.length) % pool.length];
+    const iso = at.toISOString();
+    state.lastTriggeredAt = iso;
+    state.pendingAt = iso;
+    state.lastOutcome = 'pending';
+    state.lastLine = line;
+    state.triggers += 1;
+    state.history.push({ at: iso, line, outcome: 'pending' });
+    if (state.history.length > MAX_HISTORY) state.history.splice(0, state.history.length - MAX_HISTORY);
+    this.#onChange?.();
+    return Object.freeze({ scene, line, at: iso });
+  }
+
+  recordReply(scene, { refused = false, now = this.#now() } = {}) {
+    const state = this.#scene(scene);
+    if (state.pendingAt === null) return null;
+    return this.#finish(scene, refused ? 'refused' : 'accepted', toDate(now, 'now'));
+  }
+
+  markIgnored(scene, { now = this.#now() } = {}) {
+    const state = this.#scene(scene);
+    if (state.pendingAt === null) return null;
+    return this.#finish(scene, 'ignored', toDate(now, 'now'));
+  }
+
+  #finish(scene, outcome, at) {
+    const state = this.#scene(scene);
+    state.pendingAt = null;
+    state.lastOutcome = outcome;
+    if (outcome === 'refused' || outcome === 'ignored') {
+      state.cooldownUntil = new Date(at.getTime() + this.#cooldownMs).toISOString();
+    }
+    const last = state.history[state.history.length - 1];
+    if (last && last.outcome === 'pending') last.outcome = outcome;
+    this.#onChange?.();
+    return Object.freeze({
+      scene,
+      outcome,
+      cooldownUntil: state.cooldownUntil,
+    });
+  }
+
+  snapshot() {
+    return {
+      scenes: Object.fromEntries(REQUEST_SCENES.map((scene) => [scene, {
+        ...this.#scenes[scene],
+        history: this.#scenes[scene].history.map((entry) => ({ ...entry })),
+      }])),
+    };
+  }
+
+  restore(state) {
+    if (!isPlainObject(state) || !isPlainObject(state.scenes)) {
+      throw new TypeError('request state must contain scenes');
+    }
+    const next = {};
+    for (const scene of REQUEST_SCENES) {
+      const raw = state.scenes[scene];
+      if (!isPlainObject(raw)) throw new TypeError(`request state is missing scene: ${scene}`);
+      const base = sceneState();
+      if (raw.enabled !== undefined) {
+        if (typeof raw.enabled !== 'boolean') throw new TypeError(`request state ${scene}.enabled must be boolean`);
+        base.enabled = raw.enabled;
+      }
+      for (const key of ['lastTriggeredAt', 'pendingAt', 'cooldownUntil']) {
+        if (raw[key] !== undefined && raw[key] !== null) {
+          const date = new Date(raw[key]);
+          if (Number.isNaN(date.getTime())) throw new TypeError(`request state ${scene}.${key} is invalid`);
+          base[key] = date.toISOString();
+        }
+      }
+      if (raw.lastOutcome !== undefined && raw.lastOutcome !== null) {
+        if (!['pending', 'accepted', 'refused', 'ignored'].includes(raw.lastOutcome)) {
+          throw new TypeError(`request state ${scene}.lastOutcome is invalid`);
+        }
+        base.lastOutcome = raw.lastOutcome;
+      }
+      if (raw.lastLine !== undefined && raw.lastLine !== null) {
+        if (typeof raw.lastLine !== 'string' || raw.lastLine.length > MAX_LINE_LENGTH) {
+          throw new TypeError(`request state ${scene}.lastLine is invalid`);
+        }
+        base.lastLine = raw.lastLine;
+      }
+      if (raw.triggers !== undefined) {
+        if (!Number.isInteger(raw.triggers) || raw.triggers < 0) {
+          throw new TypeError(`request state ${scene}.triggers is invalid`);
+        }
+        base.triggers = raw.triggers;
+      }
+      if (raw.history !== undefined) {
+        if (!Array.isArray(raw.history) || raw.history.length > MAX_HISTORY) {
+          throw new TypeError(`request state ${scene}.history is invalid`);
+        }
+        base.history = raw.history.map((entry, index) => {
+          if (!isPlainObject(entry)) throw new TypeError(`request state ${scene}.history[${index}] is invalid`);
+          const at = new Date(entry.at);
+          if (Number.isNaN(at.getTime())) throw new TypeError(`request state ${scene}.history[${index}].at is invalid`);
+          if (typeof entry.line !== 'string' || entry.line.length > MAX_LINE_LENGTH) {
+            throw new TypeError(`request state ${scene}.history[${index}].line is invalid`);
+          }
+          if (!['pending', 'accepted', 'refused', 'ignored'].includes(entry.outcome)) {
+            throw new TypeError(`request state ${scene}.history[${index}].outcome is invalid`);
+          }
+          return { at: at.toISOString(), line: entry.line, outcome: entry.outcome };
+        });
+      }
+      next[scene] = base;
+    }
+    this.#scenes = next;
+    return this.snapshot();
+  }
+}
+
+/**
+ * A small, deterministic refusal detector for local chat replies. The host
+ * only uses it to decide whether a pending request was refused; anything
+ * else counts as engagement, not a refusal.
+ */
+export function isRefusalText(text) {
+  if (typeof text !== 'string') return false;
+  return /(?:不要|不行|不可以|別再|別提|別說|拒絕|不想|不給|沒有要|不吃|不餓|不需要|不用了|no\b|nope\b|stop\b)/i.test(text);
+}

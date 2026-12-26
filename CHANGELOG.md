@@ -5,6 +5,40 @@
 - Installer guide plain-language pass and local read-only demo host
   (review/installer); CI re-run to confirm macOS after a runner-capacity
   cancellation.
+- **Bundled local host (`scripts/local-host.mjs`, `src/local-host.mjs`):**
+  loopback-only web settings/chat page, private local channel, reads `.env`
+  and `persona.local.json`, persists host state separately from core state
+  and resumes after restart. Supports local OpenAI-compatible models
+  (no subscription or key needed) and cloud providers with free tiers
+  (no card collection, no auto-charge). Restrained proactive messages based
+  on the persona's active windows and share desire.
+- **Graceful sleep and wake:** on quota exhaustion or an unreachable model,
+  the companion says a hardcoded (persona-overridable) goodbye, default
+  `我餓到無法動了，去睡覺囉`, stops calling the model, does not pretend to
+  reply, keeps memory/diary, and greets the user again after a successful
+  probe or model switch. Posting stays disabled in the local host.
+- **Two ask-for-a-treat scenes (`src/requests.mjs`):** sleep-time and
+  daily-chat scenes each trigger with probability 0.001, use separate
+  hardcoded line pools and separate trigger/cooldown records, can be
+  disabled independently, never include payment/subscription links, and
+  cool down for seven days only for the scene that was refused or ignored.
+  Persona `host.sleepFarewell`, `host.sleepRequestLines`, and
+  `host.dailyRequestLines` allow customization.
+- **Security fixes (authorized `src/` changes):** image URLs are resolved
+  via DNS and must map only to public addresses (`assertPublicImageUrl`);
+  embedded IPv6 forms such as `::7f00:1`, IPv4-mapped/translated, NAT64,
+  6to4, Teredo, ULA, link-local, and reserved ranges are blocked; the check
+  repeats before dispatch in `MetaAdapter` and `WriteService`, and a failed
+  re-check marks the write `failed` (new `pending -> failed` journal
+  transition) without entering `dispatching`.
+- **Local-only secret scan (`scripts/secret-scan.mjs`):** runs in
+  `scripts/check.mjs`, reads only local files, never uploads contents,
+  reports file/line/type without values, and exits non-zero on findings.
+- Docs updated (README, beginner guide, state contract, persona template
+  and docs, SECURITY); new tests cover requests, local host, and security.
+- Still unverified: Windows/macOS native double-click and Gatekeeper,
+  three-platform CI for this branch, real platform credentials/writes, and
+  real browser screenshots.
 
 ## 0.2.0 — public release
 

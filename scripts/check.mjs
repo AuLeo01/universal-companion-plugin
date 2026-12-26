@@ -13,6 +13,7 @@ function filesUnder(directory) {
 }
 
 execFileSync(process.execPath, ['scripts/verify-integrity.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['scripts/secret-scan.mjs'], { stdio: 'inherit' });
 
 const roots = ['src', 'test', 'scripts'];
 const codeFiles = roots.flatMap(filesUnder).filter((file) => file.endsWith('.mjs')).sort();

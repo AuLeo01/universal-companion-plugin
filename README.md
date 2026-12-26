@@ -1,6 +1,6 @@
 # Universal Companion Plugin
 
-> **Before you start:** this is a plugin core for a compatible Node.js host, not a standalone desktop app. Node.js **22.13.0 or newer** is required to run its checks and integrate it. If you are new to Node.js, follow the [beginner install guide](INSTALL-ME-FIRST_zh-TW.md) first. The installer can open a local, read-only demo host (`scripts/minimal-host.mjs`) that proves the core loads with posting disabled, but it is not a chat or social app. Real reading, chatting, or posting still needs a compatible Node.js host; this repository does not include a complete social interface or an official list of compatible hosts. “Smallest working example” below is a developer API example, not a host setup guide; depending on configuration, it may require platform credentials to run.
+> **Before you start:** this repository is a plugin core plus a bundled **local host** (`scripts/local-host.mjs`) that serves a settings and chat page on `127.0.0.1` (this computer only). Node.js **22.13.0 or newer** is required to run its checks and the local host. If you are new to Node.js, follow the [beginner install guide](INSTALL-ME-FIRST_zh-TW.md) first. After installation, the local host lets you pick a model (a model running on your own computer, or a cloud provider's free tier) and chat privately; it reads `.env` and `persona.local.json`, saves state on this computer, and keeps posting disabled. It is not a complete social app, and this repository still does not include a complete social interface or an official list of compatible hosts; reading or posting on YouTube/X/Meta still needs a compatible Node.js host you configure yourself. A local read-only demo host (`scripts/minimal-host.mjs`) remains for checking that the core loads. “Smallest working example” below is a developer API example, not a host setup guide; depending on configuration, it may require platform credentials to run.
 
 So, you've seen those AI companion plugins where the AI has its own
 schedule, mood, and opinions, and occasionally pops up like "hey, look
@@ -69,22 +69,38 @@ posted until you, the host, explicitly turn writes on.
 
 ## New here? Start with the beginner install pack
 
-The plugin is a core library with no UI; real use still requires a compatible Node.js host. Follow [`INSTALL-ME-FIRST_zh-TW.md`](INSTALL-ME-FIRST_zh-TW.md) and double-click the launcher for your operating system. It guides Node.js installation and re-checks the version, resolves the current official source at the start of each run and pins one commit/tree for that installation, verifies Git blob hashes, runs the official syntax checks and tests, then offers optional local `.env` and persona questions. You do not need GitHub experience or terminal commands for that path. The packaged SHA256SUMS verifies local file integrity only; it does not prove source authenticity.
+Follow [`INSTALL-ME-FIRST_zh-TW.md`](INSTALL-ME-FIRST_zh-TW.md) and double-click the launcher for your operating system. It guides Node.js installation and re-checks the version, resolves the current official source at the start of each run and pins one commit/tree for that installation, verifies Git blob hashes, runs the official syntax checks and tests, then offers optional local `.env` and persona questions. You do not need GitHub experience or terminal commands for that path. The packaged SHA256SUMS verifies local file integrity only; it does not prove source authenticity.
 
-After installation, the launcher can open the **local read-only demo host** (`scripts/minimal-host.mjs`). It creates the companion with posting disabled, every network platform turned off, and no state written to disk. It only reads the credential field count from `.env` (never prints values) and prefers `persona.local.json`, falling back to the shipped example. It is a smallest-runnable-host example, not a full social app: this repository currently has no built-in complete host UI and no official compatible-host list. For a quick check without the installer:
+After installation, the launcher can open the **bundled local host** (`scripts/local-host.mjs`). It serves a self-contained settings and chat page bound to `127.0.0.1` (localhost): other devices on your network cannot connect, every API call needs the per-run session token, and posting is disabled. It loads the companion core, reads `.env` and `persona.local.json` (falling back to the shipped example), and stores its state under a local state folder so a restart continues where you left off. For a quick check without opening a browser:
 
 ```sh
-node scripts/minimal-host.mjs --check
+node scripts/local-host.mjs --check
 ```
 
-The demo host is also the entry point when an already-installed folder is launched again: the launcher verifies local integrity and opens the demo instead of reinstalling.
+The local host works without a model subscription: you can use a model running on your own computer (for example an OpenAI-compatible server on `http://127.0.0.1:11434/v1`; no API key, no quota) or a cloud provider's free tier with your own API key. It never asks for a card and never charges you automatically; provider billing and free-tier limits are your responsibility. When the model quota runs out or the model cannot be reached, the companion says a hardcoded goodbye (default `我餓到無法動了，去睡覺囉`, customizable through `persona.host.sleepFarewell`), goes to sleep without pretending to reply, keeps its memory and diary, and greets you again once a model probe succeeds or you switch models. See [Local host](#local-host-bundled) below.
 
-**CI status (as of 2026-12-26):** the Ubuntu and Windows jobs pass. The
-macOS job has **not** earned a green check for this version — it was
-cancelled twice because GitHub's hosted macOS runners had no capacity
-(the job never got a machine), not because tests failed. An earlier
-version did pass on macOS. Native double-click flows on Windows and
-macOS (including Gatekeeper) are still not verified on real hardware.
+The launcher also keeps the **local read-only demo host** (`scripts/minimal-host.mjs`) as a smallest-runnable-host example: it creates the companion with posting disabled, every network platform turned off, and no state written to disk, shows only the credential field count from `.env` (never values), and prefers `persona.local.json`. This repository still has no complete social interface and no official compatible-host list. When an already-installed folder is launched again, the launcher verifies local integrity and opens the local host instead of reinstalling.
+
+**CI status (as of 2026-12-27):** on `main` at `639313d`, the Ubuntu and Windows jobs pass; the macOS job has not earned a green check for this version — it was cancelled twice because GitHub's hosted macOS runners had no capacity (the job never got a machine), not because tests failed, and an earlier version did pass on macOS. The `review/installer` branch with the local host, request scenes, and security fixes was verified in a Linux ARM64 sandbox (tests pass); its three-platform CI result is not confirmed yet. Native double-click flows on Windows and macOS (including Gatekeeper) are still not verified on real hardware.
+
+### Local host (bundled)
+
+Start it by double-clicking the platform launcher in an installed folder, or from a terminal:
+
+```sh
+node scripts/local-host.mjs          # starts the local page and opens your browser
+node scripts/local-host.mjs --check  # prints a summary, starts nothing
+node scripts/local-host.mjs --smoke  # starts and stops the server briefly (tests)
+npm run local-host                   # same as the first command
+```
+
+The page (`http://127.0.0.1:<port>/`) lets you choose the model source (`local`, `openai`, `anthropic`, `gemini`), model name, optional local endpoint, API key, and the two ask-for-a-treat switches, then chat in a private local channel. A non-default local endpoint must be loopback and requires ticking the acknowledgement checkbox. API keys entered on the page are written only to the local `.env` (`0600` on POSIX) and kept in memory; they never appear in state files, page snapshots, or CLI output. The per-run session token lives in memory only.
+
+- **Proactive messages:** while the page/host is running, the companion may leave a short message during the persona's active windows — a reconnect check after a long silence (at most once per day, with a minimum gap) or a share-desire message — never spam.
+- **Two ask-for-a-treat scenes:** the sleep scene can appear (probability 0.001) when the companion goes to sleep, and the daily scene can appear (probability 0.001) after a normal chat reply. Each scene has its own hardcoded line pool, its own trigger/cooldown records, and its own on/off switch; a refused or ignored request cools down only that scene for seven days. Lines never include payment or subscription links and are never generated by a model. `persona.host.sleepRequestLines` / `dailyRequestLines` can replace each pool.
+- **State:** `stateDir/host/state.json` for the host (settings, messages, diary, sleep state, request records, stats) and `stateDir/core/state.json` for the core, under `UCP_STATE_DIR` or the platform default (`%APPDATA%\UniversalCompanion`, `~/Library/Application Support/UniversalCompanion`, or `$XDG_DATA_HOME/universal-companion` / `~/.local/share/universal-companion`). See [`docs/host/state-contract.md`](docs/host/state-contract.md).
+- **Security:** binds `127.0.0.1` only, validates the `Host` header and remote address, requires the per-run token header and a matching local `Origin` for `/api/*`, serves a self-contained page with a restrictive CSP and no external resources, and keeps posting and platform reads disabled.
+- **Read-only demo host:** `node scripts/minimal-host.mjs --check` still works as the smallest read-only example described above.
 
 ## Install (developer / command-line route)
 
@@ -118,7 +134,7 @@ Both should pass. If they don't, jump to Troubleshooting below.
 
 ### Keys and tokens
 
-The beginner installer can collect these values through hidden prompts and save them in a local plain-text `.env`. The installer does not upload the values; this core library does not load `.env` by itself, so a compatible host must load it and pass the values to the plugin. The commands below are the advanced manual alternative.
+The beginner installer can collect these values through hidden prompts and save them in a local plain-text `.env`. The installer does not upload the values; the bundled local host reads `.env` and passes the values to the plugin, and any other host must do the same. The core library does not load `.env` by itself. The commands below are the advanced manual alternative.
 
 The companion needs your own platform keys. Copy the names from
 [`.env.example`](.env.example) into your environment — never commit
@@ -152,7 +168,7 @@ These commands keep the typed value out of the command text/history; the variabl
 
 ### Smallest working example
 
-This is a developer API example, not a beginner host connection flow and not the local demo host. The read-only demo host lives in `scripts/minimal-host.mjs`; see the beginner section above.
+This is a developer API example, not a beginner host connection flow and not the local host. The bundled local host lives in `scripts/local-host.mjs` (see above); the read-only demo host lives in `scripts/minimal-host.mjs`.
 Save it as `hello.mjs` in the project folder and run `node hello.mjs`
 only after adapting the configuration and supplying any credentials the
 enabled platforms require. `writes.preview()` creates a preview object;
@@ -311,11 +327,12 @@ And again: PowerShell environment variables are `$env:NAME = "value"`.
   runtime and must never be committed to this repository.
 - Model provider, model, and base URL come only from `config.model`;
   sneaky override arguments are rejected.
-- This runs on a computer or self-hosted machine. A phone interface,
-  a complete social UI, and integration with a specific plugin host are
-  not implemented yet; this repository is a reviewed core plus a local
-  read-only demo host, not a one-click installable plugin for a specific
-  host.
+- This runs on a computer or self-hosted machine. The bundled local host
+  provides a localhost-only settings/chat page and private channel, but a
+  phone interface, a complete social UI, and integration with a specific
+  plugin host are not implemented yet; this repository is a reviewed core
+  plus a local host and a read-only demo host, not a one-click installable
+  plugin for a specific host. Posting stays disabled in both hosts.
 
 ## Development
 
@@ -350,7 +367,7 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 
 ### 開始前先確認
 
-這是給相容的 Node.js 宿主程式載入的插件核心函式庫，沒有自己的使用者介面，也不是獨立桌面 App。實際使用仍需要相容的宿主。新手請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)雙擊啟動檔；若缺少或 Node.js 版本太舊，啟動器會開官方下載頁並在安裝後自動重檢。安裝器每次執行都解析當時的官方來源，並為該次安裝固定單一 commit/tree、逐檔比對 Git blob SHA，再執行官方測試。SHA256SUMS 只代表本機檔案完整性，不證明來源真偽。安裝完成後可開啟**本地唯讀示範宿主**（`scripts/minimal-host.mjs`）確認插件核心能載入；它關閉發文與所有網路平台、不寫入狀態，只顯示 `.env` 讀到的金鑰欄位數（不顯示值），並優先載入 `persona.local.json`。這個示範宿主不是聊天或社群 App：本倉庫目前沒有內建完整社群介面，也沒有官方相容宿主清單。真正的讀取、聊天或發文仍需選擇相容宿主並依其文件載入 `src/index.mjs`；README 的 Smallest working example 是開發者 API 範例，依設定可能需要平台憑證，並非宿主安裝或連接步驟。
+這是插件核心，加上一個內建的**本地宿主**（`scripts/local-host.mjs`）：它只在這台電腦的 `127.0.0.1`（localhost）上提供設定與聊天網頁，讓你選模型（自己電腦跑的本機模型，或雲端服務的免費額度）並私下聊天；它會讀 `.env` 與 `persona.local.json`、把狀態存在本機、重開接續，發文維持關閉。它不是完整社群 App，本倉庫目前仍沒有內建完整社群介面，也沒有官方相容宿主清單；真正的平台讀取或發文仍需你自行設定相容的 Node.js 宿主。另有一個唯讀示範宿主（`scripts/minimal-host.mjs`）用來確認核心能載入。新手請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)雙擊啟動檔；若缺少或 Node.js 版本太舊，啟動器會開官方下載頁並在安裝後自動重檢。安裝器每次執行都解析當時的官方來源，並為該次安裝固定單一 commit/tree、逐檔比對 Git blob SHA，再執行官方測試。SHA256SUMS 只代表本機檔案完整性，不證明來源真偽。README 的 Smallest working example 是開發者 API 範例，依設定可能需要平台憑證，並非宿主安裝或連接步驟。
 
 ### 通用版陪伴插件
 
@@ -407,9 +424,29 @@ CC BY 4.0. See `LICENSE` and `NOTICE.md`.
 
 ### 新手安裝
 
-請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)選擇 Windows、macOS 或 Linux 的雙擊啟動檔。新手流程不需 GitHub 經驗或輸入終端機命令；它會每次解析當時的官方來源、為該次安裝固定版本、執行測試，再用問答引導可選的金鑰與 persona 設定。金鑰保存在本機 `.env` 純文字檔，persona 通過官方 validator 後存為 `persona.local.json`；兩者都需由宿主程式自行載入，不會自動生效。安裝完成後，安裝器可以開啟本地唯讀示範宿主（`scripts/minimal-host.mjs`），或之後在已安裝資料夾再雙擊同一啟動檔開啟；它不會重新安裝，只會先做本機完整性檢查。示範宿主關閉發文與所有網路平台、不寫入狀態，用來確認插件核心能載入，但不是完整社群介面；目前沒有官方相容宿主清單。Windows 與 macOS 尚未原生測試，詳細平台狀態及限制請看新手指南。
+請依[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)選擇 Windows、macOS 或 Linux 的雙擊啟動檔。新手流程不需 GitHub 經驗或輸入終端機命令；它會每次解析當時的官方來源、為該次安裝固定版本、執行測試，再用問答引導可選的金鑰與 persona 設定。金鑰保存在本機 `.env` 純文字檔，persona 通過官方 validator 後存為 `persona.local.json`；內建本地宿主會讀取這兩個檔案並傳入插件，其他宿主也須自行載入。安裝完成後，安裝器可以開啟**本地宿主（本機網頁）**（`scripts/local-host.mjs`），或之後在已安裝資料夾再雙擊同一啟動檔開啟；它不會重新安裝，只會先做本機完整性檢查。本地宿主只綁 `127.0.0.1`、關閉發文與所有網路平台讀寫，提供設定、聊天、睡眠／喚醒與兩場景撒嬌台詞。唯讀示範宿主（`scripts/minimal-host.mjs`）仍保留，用來確認插件核心能載入；本專案仍沒有內建完整社群介面，也沒有官方相容宿主清單。Windows 與 macOS 尚未原生測試，詳細平台狀態及限制請看新手指南。
 
-**CI 狀態（2026-12-26）**：Ubuntu 與 Windows 已通過。macOS 這一版**還沒拿到綠勾**——不是測試失敗，而是 GitHub 的 macOS 機器兩次都排不到、job 被系統取消，根本沒開始跑；前一版程式在 macOS 曾經成功。Windows 與 macOS 的原生雙擊流程（含 Gatekeeper）仍未真機驗證。
+### 本地宿主（本機網頁）
+
+在已安裝資料夾雙擊平台啟動檔，或在終端機執行：
+
+```sh
+node scripts/local-host.mjs          # 啟動本機網頁並開啟瀏覽器
+node scripts/local-host.mjs --check  # 只顯示摘要，不啟動伺服器
+node scripts/local-host.mjs --smoke  # 短暫啟動後關閉（測試用）
+npm run local-host                   # 同第一行
+```
+
+網頁（`http://127.0.0.1:<port>/`）可選模型來源（`local`、`openai`、`anthropic`、`gemini`）、模型名稱、本機端點、API 金鑰與兩個撒嬌開關，然後在私人通道聊天。非預設本機端點必須是 loopback，並需勾選「我了解這是我自己的本機端點」。在網頁輸入的 API 金鑰只寫入本機 `.env`（POSIX 權限 `0600`）並留在記憶體，不出現在狀態檔、網頁快照或 CLI 輸出；每次啟動的工作階段 token 只存在記憶體。
+
+- **主動留言：** 宿主執行期間，角色會在人設活躍時段內有節制地留言：久未聯繫的關心（每日最多一次、有最小間隔）或依分享欲的分享，不會洗版。
+- **兩場景撒嬌：** 睡眠場景在額度耗盡或模型連不上、角色去睡覺時以 0.001 機率出現；日常場景在正常聊天回覆後以 0.001 機率出現。兩場景各有寫死的台詞池、各自記錄觸發與冷卻、可各自關閉；被拒絕或忽略只讓該場景冷卻 7 天。台詞不附付費或訂閱連結、不由模型生成；可用 `persona.host.sleepRequestLines`／`dailyRequestLines` 自訂。
+- **睡眠與喚醒：** 模型額度耗盡或連不上時，角色說道別台詞（預設「我餓到無法動了，去睡覺囉」，可用 `persona.host.sleepFarewell` 自訂）後進入睡眠；睡眠期間不呼叫模型、不假裝回覆、不發文，記憶與日記照常保存；額度恢復或換模型後探測成功即醒來先報平安。
+- **狀態位置：** `stateDir/host/state.json`（宿主設定、訊息、日記、睡眠、撒嬌紀錄、統計）與 `stateDir/core/state.json`（核心狀態），預設在 `UCP_STATE_DIR` 或各平台資料夾（Windows `%APPDATA%\UniversalCompanion`、macOS `~/Library/Application Support/UniversalCompanion`、Linux `$XDG_DATA_HOME/universal-companion` 或 `~/.local/share/universal-companion`）。詳見 [`docs/host/state-contract.md`](docs/host/state-contract.md)。
+- **安全：** 只綁 `127.0.0.1`，檢查 `Host` 標頭與連線來源，`/api/*` 需要每次啟動的 token 標頭與相符的本機 `Origin`，網頁自包含且 CSP 限制外部資源，發文與平台讀取維持關閉。
+- **模型費用：** 本機模型免費、無額度；雲端模型使用你自己的 API 金鑰與免費額度。本地宿主不收集卡片、不會自動扣款；各服務的計費與免費額度限制仍由你自行確認。
+
+**CI 狀態（2026-12-27）**：`main` 的 `639313d` 上 Ubuntu 與 Windows 已通過；macOS 這一版**還沒拿到綠勾**——不是測試失敗，而是 GitHub 的 macOS 機器兩次都排不到、job 被系統取消，根本沒開始跑；前一版程式在 macOS 曾經成功。包含本地宿主、撒嬌請求與安全修復的 `review/installer` 分支已在 Linux ARM64 沙盒實測通過，三平台 CI 結果尚未確認。Windows 與 macOS 的原生雙擊流程（含 Gatekeeper）仍未真機驗證。
 
 ### 安裝（開發者命令列方式）
 
@@ -441,7 +478,8 @@ npm run check
 #### 鑰匙和 token（開發者手動設定）
 
 要用你自己的平台鑰匙。把 [`.env.example`](.env.example) 裡的名字
-抄到你的環境變數，真正的值絕對不要 commit 進 git，鑰匙就是這樣
+抄到你的環境變數（內建本地宿主會讀取安裝資料夾的 `.env`；其他宿主
+也須自行載入），真正的值絕對不要 commit 進 git，鑰匙就是這樣
 外洩的：
 
 | 名稱 | 用途 |
@@ -472,7 +510,7 @@ $env:YOUTUBE_API_KEY = [System.Net.NetworkCredential]::new('', $secureKey).Passw
 
 #### 最小範例
 
-以下是開發者 API 範例，不是新手連接宿主的步驟。將它存成
+以下是開發者 API 範例，不是新手連接宿主的步驟，也不是本地宿主。本地宿主在 `scripts/local-host.mjs`（見上方）；唯讀示範宿主在 `scripts/minimal-host.mjs`。將它存成
 `hello.mjs` 後，需依設定準備必要的平台憑證再執行；預設平台設定
 與缺少憑證時，程式可能無法直接執行。`writes.preview()` 會建立預覽
 物件，這段範例不會提交平台寫入：
@@ -610,9 +648,10 @@ new FileQuotaStore({ directory: './companion-state' }).quarantine();
   宿主程序在執行時提供，絕對不要 commit 到這個倉庫。
 - 模型供應商、模型、base URL 只認 `config.model`，偷偷塞覆蓋
   參數會被拒絕。
-- 這東西跑在電腦或自架主機上。手機介面、完整社群介面和特定插件
-  宿主整合還沒做；這個倉庫是審查過的核心加本地唯讀示範宿主，
-  不是一鍵安裝的特定宿主插件。
+- 這東西跑在電腦或自架主機上。內建本地宿主提供只綁 localhost 的設定／
+  聊天網頁與私人通道，但手機介面、完整社群介面和特定插件宿主整合
+  還沒做；這個倉庫是審查過的核心加本地宿主與唯讀示範宿主，不是一鍵
+  安裝的特定宿主插件。兩個宿主都維持發文關閉。
 
 ### 開發
 

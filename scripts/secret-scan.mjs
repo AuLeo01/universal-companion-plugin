@@ -1,0 +1,240 @@
+// Local-only secret scan. It reads files on this computer, never uploads
+// repository content anywhere, and reports only file/line/type (never the
+// matched value). Run with `node scripts/secret-scan.mjs` or `--json`.
+
+import { spawnSync } from 'node:child_process';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'coverage', '.ucp-local-state']);
+const SKIP_FILES = [
+  /^\.env$/,
+  /^\.env\.(?!example$).+$/,
+  /\.log$/i,
+  /^(?:state|quota)\.json$/,
+  /^quota\.lock$/,
+  /\.corrupt-/,
+];
+
+const PLACEHOLDER_PATTERNS = [
+  /abcdefgh/i,
+  /1234567890/,
+  /123456789/,
+  /example/i,
+  /sample/i,
+  /dummy/i,
+  /fake/i,
+  /placeholder/i,
+  /redacted/i,
+  /changeme/i,
+  /change-me/i,
+  /your[-_]/i,
+  /xxxx/i,
+  /not[-_]?real/i,
+  /test[-_]?(?:key|token|secret)/i,
+  /user:pass/i,
+  /secret[-_]?value/i,
+  /^(?:[a-z]+-){1,}[a-z]+$/,
+];
+
+export const SECRET_PATTERNS = Object.freeze([
+  {
+    type: 'private-key',
+    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g,
+  },
+  {
+    type: 'openai-or-anthropic-key',
+    regex: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b/g,
+  },
+  {
+    type: 'google-api-key',
+    regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  },
+  {
+    type: 'google-oauth-secret',
+    regex: /\bGOCSPX-[A-Za-z0-9_-]{10,}\b/g,
+  },
+  {
+    type: 'github-token',
+    regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+  },
+  {
+    type: 'slack-token',
+    regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  },
+  {
+    type: 'aws-access-key',
+    regex: /\bAKIA[0-9A-Z]{16}\b/g,
+  },
+  {
+    type: 'stripe-key',
+    regex: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g,
+  },
+  {
+    type: 'authorization-header',
+    regex: /\b(?:authorization|x-api-key|cookie|set-cookie)\s*[:=]\s*["']?(?:Bearer\s+|Basic\s+)?([A-Za-z0-9._~+/=-]{16,})/gi,
+  },
+  {
+    type: 'sensitive-assignment',
+    regex: /\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|token))\b["']?\s*[:=]\s*["']([^"'\s]{16,})["']/gi,
+  },
+  {
+    type: 'env-assignment',
+    regex: /^\s*([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE)[A-Z0-9_]*)\s*=\s*([^\s#]+)/gm,
+  },
+  {
+    type: 'url-credentials',
+    regex: /\bhttps?:\/\/[^/\s:@]+:[^/\s@]+@[^\s]+/gi,
+  },
+]);
+
+export function looksLikePlaceholder(value) {
+  if (typeof value !== 'string' || value.trim() === '') return true;
+  return PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function captureValue(match) {
+  if (match.length > 1) {
+    for (let index = match.length - 1; index >= 1; index -= 1) {
+      if (typeof match[index] === 'string' && match[index] !== '') return match[index];
+    }
+  }
+  return match[0];
+}
+
+export function scanText(text, path = '<memory>') {
+  if (typeof text !== 'string') throw new TypeError('text must be a string');
+  const findings = [];
+  const lines = text.split(/\r\n|\r|\n/);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex];
+    if (line.length === 0) continue;
+    for (const { type, regex } of SECRET_PATTERNS) {
+      regex.lastIndex = 0;
+      let match;
+      while ((match = regex.exec(line)) !== null) {
+        const value = captureValue(match);
+        if (!looksLikePlaceholder(value)) {
+          findings.push({ path, line: lineIndex + 1, type });
+        }
+        if (match[0].length === 0) regex.lastIndex += 1;
+      }
+    }
+  }
+  return findings;
+}
+
+function shouldSkipFile(name) {
+  return SKIP_FILES.some((pattern) => pattern.test(name));
+}
+
+function walkFiles(root) {
+  const files = [];
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) visit(path);
+      } else if (entry.isFile() && !shouldSkipFile(entry.name)) {
+        files.push(path);
+      }
+    }
+  };
+  visit(root);
+  return files;
+}
+
+function gitFiles(root) {
+  const result = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    cwd: root,
+    encoding: 'buffer',
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  if (result.status !== 0 || !result.stdout) return null;
+  return result.stdout.toString('utf8').split('\0').filter(Boolean)
+    .map((file) => join(root, file));
+}
+
+function listFiles(root) {
+  const fromGit = gitFiles(root);
+  if (fromGit !== null) return fromGit;
+  return walkFiles(root);
+}
+
+function isTextFile(path, bytes) {
+  if (extname(path).toLowerCase() === '.png' || extname(path).toLowerCase() === '.jpg') return false;
+  return !bytes.includes(0);
+}
+
+export function scanRepository({ root = projectRoot } = {}) {
+  const absoluteRoot = resolve(root);
+  const files = listFiles(absoluteRoot);
+  const findings = [];
+  let scanned = 0;
+  for (const file of files) {
+    let info;
+    try {
+      info = lstatSync(file);
+    } catch {
+      continue;
+    }
+    if (!info.isFile() || info.size > MAX_FILE_BYTES) continue;
+    let bytes;
+    try {
+      bytes = readFileSync(file);
+    } catch {
+      continue;
+    }
+    if (!isTextFile(file, bytes)) continue;
+    scanned += 1;
+    const relativePath = relative(absoluteRoot, file).split('\\').join('/');
+    findings.push(...scanText(bytes.toString('utf8'), relativePath));
+  }
+  return { root: absoluteRoot, scanned, findings };
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const json = args.includes('--json');
+  const rootIndex = args.indexOf('--root');
+  const root = rootIndex >= 0 && args[rootIndex + 1] ? resolve(args[rootIndex + 1]) : projectRoot;
+  const result = scanRepository({ root });
+  if (json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else if (result.findings.length === 0) {
+    console.log(`本機 secret 掃描完成：檢查 ${result.scanned} 個文字檔案，未發現疑似金鑰或密碼。`);
+    console.log('掃描只在這一台電腦讀取檔案，沒有上傳任何內容；不輸出比對到的值。');
+  } else {
+    console.log(`本機 secret 掃描發現 ${result.findings.length} 處疑似金鑰或密碼（只列位置與類型，不輸出值）：`);
+    for (const finding of result.findings) {
+      console.log(`- ${finding.path}:${finding.line}  ${finding.type}`);
+    }
+    console.log('請移除或輪替這些憑據；不要把它們貼到訊息、截圖或版本紀錄。');
+  }
+  process.exitCode = result.findings.length > 0 ? 1 : 0;
+}
+
+function samePath(left, right) {
+  try {
+    const a = realpathSync(left);
+    const b = realpathSync(right);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return resolve(left) === resolve(right);
+  }
+}
+
+const invokedDirectly = process.argv[1]
+  && samePath(process.argv[1], fileURLToPath(import.meta.url));
+if (invokedDirectly) {
+  try {
+    main();
+  } catch (error) {
+    console.error(`secret 掃描未完成：${error.message}`);
+    process.exitCode = 1;
+  }
+}

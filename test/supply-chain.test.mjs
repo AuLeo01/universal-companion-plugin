@@ -28,7 +28,7 @@ test('source has no telemetry or China-platform endpoints and no runtime depende
   const source = (await Promise.all(sourceFiles.map((file) => readFile(file, 'utf8')))).join('\n');
   assert.doesNotMatch(source, /bilibili|douyin|xiaohongshu|weibo|analytics|sentry/i);
   assert.doesNotMatch(source, /telemetry\s*:\s*true/i);
-  assert.doesNotMatch(source, /https?:\/\/(?!\$\{|www\.googleapis\.com|api\.x\.com|graph\.facebook\.com|graph\.instagram\.com|graph\.threads\.net|api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|127\.0\.0\.1)/);
+  assert.doesNotMatch(source, /https?:\/\/(?!\$\{|www\.googleapis\.com|api\.x\.com|graph\.facebook\.com|graph\.instagram\.com|graph\.threads\.net|api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|127\.0\.0\.1|localhost)/);
 });
 
 test('CI actions are pinned to full commit SHAs', async () => {
@@ -196,14 +196,21 @@ test('first-run on an installed folder verifies integrity and opens the demo hos
     const result = spawnSync(process.execPath, ['scripts/first-run.mjs'], {
       cwd: copy,
       encoding: 'utf8',
-      env: { ...process.env, UCP_SETUP_NONINTERACTIVE: '1' },
+      env: {
+        ...process.env,
+        UCP_SETUP_NONINTERACTIVE: '1',
+        UCP_LOCAL_HOST_SMOKE: '1',
+        UCP_STATE_DIR: join(sandbox, 'state'),
+      },
     });
     const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     assert.equal(result.status, 0, output);
     assert.match(output, /完整性檢查通過/);
     assert.match(output, /偵測到這是已安裝的資料夾/);
-    assert.match(output, /本地示範宿主（唯讀）/);
+    assert.match(output, /本地宿主（本機網頁）/);
+    assert.match(output, /只綁 127\.0\.0\.1/);
     assert.match(output, /發文：關閉（預設）/);
+    assert.match(output, /本地宿主測試啟動成功/);
     assert.doesNotMatch(output, /正在向官方 GitHub API 解析/);
   } finally {
     await rm(sandbox, { recursive: true, force: true });

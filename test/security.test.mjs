@@ -1,0 +1,202 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  assertPublicHostname, assertPublicImageUrl, isPrivateOrLoopbackHostname, isPublicIpAddress,
+} from '../src/allowlist.mjs';
+import { MetaAdapter } from '../src/adapters.mjs';
+import { createUniversalCompanion } from '../src/factory.mjs';
+import { SafetyGate } from '../src/core.mjs';
+import { mergeConfig } from '../src/config.mjs';
+
+const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+
+test('embedded IPv4 in IPv6 and non-public IPv6 ranges are refused', () => {
+  for (const host of [
+    '::7f00:1', '[::7f00:1]', '::127.0.0.1', '::1', '::',
+    '::ffff:7f00:1', '::ffff:127.0.0.1', '::ffff:10.0.0.5', '::ffff:192.168.1.1',
+    '::ffff:0:127.0.0.1', '::ffff:0:7f00:1',
+    '64:ff9b::7f00:1', '64:ff9b::10.0.0.5', '64:ff9b:1::7f00:1',
+    '2002:7f00:1::', '2002:0a00:0005::',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    '2001:db8::1', '2001:2::1', '2001:10::1', '2001:20::1', '100::1', '3fff::1',
+    'fc00::1', 'fd12::1', 'fe80::1', 'fec0::1', 'ff02::1',
+    '127.0.0.1', '10.0.0.5', '172.16.0.1', '192.168.1.1', '169.254.1.1', '100.64.0.1',
+    '198.18.0.1', '192.0.2.1', '198.51.100.1', '203.0.113.1', '0.0.0.0', '224.0.0.1',
+    'localhost', 'foo.localhost', 'printer.local', '2130706433', '0x7f000001',
+    '::::', '[::1',
+  ]) {
+    assert.equal(isPrivateOrLoopbackHostname(host), true, host);
+    assert.equal(isPublicIpAddress(host.replace(/^\[|\]$/g, '')), false, host);
+  }
+  for (const host of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', 'example.com']) {
+    assert.equal(isPrivateOrLoopbackHostname(host), false, host);
+  }
+  assert.equal(isPublicIpAddress('93.184.216.34'), true);
+  assert.equal(isPublicIpAddress('2606:2800:220:1:248:1893:25c8:1946'), true);
+  assert.equal(isPublicIpAddress('::ffff:8.8.8.8'), true);
+});
+
+test('public hostname checks require every DNS answer to be public and reject resolution failures', async () => {
+  let seen = null;
+  const addresses = await assertPublicHostname('images.example.com', {
+    lookup: async (host, options) => {
+      seen = { host, options };
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      ];
+    },
+  });
+  assert.deepEqual(addresses, ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']);
+  assert.deepEqual(seen, { host: 'images.example.com', options: { all: true, verbatim: true } });
+
+  for (const answers of [
+    [{ address: '127.0.0.1', family: 4 }],
+    [{ address: '93.184.216.34', family: 4 }, { address: '::7f00:1', family: 6 }],
+    [{ address: '64:ff9b::7f00:1', family: 6 }],
+    [{ address: '2002:7f00:1::', family: 6 }],
+    [{ address: 'not-an-ip', family: 4 }],
+  ]) {
+    await assert.rejects(
+      () => assertPublicHostname('images.example.com', { lookup: async () => answers }),
+      /private\/loopback/,
+    );
+  }
+  await assert.rejects(
+    () => assertPublicHostname('images.example.com', { lookup: async () => [] }),
+    /could not be resolved/,
+  );
+  await assert.rejects(
+    () => assertPublicHostname('images.example.com', { lookup: async () => { throw new Error('DNS failure'); } }),
+    /could not be resolved/,
+  );
+  await assert.rejects(
+    () => assertPublicHostname('127.0.0.1', { lookup: publicLookup }),
+    /private\/loopback/,
+  );
+  await assert.rejects(
+    () => assertPublicHostname('::7f00:1', { lookup: publicLookup }),
+    /private\/loopback/,
+  );
+});
+
+test('public image URLs reject non-https, userinfo, ports, fragments, and private hosts before DNS', async () => {
+  let lookups = 0;
+  const lookup = async () => { lookups += 1; return [{ address: '93.184.216.34', family: 4 }]; };
+  for (const imageUrl of [
+    'http://images.example.com/pic.jpg',
+    'https://user:pass@images.example.com/pic.jpg',
+    'https://images.example.com:8443/pic.jpg',
+    'https://images.example.com/pic.jpg#frag',
+    'https://127.0.0.1/pic.jpg',
+    'https://[::7f00:1]/pic.jpg',
+    'https://[64:ff9b::7f00:1]/pic.jpg',
+    'https://[2002:7f00:1::]/pic.jpg',
+  ]) {
+    await assert.rejects(() => assertPublicImageUrl(imageUrl, { lookup }), /public https URL/);
+  }
+  await assert.rejects(() => assertPublicImageUrl('not a url', { lookup }), /valid URL/);
+  assert.equal(lookups, 0);
+  const parsed = await assertPublicImageUrl('https://images.example.com/pic.jpg', { lookup });
+  assert.equal(parsed.href, 'https://images.example.com/pic.jpg');
+  assert.equal(lookups, 1);
+  await assert.rejects(
+    () => assertPublicImageUrl('https://images.example.com/pic.jpg', {
+      lookup: async () => [{ address: '10.0.0.5', family: 4 }],
+    }),
+    /private\/loopback/,
+  );
+});
+
+test('Meta adapter resolves the Instagram image host before sending and never fetches a private target', async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1; return { ok: true, status: 200, headers: { get: () => null }, text: async () => '{"id":"1"}' }; };
+  const config = mergeConfig({ write: { enabled: true, mode: 'auto' } });
+  const privateAdapter = new MetaAdapter({
+    accessToken: 'test-token',
+    fetchImpl,
+    config,
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    dnsLookup: async () => [{ address: '127.0.0.1', family: 4 }],
+  });
+  await assert.rejects(
+    () => privateAdapter.postInstagramProfessional('1234567890', {
+      caption: 'caption', imageUrl: 'https://images.example.com/pic.jpg',
+    }),
+    /private\/loopback/,
+  );
+  assert.equal(calls, 0);
+
+  const unresolvedAdapter = new MetaAdapter({
+    accessToken: 'test-token',
+    fetchImpl,
+    config,
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    dnsLookup: async () => { throw new Error('DNS down'); },
+  });
+  await assert.rejects(
+    () => unresolvedAdapter.postInstagramProfessional('1234567890', {
+      caption: 'caption', imageUrl: 'https://images.example.com/pic.jpg',
+    }),
+    /could not be resolved/,
+  );
+  assert.equal(calls, 0);
+
+  const urls = [];
+  const publicAdapter = new MetaAdapter({
+    accessToken: 'test-token',
+    fetchImpl: async (url) => {
+      calls += 1;
+      urls.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ id: calls === 1 ? 'container-1' : 'media-1' }),
+      };
+    },
+    config,
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    dnsLookup: publicLookup,
+  });
+  const result = await publicAdapter.postInstagramProfessional('1234567890', {
+    caption: 'caption', imageUrl: 'https://images.example.com/pic.jpg',
+  });
+  assert.equal(result.remoteId, 'media-1');
+  assert.equal(result.containerId, 'container-1');
+  assert.equal(calls, 2);
+  assert.match(urls[0], /graph\.instagram\.com\/.*\/1234567890\/media/);
+  assert.match(urls[1], /media_publish/);
+});
+
+test('write service refuses private DNS before creating a journal record and rechecks before dispatch', async () => {
+  let calls = 0;
+  let address = '93.184.216.34';
+  const fetchImpl = async () => { calls += 1; return { ok: true, status: 200, headers: { get: () => null }, text: async () => '{"id":"1"}' }; };
+  const c = createUniversalCompanion({
+    config: { write: { enabled: true, mode: 'auto' } },
+    credentials: { youtubeApiKey: 'yt-key', youtubeAccessToken: 'yt-oauth', metaAccessToken: 'meta-token' },
+    fetchImpl,
+    dnsLookup: async () => [{ address, family: 4 }],
+  });
+  const draft = {
+    platform: 'instagram', action: 'post', accountId: '666',
+    text: 'caption', imageUrl: 'https://images.example.com/pic.jpg',
+  };
+  address = '10.0.0.5';
+  await assert.rejects(() => c.writes.submit(draft), /private\/loopback/);
+  assert.equal(c.writeJournal.size, 0);
+  assert.equal(calls, 0);
+
+  // DNS rebinding between submit and confirm: the dispatch recheck fails the
+  // record without ever marking it 'dispatching' or sending a request.
+  address = '93.184.216.34';
+  const pending = await c.writes.submit(draft, { mode: 'pending' });
+  assert.equal(pending.status, 'pending');
+  address = '127.0.0.1';
+  const failed = await c.writes.confirm(pending.id);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /private\/loopback/);
+  assert.equal(calls, 0);
+  assert.equal(c.writes.get(pending.id).status, 'failed');
+});

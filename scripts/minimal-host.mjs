@@ -118,7 +118,7 @@ export function describeDemo({ companion, environmentCount, personaInfo }) {
     `人設活躍時段：${active}${timezone}`,
     '狀態儲存：本次示範不寫入檔案',
     '',
-    '下一步：這只證明插件核心能在你的電腦載入。真正的聊天、讀取或發文，需要另一個支援此插件的宿主；目前本專案沒有內建完整社群介面。',
+    '下一步：這只證明插件核心能在你的電腦載入。私人聊天請開啟內建本地宿主（scripts/local-host.mjs，本機網頁）；平台讀取或發文仍需要另一個支援此插件的宿主，本專案沒有內建完整社群介面。',
   ];
 }
 

@@ -211,6 +211,56 @@ Rules:
 - Within version 1, fields are only added if old readers can ignore them
   safely; removing or reinterpreting a field requires a version bump.
 
+## Local host state (`scripts/local-host.mjs`)
+
+The bundled local host (`src/local-host.mjs`, started by
+`scripts/local-host.mjs`) keeps its own data under `stateDir` in two
+separate subdirectories:
+
+| Path | Written by | Contents |
+| --- | --- | --- |
+| `stateDir/host/state.json` | Local host | Settings, chat messages, local diary, sleep/wake state, request-scene records, proactive-message timestamps, stats |
+| `stateDir/core/state.json` | Companion core (`StateStore`) | Core companion state as described above |
+| `stateDir/core/quota.json`, `quota.lock` | Companion core | Quota ledgers and lock, when a quota-bearing platform is enabled |
+
+- **Default location:** `UCP_STATE_DIR` if set; otherwise
+  `%APPDATA%\UniversalCompanion` on Windows,
+  `~/Library/Application Support/UniversalCompanion` on macOS, and
+  `$XDG_DATA_HOME/universal-companion` or
+  `~/.local/share/universal-companion` on Linux. The host prints the
+  chosen folder on startup. Both directories use the same `0700`/`0600`
+  permissions, atomic writes, checksum envelope, and symlink refusal as
+  the core store.
+- **Host payload (envelope `kind: "companion-state"`, `schemaVersion: 1`,
+  inner `schema: 1`):** `settings` (`provider`, `model`, `baseUrl`,
+  `allowCustomLocalEndpoint`, `requests.sleep.enabled`,
+  `requests.daily.enabled`), `messages` (last 200: `id`, `role`
+  `user`/`companion`/`system`, `text`, `kind`, `at`), `diary` (last 300:
+  `at`, `kind`, `text`), `sleep` (`sleeping`, `since`, `reason`,
+  `farewell`, `requestLine`, `lastProbeAt`), `requests` (one entry per
+  scene, `sleep` and `daily`, each with `enabled`, `lastTriggeredAt`,
+  `pendingAt`, `cooldownUntil`, `lastOutcome`, `lastLine`, `triggers`,
+  and up to 20 `history` entries), `proactive` (`lastUserAt`,
+  `lastProactiveAt`, `lastReason`), `stats` (`chats`, `modelFailures`,
+  `sleeps`, `wakes`), and `nextMessageId`.
+- **Two scenes stay separate:** the `sleep` and `daily` request records
+  have their own trigger counts, pending markers, history, and
+  `cooldownUntil` timestamps. Turning one scene off changes only that
+  scene's `enabled` flag.
+- **Corruption:** the host loads its file with `onCorrupt: 'quarantine'`
+  (renamed aside, never deleted) and continues from defaults. The core
+  file follows the core rules above; a corrupt core file is refused or
+  quarantined by the same explicit store API.
+- **Secrets:** API keys are never written to either state file. A key
+  entered on the local page is written only to the local `.env`
+  (`0600` on POSIX) and kept in memory; the state file stores only
+  whether a key exists (`hasApiKey` is computed at runtime, not
+  persisted). The per-run browser session token lives only in memory and
+  is never written to disk or printed by the CLI.
+- **Posting:** the local host builds the companion with all platform
+  reads/writes disabled; no write journal or platform credential is used
+  for posting from this host.
+
 ---
 
 ## 繁體中文摘要
@@ -255,3 +305,27 @@ Rules:
   `StateCorruptionError`，載入與覆寫都被拒絕，不會靜默覆寫。復原須
   明確隔離（quarantine）為 `state.json.corrupt-<時間>-<隨機>`，`FileQuotaStore.quarantine()` 對 `quota.json` 同理（在配額鎖內執行，隔離後計數歸零是宿主的明確決定），不自動刪除；隔離 rename 後亦 `fsync` 目錄，與原子寫入同一耐久標準。入參 `dateKey` 亦驗證為真實日曆日期，程序內帳本與檔案帳本採相同單調日期規則；預留 ID 只認自有屬性，`__proto__` 等原型鏈名稱回傳 false 不動帳本。
 - **遷移**：schema 變更須升版並提供明確遷移或拒絕，不做靜默寬鬆解析。
+
+### 本地宿主狀態（`scripts/local-host.mjs`）
+
+內建本地宿主把資料放在 `stateDir` 下兩個分開的子資料夾：
+
+- `stateDir/host/state.json`：宿主自己的設定、聊天訊息（最多保留 200 則）、
+  本地日記（最多 300 則）、睡眠／喚醒狀態、兩場景撒嬌紀錄、主動留言時間、
+  統計與下一個訊息編號；信封同樣是 `companion-state`、`schemaVersion: 1`，
+  內層 `schema: 1`。
+- `stateDir/core/state.json`（以及需要時的 `quota.json`／`quota.lock`）：
+  陪伴核心狀態，規則同本文件前述核心狀態契約。
+
+預設狀態目錄依序為 `UCP_STATE_DIR`、Windows 的 `%APPDATA%\UniversalCompanion`、
+macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
+`$XDG_DATA_HOME/universal-companion`（或 `~/.local/share/universal-companion`）；
+啟動時會印出實際資料夾。兩者皆沿用 `0700`/`0600` 權限、原子寫入、checksum
+信封與拒絕符號連結。宿主載入自己的檔案時遇損壞會明確隔離（改名不刪除）
+並以預設值繼續；核心檔則依核心規則拒絕或由明確 API 隔離。
+
+兩場景（`sleep` 與 `daily`）各自記錄啟用開關、觸發次數、待回覆狀態、
+歷史與冷卻時間，互不共用。API 金鑰不寫入任何狀態檔：在網頁輸入的金鑰只寫入
+本機 `.env`（POSIX 權限 `0600`）並留在記憶體，狀態檔只由執行時計算是否已設定金鑰；
+每次啟動產生的瀏覽器工作階段 token 只存在記憶體，不落盤也不由 CLI 印出。
+本地宿主建立陪伴物件時關閉所有平台讀寫，發文維持關閉。

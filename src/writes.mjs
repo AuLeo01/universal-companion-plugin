@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { YOUTUBE_WRITE_UNIT_COST } from './adapters.mjs';
-import { isPrivateOrLoopbackHostname } from './allowlist.mjs';
+import { assertPublicImageUrl, isPrivateOrLoopbackHostname } from './allowlist.mjs';
 import { CircuitOpenError } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
 import { SafetyGate } from './core.mjs';
@@ -230,7 +230,7 @@ export class WriteJournal {
       if (!allowed.includes(key)) throw new TypeError(`write record field is not patchable: ${key}`);
     }
     const transitions = {
-      pending: ['pending', 'dispatching', 'discarded'],
+      pending: ['pending', 'dispatching', 'failed', 'discarded'],
       dispatching: ['pending', 'sent', 'failed', 'unknown'],
       unknown: ['unknown', 'sent', 'failed', 'discarded'],
       sent: ['sent'],
@@ -372,8 +372,12 @@ export class WriteService {
   #breakers;
   #journal;
   #now;
+  #dnsLookup;
 
-  constructor({ config, safetyGate, adapters = {}, circuitBreakers = {}, journal = null, now = () => new Date(), onChange = null } = {}) {
+  constructor({
+    config, safetyGate, adapters = {}, circuitBreakers = {}, journal = null, now = () => new Date(),
+    onChange = null, dnsLookup = null,
+  } = {}) {
     if (!config) throw new TypeError('config is required');
     this.#config = validateConfig(config);
     if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
@@ -383,6 +387,10 @@ export class WriteService {
     this.#now = now;
     this.#journal = journal ?? new WriteJournal({ safetyGate, now, onChange });
     if (!(this.#journal instanceof WriteJournal)) throw new TypeError('journal must be a WriteJournal');
+    if (dnsLookup !== null && typeof dnsLookup !== 'function') {
+      throw new TypeError('dnsLookup must be a function');
+    }
+    this.#dnsLookup = dnsLookup;
   }
 
   get journal() { return writeJournalView(this.#journal); }
@@ -495,6 +503,11 @@ export class WriteService {
     }
   }
 
+  async #assertImageUrl(imageUrl) {
+    if (!imageUrl) return;
+    await assertPublicImageUrl(imageUrl, this.#dnsLookup ? { lookup: this.#dnsLookup } : {});
+  }
+
   /**
    * Submit a draft. Mode defaults to config.write.mode; a host may pass
    * mode 'pending' or 'auto' per call, or dryRun: true for a preview.
@@ -510,6 +523,7 @@ export class WriteService {
     }
     const validated = this.#validateDraft(draft);
     this.#adapterFor(validated.platform);
+    await this.#assertImageUrl(validated.imageUrl);
     const record = this.#journal.create(validated);
     if (effectiveMode === 'pending') return record;
     const breaker = this.#breakerFor(validated.platform);
@@ -566,6 +580,16 @@ export class WriteService {
   async #dispatch(id) {
     const record = this.#journal.get(id);
     const adapter = this.#adapterFor(record.platform);
+    // Resolve the image host again immediately before dispatch so a hostname
+    // that changed to a private address after submit is refused without ever
+    // entering the uncertain 'dispatching' state.
+    try {
+      await this.#assertImageUrl(record.imageUrl);
+    } catch (error) {
+      const message = this.#gate.assertSafeText(
+        String(error?.message ?? 'image URL refused').slice(0, 500));
+      return this.#journal.update(id, { status: 'failed', error: message });
+    }
     // Persist 'dispatching' before sending: a crash from here on restores
     // as 'unknown', not as a resendable pending draft.
     this.#journal.update(id, { status: 'dispatching', error: null });

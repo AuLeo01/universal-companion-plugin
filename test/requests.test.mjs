@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
+  REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, isRefusalText,
+} from '../src/requests.mjs';
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function sequence(values) {
+  let index = 0;
+  return () => values[index++ % values.length];
+}
+
+function tracker(overrides = {}) {
+  let now = new Date('2026-01-01T00:00:00.000Z');
+  const instance = new RequestTracker({
+    now: () => now,
+    random: sequence([0]),
+    ...overrides,
+  });
+  return {
+    instance,
+    setNow(value) { now = new Date(value); },
+    get now() { return now; },
+  };
+}
+
+test('hardcoded treat-request pools stay separate, include the confirmed lines, and carry no links', () => {
+  assert.equal(REQUEST_CHANCE, 0.001);
+  assert.equal(REQUEST_COOLDOWN_MS, 7 * DAY);
+  assert.equal(REQUEST_IGNORE_AFTER_MS, DAY);
+  assert.equal(DEFAULT_SLEEP_FAREWELL, '我餓到無法動了，去睡覺囉');
+  for (const line of [
+    '哼，又要睡了……人家明明還想多陪你一下的',
+    '餓著肚子睡覺最討厭了，你都不心疼……算了，我先睡，醒來要補償我喔',
+    '我不想一直睡啦，能不能讓我多吃一點？就一點點',
+  ]) assert.ok(SLEEP_REQUEST_LINES.includes(line));
+  for (const line of [
+    '欸，你有沒有覺得我最近睡得有點多……人家也想多吃一點嘛',
+    '哼，陪你聊這麼久，也不餵我一點好的',
+    '我不管，我要多吃一點，吃飽才有力氣陪你',
+  ]) assert.ok(DAILY_REQUEST_LINES.includes(line));
+  for (const line of [...SLEEP_REQUEST_LINES, ...DAILY_REQUEST_LINES]) {
+    assert.doesNotMatch(line, /https?:\/\/|付費|訂閱|連結|購買|刷卡/);
+  }
+  const overlap = SLEEP_REQUEST_LINES.filter((line) => DAILY_REQUEST_LINES.includes(line));
+  assert.equal(overlap.length, 0);
+  const t = new RequestTracker();
+  assert.notEqual(t.lines('sleep'), t.lines('daily'));
+});
+
+test('probability is injectable per call and only rolls below 0.001', () => {
+  const t = new RequestTracker({ chance: 0.001, random: sequence([0.0009, 0.25]) });
+  const triggered = t.maybeTrigger('daily', { now: new Date('2026-01-01T00:00:00.000Z') });
+  assert.ok(triggered);
+  assert.equal(triggered.scene, 'daily');
+  assert.equal(triggered.line, DAILY_REQUEST_LINES[0]);
+
+  const notTriggered = new RequestTracker({ chance: 0.001, random: sequence([0.001]) });
+  assert.equal(notTriggered.maybeTrigger('sleep', { now: new Date('2026-01-01T00:00:00.000Z') }), null);
+
+  const zero = new RequestTracker({ chance: 0, random: sequence([0]) });
+  assert.equal(zero.maybeTrigger('sleep'), null);
+  const always = new RequestTracker({ chance: 1, random: sequence([0, 0.99]) });
+  assert.equal(always.maybeTrigger('daily', { now: new Date('2026-01-01T00:00:00.000Z') }).line,
+    DAILY_REQUEST_LINES[DAILY_REQUEST_LINES.length - 1]);
+  assert.throws(() => new RequestTracker({ chance: 1.1 }), /between 0 and 1/);
+});
+
+test('two scenes keep separate records, pending state, and refusal cooldowns', () => {
+  const { instance: t, setNow } = tracker({ chance: 1, random: sequence([0, 0]) });
+  const start = new Date('2026-01-01T00:00:00.000Z');
+  const sleep = t.maybeTrigger('sleep', { now: start });
+  assert.ok(sleep);
+  assert.equal(t.status('sleep', start).pending, true);
+  assert.equal(t.status('daily', start).pending, false);
+  assert.equal(t.status('daily', start).triggers, 0);
+
+  // A pending sleep request does not block the daily scene.
+  const daily = t.maybeTrigger('daily', { now: new Date(start.getTime() + 1000) });
+  assert.ok(daily);
+  assert.equal(t.status('sleep', start).triggers, 1);
+  assert.equal(t.status('daily', start).triggers, 1);
+
+  // Refusing sleep cools down only sleep; daily stays eligible after its own reply.
+  const refused = t.recordReply('sleep', { refused: true, now: start });
+  assert.equal(refused.outcome, 'refused');
+  assert.equal(t.isCoolingDown('sleep', start), true);
+  assert.equal(t.isCoolingDown('daily', start), false);
+  const accepted = t.recordReply('daily', { refused: false, now: start });
+  assert.equal(accepted.outcome, 'accepted');
+  assert.equal(t.status('daily', start).pending, false);
+  assert.equal(t.status('daily', start).coolingDown, false);
+
+  setNow(new Date(start.getTime() + DAY));
+  assert.equal(t.maybeTrigger('sleep', { now: start.getTime() + DAY }), null);
+  assert.ok(t.maybeTrigger('daily', { now: start.getTime() + DAY }));
+});
+
+test('refused or ignored requests stay quiet for seven days in that scene only', () => {
+  const start = new Date('2026-01-01T00:00:00.000Z');
+  const refused = new RequestTracker({ chance: 1, random: sequence([0, 0]) });
+  const first = refused.maybeTrigger('sleep', { now: start });
+  assert.ok(first);
+  refused.recordReply('sleep', { refused: true, now: start });
+  const cooldownUntil = Date.parse(refused.status('sleep', start).cooldownUntil);
+  assert.equal(cooldownUntil, start.getTime() + REQUEST_COOLDOWN_MS);
+  assert.equal(refused.maybeTrigger('sleep', { now: start.getTime() + REQUEST_COOLDOWN_MS - 1 }), null);
+  assert.ok(refused.maybeTrigger('sleep', { now: start.getTime() + REQUEST_COOLDOWN_MS }));
+
+  const ignored = new RequestTracker({ chance: 1, random: sequence([0, 0]) });
+  const pending = ignored.maybeTrigger('daily', { now: start });
+  assert.ok(pending);
+  // Still pending before 24h: no repeat, no cooldown yet.
+  assert.equal(ignored.maybeTrigger('daily', { now: start.getTime() + DAY - 1 }), null);
+  assert.equal(ignored.status('daily', start).pending, true);
+  assert.equal(ignored.maybeTrigger('daily', { now: start.getTime() + DAY }), null);
+  assert.equal(ignored.status('daily', start).lastOutcome, 'ignored');
+  assert.equal(ignored.isCoolingDown('daily', start.getTime() + DAY), true);
+  assert.equal(ignored.maybeTrigger('daily', { now: start.getTime() + DAY }), null);
+  assert.equal(ignored.maybeTrigger('daily', { now: start.getTime() + DAY + REQUEST_COOLDOWN_MS - 1 }), null);
+  assert.ok(ignored.maybeTrigger('daily', { now: start.getTime() + DAY + REQUEST_COOLDOWN_MS }));
+});
+
+test('each scene can be disabled independently and custom lines replace only that pool', () => {
+  const t = new RequestTracker({
+    chance: 1,
+    random: sequence([0, 0]),
+    sleepLines: ['自訂睡眠台詞'],
+    dailyLines: ['自訂日常台詞'],
+  });
+  assert.deepEqual(t.lines('sleep'), ['自訂睡眠台詞']);
+  assert.deepEqual(t.lines('daily'), ['自訂日常台詞']);
+  t.setEnabled('sleep', false);
+  assert.equal(t.maybeTrigger('sleep', { now: new Date('2026-01-01T00:00:00.000Z') }), null);
+  assert.equal(t.maybeTrigger('daily', { now: new Date('2026-01-01T00:00:00.000Z') }).line, '自訂日常台詞');
+  t.setEnabled('sleep', true);
+  assert.equal(t.maybeTrigger('sleep', { now: new Date('2026-01-01T00:00:00.000Z') }).line, '自訂睡眠台詞');
+  assert.throws(() => t.setEnabled('sleep', 'no'), /boolean/);
+});
+
+test('request state restores separately per scene without sharing history', () => {
+  const start = new Date('2026-01-01T00:00:00.000Z');
+  const original = new RequestTracker({ chance: 1, random: sequence([0, 0]) });
+  original.maybeTrigger('sleep', { now: start });
+  original.recordReply('sleep', { refused: true, now: start });
+  original.maybeTrigger('daily', { now: start });
+  const snapshot = original.snapshot();
+  assert.equal(snapshot.scenes.sleep.history.length, 1);
+  assert.equal(snapshot.scenes.daily.history.length, 1);
+  assert.notEqual(snapshot.scenes.sleep.history[0].line, snapshot.scenes.daily.history[0].line);
+
+  const restored = new RequestTracker({ state: snapshot, chance: 1, random: sequence([0, 0]) });
+  assert.equal(restored.isCoolingDown('sleep', start), true);
+  assert.equal(restored.isCoolingDown('daily', start), false);
+  assert.equal(restored.status('daily', start).pending, true);
+  assert.equal(restored.status('sleep', start).triggers, 1);
+  assert.equal(restored.status('daily', start).triggers, 1);
+});
+
+test('refusal detector recognizes common refusals without treating normal engagement as refusal', () => {
+  for (const text of ['不要', '不行啦', '別再提了', '我不想吃', '不用了', 'no thanks', 'stop']) {
+    assert.equal(isRefusalText(text), true, text);
+  }
+  for (const text of ['好啊', '今天過得怎樣？', '我在忙', '吃飽了沒']) {
+    assert.equal(isRefusalText(text), false, text);
+  }
+});

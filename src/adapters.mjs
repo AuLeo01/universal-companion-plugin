@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fetchJsonWithMethod, isPrivateOrLoopbackHostname } from './allowlist.mjs';
+import { assertPublicImageUrl, fetchJsonWithMethod } from './allowlist.mjs';
 import { CircuitBreaker } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
 import { SafetyGate } from './core.mjs';
@@ -649,13 +649,20 @@ export class MetaAdapter {
   #fetchImpl;
   #config;
   #gate;
+  #dnsLookup;
 
-  constructor({ accessToken, fetchImpl = globalThis.fetch, config, safetyGate, circuitBreaker = null } = {}) {
+  constructor({
+    accessToken, fetchImpl = globalThis.fetch, config, safetyGate, circuitBreaker = null, dnsLookup = null,
+  } = {}) {
     this.#config = requireConfig(config);
     this.#gate = requireGate(safetyGate);
     this.#breaker = requireBreaker(circuitBreaker);
     this.#accessToken = required(accessToken, 'accessToken');
     this.#fetchImpl = requireFetch(fetchImpl);
+    if (dnsLookup !== null && typeof dnsLookup !== 'function') {
+      throw new TypeError('dnsLookup must be a function');
+    }
+    this.#dnsLookup = dnsLookup;
   }
 
   get graphVersion() { return this.#config.meta.graphVersion; }
@@ -724,14 +731,10 @@ export class MetaAdapter {
     const id = metaPathSegment(accountId, 'accountId');
     const safeCaption = requireWriteText(this.#gate, caption, 'caption', 2_200);
     const mediaUrl = required(imageUrl, 'imageUrl', { allowWhitespace: false });
-    let parsed;
-    try { parsed = new URL(mediaUrl); } catch { throw new TypeError('imageUrl must be a valid URL'); }
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password
-        || isPrivateOrLoopbackHostname(parsed.hostname)) {
-      throw new TypeError(
-        'imageUrl must be a public https URL without userinfo or private/loopback host');
-    }
     this.#gate.assertSafeText(mediaUrl);
+    // The platform fetches this URL server-side. Resolve DNS and require every
+    // address to be public before creating the media container.
+    await assertPublicImageUrl(mediaUrl, this.#dnsLookup ? { lookup: this.#dnsLookup } : {});
     const container = await this.#post('instagramProfessional', `${id}/media`,
       { image_url: mediaUrl, caption: safeCaption });
     const containerId = container?.id ?? null;

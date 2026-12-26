@@ -22,6 +22,7 @@ function companion({ fetchImpl, config = {}, credentials = {}, ...rest } = {}) {
       metaAccessToken: 'meta-token', ...credentials,
     },
     fetchImpl,
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
     ...rest,
   });
 }
