@@ -63,9 +63,13 @@
   or a saved model-setting change probes once. Ask-for-a-treat lines and
   `persona.host.sleepFarewell` reject links, common bare-domain patterns (a
   broad common IANA ccTLD/gTLD list, not a full IANA list, including domains
-  followed by Chinese text or punctuation; ordinary English sentence periods
-  such as `Hello. World` remain allowed, while spaced spellings such as
-  `example . com` are rejected), and payment/subscription word forms
+  followed by Chinese text or punctuation, bracket/underscore/hyphen/dash
+  obfuscations such as `example[.]com`, `example_.com`, `example.-com`, or
+  `example\u2014.com`, and spaced spellings such as `example . com` or
+  `example. com`; ordinary capitalized English sentence periods such as
+  `Hello. World` remain allowed, while a lowercase TLD after a period and
+  whitespace (for example `hello. world`) is treated as domain-like and
+  rejected), and payment/subscription word forms
   (including inflections such as `subscriptions`, `subscribers`, `patrons`,
   `donors`, `sponsoring`, `sponsorships`, `billings`, `paypals`, `venmos`,
   `kofis`, and `cashapps`) after NFKD compatibility normalization,

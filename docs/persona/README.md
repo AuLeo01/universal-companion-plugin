@@ -61,9 +61,15 @@ separator), and Hangul fillers (U+115F, U+1160, U+3164, U+FFA0),
 normalization of ideographic full stops (U+3002/U+FF61) for link checks, and
 collapsing punctuation/letter separators or spaces inside English terms
 (including separated English letters), while safe customization remains.
-Common bare domains are also caught when followed by Chinese text or punctuation.
-Ordinary English sentence periods such as `Hello. World` remain allowed, while
-spaced domain spellings such as `example . com` are still rejected.
+Common bare domains are also caught when followed by Chinese text or punctuation,
+and bracket/underscore/hyphen/dash obfuscations such as `example[.]com`,
+`example_.com`, `example.-com`, or `example\u2014.com` are removed before
+matching. Ordinary capitalized English sentence periods such as `Hello. World`
+remain allowed, while spaced domain spellings such as `example . com`,
+`example. com`, `example. com/pay`, `example。 com`, and `example.\u3000com`
+are rejected. A lowercase TLD after a period and whitespace (for example
+`hello. world`) is treated as domain-like and rejected; capitalized sentence
+starts remain allowed.
 This filter is normalization-based, not a homoglyph skeleton: mixed-script
 lookalikes such as Cyrillic U+0430 for `a`, Cyrillic U+0455 for `s`, or
 Greek U+03B1 for `a` remain a known limitation and are not blocked. The
@@ -118,8 +124,12 @@ graceful-sleep behavior.
 移除組合重音、零寬／格式字元（含 U+00AD soft hyphen 與 U+180E 蒙古文母音分隔符）
 及 Hangul filler（U+115F、U+1160、U+3164、U+FFA0）、將表意句點（U+3002／U+FF61）
 正規化為 `.`、移除標點／連字號等分隔符（英文也處理字母間分隔與詞內空白）後被拒絕；
-上述常見裸網域後接中文或標點也會被攔截；普通英文句點句（如 `Hello. World`）仍允許，
-但 `example . com` 這類間隔寫法仍會被拒。其他安全的文字仍可自訂。此過濾不做同形字
+上述常見裸網域後接中文或標點、括號／底線／連字號／破折號拆字（如 `example[.]com`、
+`example_.com`、`example.-com`、`example\u2014.com`）也會被攔截；普通英文句點句
+（如 `Hello. World`）仍允許，但 `example . com`、`example. com`、`example. com/pay`、
+`example。 com`、`example.\u3000com` 等間隔寫法仍會被拒；句點後空白規則只把
+「小寫 TLD」視為網域，因此小寫 `hello. world` 會被當網域拒絕，大寫開頭的普通句點句仍允許。
+其他安全的文字仍可自訂。此過濾不做同形字
 （homoglyph）骨架正規化：以 Cyrillic U+0430、Cyrillic U+0455 或希臘 U+03B1 等混用
 字元取代英文字母的繞過仍是已知限制。
 兩場景各自記錄觸發與冷卻、可各自關閉；

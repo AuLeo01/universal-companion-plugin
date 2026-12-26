@@ -309,11 +309,28 @@ test('ordinary sentence periods are not mistaken for bare domains while spaced d
   ]) {
     assert.equal(assertRequestLineAllowed(line), line);
   }
-  for (const line of ['example . com', 'example.com', '去 example.edu 看看', 'example . edu!']) {
+  for (const line of [
+    'example . com', 'example.com', '去 example.edu 看看', 'example . edu!',
+    'example. com', 'example. com/pay', 'example。 com', 'example.\u3000com',
+    'example.\tcom', 'example.\ncom', 'example.\u00a0com',
+    'example[.]com', 'example(.)com', 'example{.}com', 'example<.>com',
+    'example[.]com/pay', 'example_.com', 'example_.com/pay',
+    'example.-com', 'example.c-om', 'example.com-', 'example\u2014.com',
+  ]) {
     assert.throws(
       () => assertRequestLineAllowed(line),
       /must not include payment, subscription, or link content/,
       line,
+    );
+  }
+  for (const sleepFarewell of [
+    'example. com', 'example. com/pay', 'example。 com', 'example.\u3000com',
+    'example[.]com', 'example_.com',
+  ]) {
+    assert.throws(
+      () => validatePersonaHost({ sleepFarewell }),
+      /must not include payment, subscription, or link content/,
+      sleepFarewell,
     );
   }
 });

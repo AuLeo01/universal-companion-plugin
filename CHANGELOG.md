@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Review bare-domain spacing and separator follow-up (behavior unchanged):**
+  - `src/host/requests.mjs` adds a whitespace-preserving `bareView` that
+    removes `[ ] ( ) { } < > _ -` and U+2010–U+2015, restoring rejection of
+    `example[.]com`, `example(.)com`, `example{.}com`, `example<.>com`,
+    `example[.]com/pay`, `example_.com`, `example_.com/pay`, `example.-com`,
+    `example.c-om`, `example.com-`, and `example\u2014.com`.
+  - Adds `DOT_SPACED_BARE_DOMAIN_PATTERN` for a period followed by whitespace
+    and a lowercase TLD (`example. com`, `example. com/pay`, `example。 com`,
+    `example.\u3000com`, `example.\tcom`, `example.\ncom`,
+    `example.\u00a0com`). Ordinary capitalized sentence periods (`Hello. World`,
+    `Hello. World!`, `Good. News`, `Nice. Fun`, `Hello. Today`,
+    `我學了 Hello. World`) remain allowed; a lowercase TLD after period+space
+    (for example `hello. world`) is treated as domain-like and rejected.
+  - Tests and docs updated; local Linux ARM64 sandbox verification still passes
+    133/133 tests, and the new local commit is not pushed.
 - **Review sentence-period and word-form follow-up (behavior unchanged):**
   - `src/host/requests.mjs` separates explicit-link detection (a compact view)
     from bare-domain detection (a dot-normalized view that preserves ordinary
@@ -169,8 +184,8 @@
   macOS. Run 51979648605 on `0c05a59` failed overall because the macOS job
   was cancelled before starting due to runner capacity (Ubuntu and Windows
   passed). The new local commit (round-three review fixes N1–N6 plus
-  N3/N5/N6 residual, Hangul-filler, common-TLD, word-form, sentence-period,
-  and doc fixes)
+  N3/N5/N6 residual, Hangul-filler, common-TLD, word-form, sentence-period
+  spacing/separator, and doc fixes)
   has not been pushed; its three-platform CI result is unconfirmed. Docs
   state exact per-commit status and do not claim branch-tip CI passed.
   Local Linux ARM64 sandbox verification passed integrity, secret scan, and

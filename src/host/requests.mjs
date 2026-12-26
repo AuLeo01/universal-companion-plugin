@@ -78,6 +78,14 @@ const SPACED_BARE_DOMAIN_PATTERN = new RegExp(
   `(?:^|[^a-z0-9-])[a-z0-9-]+\\s+\\.\\s*(?:${BARE_DOMAIN_TLD_PATTERN})(?![a-z0-9-])`,
   'i',
 );
+// A domain can also put whitespace only after the dot ("example. com").
+// Match only a lowercase TLD after that whitespace so ordinary capitalized
+// sentence starts such as "Hello. World" remain allowed; a lowercase
+// sentence word that is also a TLD (for example "hello. world") is treated
+// as domain-like and rejected.
+const DOT_SPACED_BARE_DOMAIN_PATTERN = new RegExp(
+  `(?:^|[^A-Za-z0-9-])[A-Za-z0-9-]+\\.\\s+(?:${BARE_DOMAIN_TLD_PATTERN})(?![A-Za-z0-9-])`,
+);
 const PAYMENT_TERMS_CJK = /(?:付費|付錢|付款|訂閱|贊助|斗內|抖內|打賞|課金|儲值|充值|刷卡|信用卡|轉帳|匯款|購買|買會員|加入會員|連結|網址)/;
 const PAYMENT_TERM_WORDS = Object.freeze([
   'link', 'links', 'linked', 'linking', 'url', 'urls',
@@ -127,10 +135,12 @@ export function assertRequestLineAllowed(line, name = 'request line') {
   );
   const dotView = collapsed.replace(/[\u3002\uff61]/g, '.');
   const compactLinkView = dotView.replace(/[\s\-_\u2010-\u2015[\](){}<>]+/gu, '');
+  const bareView = dotView.replace(/[_\-\[\](){}<>\u2010-\u2015]+/gu, '');
   const cjkView = collapsed.replace(/[\p{P}\p{S}\s]/gu, '');
   if (EXPLICIT_LINK_PATTERN.test(compactLinkView)
-      || BARE_DOMAIN_PATTERN.test(dotView)
-      || SPACED_BARE_DOMAIN_PATTERN.test(dotView)
+      || BARE_DOMAIN_PATTERN.test(bareView)
+      || SPACED_BARE_DOMAIN_PATTERN.test(bareView)
+      || DOT_SPACED_BARE_DOMAIN_PATTERN.test(bareView)
       || PAYMENT_TERMS_CJK.test(cjkView)
       || PAYMENT_TERMS_EN.test(collapsed)) {
     throw new TypeError(`${name} must not include payment, subscription, or link content`);
