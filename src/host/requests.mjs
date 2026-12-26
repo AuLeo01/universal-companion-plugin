@@ -31,13 +31,54 @@ const MAX_LINE_LENGTH = 240;
 // wording are refused so a persona file cannot turn the companion into an
 // advertisement. The patterns cover both explicit URLs and bare domains such
 // as "paypal.me/name" or "example.com/pay".
-const LINK_PATTERN = /(?:https?:\/\/|ftp:\/\/|mailto:|www\.|(?:[a-z0-9-]+\.)+(?:com|net|org|io|tw|co|app|me|ly|gg|cc|is|shop|store|pay|link|site|xyz|info|biz|dev|ai|cn|hk|jp|kr|uk|us|de|fr|ca|au|club|top|vip|pro)(?![a-z0-9-]))/i;
+// Broad common-TLD list, not a full IANA list: country-code TLDs plus common
+// generic TLDs, so bare domains such as example.edu, example.tv, example.be,
+// or example.to are caught as well as .com/.net/.org.
+const BARE_DOMAIN_TLDS = Object.freeze([...new Set(`
+  ac ad ae af ag ai al am ao aq ar as at au aw ax az
+  ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz
+  ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz
+  de dj dk dm do dz ec ee eg er es et eu fi fj fk fm fo fr
+  ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy
+  hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp
+  ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly
+  ma mc md me mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz
+  na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py
+  qa re ro rs ru rw sa sb sc sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz
+  tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug uk us uy uz
+  va vc ve vg vi vn vu wf ws ye yt za zm zw
+  com net org edu gov mil int arpa info biz name pro mobi asia cat coop jobs travel post tel xxx
+  app dev page blog shop store online site website tech cloud ai xyz club top vip link pay
+  live life world today news media social group team work works studio design art photo
+  photography pics pictures gallery video movie movies music band show theater theatre games game
+  fun cool space zone digital network systems solutions services software computer email chat
+  forum community support help center academy education school college university institute training
+  courses finance financial money cash bank credit creditcard loans loan mortgage insurance market
+  marketing sale sales deals discount coupons free gift gifts travel tours tickets hotel hotels
+  flights cruise cruises food cafe coffee restaurant bar beer wine pizza recipes kitchen health care
+  clinic dental dentist doctor hospital pharmacy fitness fit yoga fashion clothing shoes jewelry
+  beauty salon spa law legal lawyer attorney tax accounting consulting business company enterprises
+  inc llc ltd limited corp foundation fund charity church faith realty estate property homes house
+  rentals rent lease cars auto bike pet dog cat london nyc berlin paris tokyo
+`.trim().split(/\s+/))]);
+const BARE_DOMAIN_TLD_PATTERN = BARE_DOMAIN_TLDS
+  .slice()
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+const LINK_PATTERN = new RegExp(
+  `(?:https?:\\/\\/|ftp:\\/\\/|mailto:|www\\.|(?:[a-z0-9-]+\\.)+(?:${BARE_DOMAIN_TLD_PATTERN})(?![a-z0-9-]))`,
+  'i',
+);
 const PAYMENT_TERMS_CJK = /(?:付費|付錢|付款|訂閱|贊助|斗內|抖內|打賞|課金|儲值|充值|刷卡|信用卡|轉帳|匯款|購買|買會員|加入會員|連結|網址)/;
 const PAYMENT_TERM_WORDS = Object.freeze([
-  'link', 'links', 'url', 'subscribe', 'subscription', 'patreon', 'paypal',
-  'venmo', 'zelle', 'onlyfans', 'kofi', 'buymeacoffee', 'cashapp',
-  'donate', 'donation', 'tipjar', 'paywall', 'payment', 'billing',
-  'checkout', 'membership',
+  'link', 'links', 'linked', 'linking', 'url', 'urls',
+  'subscribe', 'subscribes', 'subscribed', 'subscribing',
+  'subscription', 'subscriptions', 'patreon', 'patreons', 'paypal', 'venmo',
+  'zelle', 'onlyfans', 'kofi', 'buymeacoffee', 'cashapp',
+  'donate', 'donates', 'donated', 'donating', 'donation', 'donations',
+  'tipjar', 'tipjars', 'paywall', 'paywalls', 'payment', 'payments',
+  'billing', 'checkout', 'checkouts', 'membership', 'memberships',
+  'sponsor', 'sponsors', 'sponsored', 'sponsorship',
 ]);
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Allow whitespace and punctuation/symbol separators between letters so
@@ -58,9 +99,16 @@ export function assertRequestLineAllowed(line, name = 'request line') {
   // Normalize compatibility forms, drop combining marks and invisible format
   // characters so fullwidth text, accented letters, zero-width characters,
   // and punctuation separators cannot hide a payment/subscription term or a
-  // link. English single-letter obfuscation such as "s-u-b-s-c-r-i-b-e" is
-  // collapsed back to a word.
-  const normalized = line.normalize('NFKD').replace(/\p{M}/gu, '').replace(/\p{Cf}/gu, '');
+  // link. Hangul fillers (U+115F, U+1160, U+3164, U+FFA0) are category Lo,
+  // not Cf, so remove them explicitly; NFKD maps U+3164/U+FFA0 to U+1160.
+  // U+180E and U+00AD (soft hyphen) are Cf and removed by \p{Cf}. English
+  // single-letter obfuscation such as "s-u-b-s-c-r-i-b-e" is collapsed back
+  // to a word.
+  const normalized = line
+    .normalize('NFKD')
+    .replace(/[\u115f\u1160\u3164\uffa0]/gu, '')
+    .replace(/\p{M}/gu, '')
+    .replace(/\p{Cf}/gu, '');
   const collapsed = normalized.replace(
     /(?<![A-Za-z])(?:[A-Za-z][\s\p{P}\p{S}]+){2,}[A-Za-z](?![A-Za-z])/gu,
     (match) => match.replace(/[^A-Za-z]/g, ''),

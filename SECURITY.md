@@ -61,14 +61,23 @@
   session token is never written to disk. Sleeping chat does not call the
   model and `autoWakeOnChat` defaults to false; an explicit wake/reconnect
   or a saved model-setting change probes once. Ask-for-a-treat lines and
-  `persona.host.sleepFarewell` reject links, bare domains (including domains
-  followed by Chinese text or punctuation), and payment/subscription wording
-  after NFKD compatibility normalization, removal of combining marks and
-  zero-width characters, normalization of ideographic full stops
-  (U+3002/U+FF61) for link checks, and collapsing punctuation/letter
-  separators or spaces inside English terms (for example `付-費`, `訂·閱`,
-  `s-u-b-s-c-r-i-b-e`, `s\u0301ubscribe`, `pay pal`, `sub scribe`, or
-  `example。com/pay`). Posting and platform reads are disabled in this host.
+  `persona.host.sleepFarewell` reject links, common bare-domain patterns (a
+  broad common ccTLD/gTLD list, not a full IANA list, including domains
+  followed by Chinese text or punctuation), and payment/subscription word
+  forms (including inflections such as `subscriptions`, `subscribed`,
+  `donations`, and `payments`) after NFKD compatibility normalization,
+  removal of combining marks,
+  zero-width/format characters (including U+00AD soft hyphen and U+180E
+  Mongolian vowel separator), and Hangul fillers (U+115F, U+1160, U+3164,
+  U+FFA0), normalization of ideographic full stops (U+3002/U+FF61) for link
+  checks, and collapsing punctuation/letter separators or spaces inside
+  English terms (for example `付-費`, `訂·閱`, `s-u-b-s-c-r-i-b-e`,
+  `s\u0301ubscribe`, `pay pal`, `sub scribe`, or `example。com/pay`).
+  This filter is normalization-based, not a homoglyph skeleton: mixed-script
+  lookalikes such as U+0430 (Cyrillic a), U+0455 (Cyrillic dze) for `s`, or
+  U+03B1 (Greek alpha) for `a` in payment terms remain a known limitation
+  and are not normalized or blocked. Posting and platform reads are disabled
+  in this host.
 - **Core/host layer split.** The core entry (`src/index.mjs`) exports core
   logic only, and its recursive import graph excludes `src/host.mjs`, the
   local host modules, host persona validation, the ask-for-a-treat module,

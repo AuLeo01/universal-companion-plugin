@@ -187,6 +187,9 @@ test('custom request lines refuse payment, subscription, and link wording while 
     'www.example.com',
     '加入會員才有更多',
     'subscribe to my channel for more',
+    'subscriptions', 'subscribed', 'subscribing', 'donations', 'payments',
+    'urls', 'memberships', 'checkouts', 'sponsored',
+    '去 example.edu 看看', 'example.tv!', 'example.be，看看', 'example.to。',
     '刷卡買點心給我',
     '斗內我一點',
     '我的連結在下面',
@@ -255,4 +258,39 @@ test('custom request lines refuse payment, subscription, and link wording while 
   // its request-line policy nor returns it.
   const coreOnly = validatePersona({ name: 'x', host: { sleepRequestLines: ['訂閱我的頻道'] } });
   assert.equal(coreOnly.host, undefined);
+});
+
+test('Hangul fillers and other invisible characters cannot hide payment terms', () => {
+  for (const filler of ['\u115f', '\u1160', '\u3164', '\uffa0']) {
+    for (const line of [`s${filler}ubscribe`, `pay${filler}pal`, `付${filler}費`]) {
+      assert.throws(
+        () => assertRequestLineAllowed(line),
+        /must not include payment, subscription, or link content/,
+        JSON.stringify(line),
+      );
+    }
+    assert.throws(
+      () => validatePersonaHost({ sleepFarewell: `s${filler}ubscribe` }),
+      /must not include payment, subscription, or link content/,
+      JSON.stringify(filler),
+    );
+  }
+  for (const invisible of ['\u180e', '\u00ad', '\u034f', '\u2060', '\ufeff', '\u2800']) {
+    for (const line of [`s${invisible}ubscribe`, `pay${invisible}pal`]) {
+      assert.throws(
+        () => assertRequestLineAllowed(line),
+        /must not include payment, subscription, or link content/,
+        JSON.stringify(line),
+      );
+    }
+  }
+  for (const line of [
+    DEFAULT_SLEEP_FAREWELL,
+    ...SLEEP_REQUEST_LINES,
+    ...DAILY_REQUEST_LINES,
+    '睡前再讓我吃一口嘛',
+    '今天也想吃點甜的',
+  ]) {
+    assert.equal(assertRequestLineAllowed(line), line);
+  }
 });
