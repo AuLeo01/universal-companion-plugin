@@ -9,6 +9,27 @@ const PROVIDERS = Object.freeze({
   local: { host: null, baseUrl: 'http://127.0.0.1:11434/v1', path: '/chat/completions' },
 });
 
+/**
+ * Core state fact for hosts: classify a model failure without deciding what
+ * the host should do about it. `quota` means the provider refused because
+ * the allowance/billing limit was exhausted; hosts decide sleep/request
+ * behavior themselves.
+ */
+export function classifyModelFailure(error) {
+  const status = error?.status;
+  const message = String(error?.message ?? '');
+  if (status === 402 || status === 429
+      || /quota|rate limit|insufficient|billing|credit|exceeded/i.test(message)) {
+    return 'quota';
+  }
+  if (error?.kind === 'network' || error?.kind === 'timeout'
+      || (Number.isInteger(status) && status >= 500)
+      || /ECONNREFUSED|fetch failed|network/i.test(message)) {
+    return 'unreachable';
+  }
+  return 'unavailable';
+}
+
 export function parseBaseUrl(value) {
   let url;
   try {

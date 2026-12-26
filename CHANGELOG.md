@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Core/host layer split (behavior unchanged):** the core entry
+  (`src/index.mjs`) no longer exports host modules (`host.mjs`,
+  `requests.mjs`, `local-host.mjs`); host code loads from the new host entry
+  (`src/host-entry.mjs`, package export `./host`). Core persona validation
+  (`src/persona.mjs`) validates the persona body only and accepts/ignores the
+  optional `host` block; host-layer validation lives in
+  `src/host/persona.mjs` (`validatePersonaHost`, `validateHostPersona`) and
+  keeps the secret check and payment/subscription/link filter. The
+  ask-for-a-treat module moved from `src/requests.mjs` to
+  `src/host/requests.mjs` and is pure logic with no `node:http`, `node:fs`, or
+  `node:os` dependency; only the local web host depends on Node HTTP/fs. The
+  core exposes state facts such as `classifyModelFailure()` and
+  share-desire interaction updates instead of deciding request behavior.
+  `scripts/first-run.mjs` lists the new host-layer files; layering regression
+  tests cover the split. State file formats and all request behavior
+  (0.001 probability, pools, 7-day cooldown, per-scene toggles, quota-only
+  sleep scene, custom-line filtering) are unchanged.
 - **Installer guide plain-language pass and fresh-install source matching:**
   the beginner guide explains terms and labels mockups; `scripts/first-run.mjs`
   computes the installer package's Git tree and installs the official branch
@@ -25,7 +42,7 @@
   auto-wake (`autoWakeOnChat` defaults to false); an explicit wake/reconnect
   action or a saved model-setting change probes once and greets after
   success. Posting stays disabled in the local host.
-- **Two ask-for-a-treat scenes (`src/requests.mjs`):** the sleep scene
+- **Two ask-for-a-treat scenes (`src/host/requests.mjs`):** the sleep scene
   triggers with probability 0.001 only when the companion goes to sleep
   because the model quota is exhausted (not on connection failures); the
   daily scene triggers with probability 0.001 after a normal chat reply.
@@ -70,7 +87,7 @@
   passed). The later local fix commit has not been pushed; its three-platform
   CI result is unconfirmed. Docs state exact per-commit status and do not
   claim branch-tip CI passed. Local Linux ARM64 sandbox verification passed
-  integrity, secret scan, and 119/119 tests.
+  integrity, secret scan, and 124/124 tests.
 - Still unverified: Windows/macOS native double-click and Gatekeeper,
   three-platform CI for the new local commit (not pushed yet), real platform
   credentials/writes, real model connections, DNS rebinding/redirect residual

@@ -12,7 +12,7 @@ import {
 import { renderLocalHostHtml, safeInlineScriptJson } from '../src/local-host-ui.mjs';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, SLEEP_REQUEST_LINES,
-} from '../src/requests.mjs';
+} from '../src/host/requests.mjs';
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ucp-local-host-'));

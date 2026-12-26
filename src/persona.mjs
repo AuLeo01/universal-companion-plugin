@@ -1,5 +1,4 @@
 import { SafetyGate } from './core.mjs';
-import { assertRequestLineAllowed } from './requests.mjs';
 
 // Persona template loading and validation. A persona describes who the
 // companion presents as: personality, daily rhythm, speaking style, and
@@ -7,6 +6,11 @@ import { assertRequestLineAllowed } from './requests.mjs';
 // passes the SafetyGate, so a persona file can never smuggle credentials
 // or local paths into outbound text or persisted state. Unknown keys are
 // rejected so typos fail loudly instead of being silently ignored.
+//
+// Core validation covers the persona body only. The optional `host` block
+// belongs to the host layer: it is accepted and ignored here (so a shared
+// persona file still loads in the core), and validated separately by
+// `src/host/persona.mjs` before a host uses it.
 
 const MAX_TEXT = 500;
 const MAX_LIST = 50;
@@ -41,14 +45,6 @@ function safeTextList(gate, value, name, { maxItems = MAX_LIST } = {}) {
   }
   return Object.freeze(value.map((item, index) =>
     safeText(gate, item, `${name}[${index}]`, { required: true })));
-}
-
-function safeRequestLineList(gate, value, name, { maxItems = MAX_LIST } = {}) {
-  const lines = safeTextList(gate, value, name, { maxItems });
-  for (const [index, line] of lines.entries()) {
-    assertRequestLineAllowed(line, `${name}[${index}]`);
-  }
-  return lines;
 }
 
 function validateWindows(value, name) {
@@ -175,16 +171,9 @@ export function validatePersona(input, { safetyGate = new SafetyGate() } = {}) {
     notes: safeText(gate, boundariesInput.notes, 'persona.boundaries.notes', { maxLength: 2_000 }),
   });
 
-  const hostInput = input.host ?? {};
-  if (!isPlainObject(hostInput)) throw new TypeError('persona.host must be an object');
-  rejectUnknownKeys(hostInput, ['sleepFarewell', 'sleepRequestLines', 'dailyRequestLines'], 'persona.host');
-  const host = Object.freeze({
-    sleepFarewell: safeText(gate, hostInput.sleepFarewell, 'persona.host.sleepFarewell', { maxLength: 240 }),
-    sleepRequestLines: safeRequestLineList(gate, hostInput.sleepRequestLines, 'persona.host.sleepRequestLines', { maxItems: 20 }),
-    dailyRequestLines: safeRequestLineList(gate, hostInput.dailyRequestLines, 'persona.host.dailyRequestLines', { maxItems: 20 }),
-  });
-
-  return Object.freeze({ name, personality, schedule, speakingStyle, interests, boundaries, host });
+  // `host` is accepted for compatibility with shared persona files but is
+  // deliberately not validated or returned by the core validator.
+  return Object.freeze({ name, personality, schedule, speakingStyle, interests, boundaries });
 }
 
 export function loadPersonaJson(text, options = {}) {

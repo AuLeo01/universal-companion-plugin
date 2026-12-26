@@ -61,6 +61,21 @@
   or a saved model-setting change probes once. Ask-for-a-treat lines reject
   links, bare domains, and payment/subscription wording. Posting and platform
   reads are disabled in this host.
+- **Core/host layer split.** The core entry (`src/index.mjs`) exports core
+  logic only; host modules (`StateStore`, `FileQuotaStore`, `SchedulerHost`,
+  the local host, host persona validation, and ask-for-a-treat scenes) load
+  from `src/host-entry.mjs`. Core persona validation (`src/persona.mjs`)
+  validates the persona body only and accepts/ignores the optional `host`
+  block; the host layer (`src/host/persona.mjs`) validates `persona.host`,
+  including the SafetyGate secret check and the payment/subscription/link
+  filter for custom request lines. The ask-for-a-treat module
+  (`src/host/requests.mjs`) is pure logic with no `node:http`, `node:fs`, or
+  `node:os` dependency, so another host can reuse it; only the local web host
+  (`src/local-host.mjs`, `src/local-host-ui.mjs`) depends on Node HTTP/fs.
+  Host presentation state (sleep, request records) stays in the host; future
+  life-loop memory of interactions, sleep, or refusals should be reported to
+  the core as facts rather than changing core behavior from the request
+  module. State file formats are unchanged.
 - **Secret scan is local-only.** `scripts/secret-scan.mjs` runs as part of
   `scripts/check.mjs`, reads only files in the local working tree (via
   `git ls-files`, with a directory walk fallback), never uploads or sends

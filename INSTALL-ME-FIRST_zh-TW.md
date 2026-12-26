@@ -208,9 +208,9 @@ emoji 使用頻率（never／sparingly／often，預設 sparingly）：
 - **貼文最長字數**填 1–100000 的整數，或按 Enter 不設限。
 - **興趣／避免主題**用逗號分隔；不確定就先留白。
 
-完成後，內容會先交給官方 `src/persona.mjs` 的 **validator**（像表格檢查員）確認必填欄位、時區與格式正確，且沒有不小心夾帶金鑰或電腦路徑；通過才存成安裝資料夾的 `persona.local.json`（JSON 是一種純文字設定格式，這裡用來存人設）。安裝器不會替你接上宿主；內建本地宿主會自己讀取並傳入 persona，其他宿主仍須自己讀取。
+完成後，內容會先交給官方 `src/persona.mjs` 的 **validator**（像表格檢查員）確認人設本體的必填欄位、時區與格式正確，且沒有不小心夾帶金鑰或電腦路徑；通過才存成安裝資料夾的 `persona.local.json`（JSON 是一種純文字設定格式，這裡用來存人設）。核心驗證只看人設本體、會忽略選填的 `host` 區塊；若你之後在 `persona.local.json` 加入 `host` 自訂台詞，內建本地宿主會再由宿主層的 `src/host/persona.mjs` 驗證該區塊。安裝器不會替你接上宿主；內建本地宿主會自己讀取並傳入 persona，其他宿主仍須自己讀取。
 
-進階：你可以在 `persona.local.json` 加選填的 `host` 區塊自訂本地宿主台詞，格式見 `docs/persona/template.json` 與 `docs/persona/README.md`：`host.sleepFarewell`（睡眠道別，`null` 用預設）、`host.sleepRequestLines`（睡眠撒嬌台詞池）、`host.dailyRequestLines`（日常撒嬌台詞池，與睡眠池分開）。留空就使用程式內建的預設台詞。自訂撒嬌台詞若含付費、訂閱、贊助等字樣或連結／網址，會被驗證拒絕，其他安全的撒嬌文字仍可自訂。persona 範例在 `docs/persona/example.json`，空白模板在 `docs/persona/template.json`。
+進階：你可以在 `persona.local.json` 加選填的 `host` 區塊自訂本地宿主台詞，格式見 `docs/persona/template.json` 與 `docs/persona/README.md`：`host.sleepFarewell`（睡眠道別，`null` 用預設）、`host.sleepRequestLines`（睡眠撒嬌台詞池）、`host.dailyRequestLines`（日常撒嬌台詞池，與睡眠池分開）。留空就使用程式內建的預設台詞。自訂撒嬌台詞若含付費、訂閱、贊助等字樣或連結／網址，會由宿主層驗證拒絕，其他安全的撒嬌文字仍可自訂。persona 範例在 `docs/persona/example.json`，空白模板在 `docs/persona/template.json`。
 
 ## 第 5 步：成功畫面與下一步
 
@@ -276,6 +276,7 @@ Universal Companion Plugin｜本地宿主（本機網頁）
 
 - 本地宿主狀態（設定、聊天、日記、睡眠、撒嬌紀錄、統計）：預設在 `UCP_STATE_DIR` 指定的資料夾，否則 Windows 是 `%APPDATA%\UniversalCompanion`、macOS 是 `~/Library/Application Support/UniversalCompanion`、Linux 是 `$XDG_DATA_HOME/universal-companion`（沒設定時是 `~/.local/share/universal-companion`）。
 - 插件核心狀態與配額：同一個狀態資料夾下的 `core` 子資料夾。
+- 分層邊界：核心保留作息、心情、分享欲、記憶、日記與配額狀態；睡眠狀態、撒嬌紀錄、本機聊天訊息與主動留言時間等呈現狀態留在宿主。未來生活迴圈若需要記住互動、睡眠或拒絕事件，會由宿主把這些事件當成事實回報核心；這次拆分不改變狀態檔格式。
 - 金鑰：只在安裝資料夾的 `.env` 與程式記憶體，不會寫進狀態檔。網頁工作階段用的臨時通行碼只存在記憶體，不落盤也不顯示在啟動摘要。
 - 想從頭開始：關閉本地宿主後，把該狀態資料夾備份或改名即可；不要直接刪除還想保留的日記與聊天。
 
@@ -318,7 +319,7 @@ Universal Companion Plugin｜本地示範宿主（唯讀）
 
 內建本地宿主已經能讓你**在自己的電腦上設定模型、私下聊天、被主動留言，以及體驗睡眠與喚醒**；但社群平台的讀取與發文仍未接上，因為這個專案目前提供的是**插件核心函式庫、本地宿主與唯讀示範宿主**，沒有內建完整社群介面，也沒有官方列出的「下載某個宿主就能用社群功能」清單。若你之後要真正使用社群平台：
 
-1. 需要一個支援這個插件的 Node.js 宿主程式；由宿主載入 `src/index.mjs`，並依宿主自己的文件處理帳號授權、金鑰、平台規則與發文開關。
+1. 需要一個支援這個插件的 Node.js 宿主程式；核心邏輯由 `src/index.mjs` 載入，宿主層模組（狀態儲存、本地宿主、宿主層人設驗證與撒嬌模組）由 `src/host-entry.mjs` 載入，並依宿主自己的文件處理帳號授權、金鑰、平台規則與發文開關。撒嬌模組 `src/host/requests.mjs` 是純邏輯、不依賴 Node 的 HTTP／檔案系統模組，其他宿主可直接重用。
 2. 若要使用平台金鑰或人設，宿主必須自己讀取 `.env` 與 `persona.local.json` 並傳入插件；插件核心不會自動讀取。
 3. README（專案說明檔）的 **Smallest working example**（最小可跑範例）是給開發者的 API 範例，不是宿主安裝或連接步驟；依預設設定執行時可能需要平台憑證（像金鑰或登入授權），也不能直接當成聊天 App。
 4. 若未來有第三方（不是官方或你本人）宿主，請先確認它的來源與授權（誰做的、允許怎麼用），不要為了「一鍵啟用」把金鑰交給不明程式。
@@ -336,9 +337,9 @@ Universal Companion Plugin｜本地示範宿主（唯讀）
 
 ## 目前驗證到哪裡、還有什麼沒驗證
 
-- **已在本分支的 Linux ARM64 沙盒（ARM64 是一種處理器架構；沙盒是隔離的測試環境；Node.js 24.22.1）實測：**本機完整性檢查、本機 secret 掃描（0 處疑似金鑰或密碼）與自動測試 **119/119 通過**；本地宿主 `--check`／`--smoke`、本機網頁只綁 `127.0.0.1`、token／Origin／Host 檢查、每次回應的 CSP nonce 與 token 轉義、狀態重啟接續、額度耗盡睡眠與喚醒、睡眠撒嬌僅額度耗盡觸發、兩場景撒嬌（機率可注入、紀錄分開、7 天冷卻、可關閉、台詞來自寫死台詞池、自訂台詞拒絕付費或連結）、主動留言 single-flight、本機端點網址驗證、圖片網址 canonical 化與 DNS 及嵌入式 IPv6／NAT64／6to4／Teredo 阻擋、特殊 IPv4 網段阻擋、DNS rebinding 派送前重檢、已安裝資料夾開啟本地宿主，以及 `scripts/minimal-host.mjs` 的唯讀示範與不洩漏 `.env` 值。全新安裝路徑已用本機模擬官方 GitHub API 的端到端測試涵蓋（選到 Git tree 相同的分支、下載並安裝本地宿主檔案），但實際互動問答輸入未重新實跑；實際測試數以本分支執行結果為準。
+- **已在本分支的 Linux ARM64 沙盒（ARM64 是一種處理器架構；沙盒是隔離的測試環境；Node.js 24.22.1）實測：**本機完整性檢查、本機 secret 掃描（0 處疑似金鑰或密碼）與自動測試 **124/124 通過**；核心／宿主分層回歸（核心入口不匯出宿主模組、核心原始碼不載入宿主模組、核心人設驗證忽略 `host` 而宿主層驗證 `host` 並過濾付費／連結、核心只提供模型失敗等狀態事實、`src/host/requests.mjs` 純邏輯不依賴 `node:http`／`node:fs`／`node:os`）；本地宿主 `--check`／`--smoke`、本機網頁只綁 `127.0.0.1`、token／Origin／Host 檢查、每次回應的 CSP nonce 與 token 轉義、狀態重啟接續、額度耗盡睡眠與喚醒、睡眠撒嬌僅額度耗盡觸發、兩場景撒嬌（機率可注入、紀錄分開、7 天冷卻、可關閉、台詞來自寫死台詞池、自訂台詞拒絕付費或連結）、主動留言 single-flight、本機端點網址驗證、圖片網址 canonical 化與 DNS 及嵌入式 IPv6／NAT64／6to4／Teredo 阻擋、特殊 IPv4 網段阻擋、DNS rebinding 派送前重檢、已安裝資料夾開啟本地宿主，以及 `scripts/minimal-host.mjs` 的唯讀示範與不洩漏 `.env` 值。全新安裝路徑已用本機模擬官方 GitHub API 的端到端測試涵蓋（選到 Git tree 相同的分支、下載並安裝本地宿主檔案），但實際互動問答輸入未重新實跑；實際測試數以本分支執行結果為準。
 - **先前 main 的 Linux 紀錄：**Linux x64（另一種處理器架構）沙盒曾實際跑過「Node.js 缺失」提示分支，以及 `.tar.xz` 官方 SHA-256 驗證與自動解壓分支（Node.js 22.13.0）。這不代表各種 Linux 發行版桌面環境都已測試。
-- **尚未原生測試：**Windows、macOS 的安裝流程、PowerShell（Windows 內建命令列工具）／Gatekeeper、桌面雙擊、PATH（電腦找可執行檔的搜尋路徑）更新與不同檔案管理器互動。CI（持續整合，改動後自動跑檢查的系統；設定為 Ubuntu（Linux 的一種）／Windows／macOS）實際狀態：`main` 的 `639313d`（run 51950895518）三平台全部通過；本分支 `2c10fd4`（run 51979383362）三平台全部通過；`0c05a59`（run 51979648605）Ubuntu、Windows 通過，但 macOS job 因機器容量不足在開始前被取消，整體失敗（不是測試失敗）。最新本機修正 commit 尚未 push，三平台 CI 結果尚未確認、不代表已通過。即使 CI 通過也不等於實機雙擊驗證。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
+- **尚未原生測試：**Windows、macOS 的安裝流程、PowerShell（Windows 內建命令列工具）／Gatekeeper、桌面雙擊、PATH（電腦找可執行檔的搜尋路徑）更新與不同檔案管理器互動。CI（持續整合，改動後自動跑檢查的系統；設定為 Ubuntu（Linux 的一種）／Windows／macOS）實際狀態：`main` 的 `639313d`（run 51950895518）三平台全部通過；本分支 `2c10fd4`（run 51979383362）三平台全部通過；`0c05a59`（run 51979648605）Ubuntu、Windows 通過，但 macOS job 因機器容量不足在開始前被取消，整體失敗（不是測試失敗）。最新本機 commit（含核心／宿主分層拆分）尚未 push，三平台 CI 結果尚未確認、不代表已通過。即使 CI 通過也不等於實機雙擊驗證。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
 - **其他尚未驗證：**Windows／macOS 的 Node.js 缺失分支仍未原生實跑；實際平台帳號、真實憑證與發文流程也未在本次測試中驗證（官方自動測試使用模擬資料）；本地宿主與模型的實際連線在自動測試中使用模擬回應，沒有用真實雲端或本機模型實測；瀏覽器畫面是依實際頁面文字整理的文字示意，沒有真機截圖。圖片網址的檢查只針對初始網址做 canonical 化與 DNS 最佳努力檢查，平台稍後自行抓取時的 DNS rebinding 或 HTTP redirect 無法在本地完全防止。
 - 安裝位置會跟隨系統的「文件」資料夾設定：Windows 讀取已知資料夾（包含 OneDrive 導向），Linux 讀取 XDG（Linux 桌面設定慣例）的 `XDG_DOCUMENTS_DIR`（指定「文件」資料夾位置的名稱）導向；路徑含空格時安裝器本身可處理。官方原本的測試對含空格的完整檔案路徑處理有限，若家目錄（你的使用者資料夾）本身含空格，官方測試仍可能失敗。
 - Linux 自動驗證並解壓 Node 壓縮包需要 `curl`、`sha256sum` 和 `tar`；不支援的處理器架構需透過發行版圖形化軟體管理器安裝合格 Node.js。

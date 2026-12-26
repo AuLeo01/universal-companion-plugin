@@ -4,7 +4,8 @@ import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
   REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, assertRequestLineAllowed,
   isRefusalText,
-} from '../src/requests.mjs';
+} from '../src/host/requests.mjs';
+import { validateHostPersona, validatePersonaHost } from '../src/host/persona.mjs';
 import { validatePersona } from '../src/persona.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -191,7 +192,11 @@ test('custom request lines refuse payment, subscription, and link wording while 
   }
   for (const key of ['sleepRequestLines', 'dailyRequestLines']) {
     assert.throws(
-      () => validatePersona({ name: 'x', host: { [key]: ['訂閱我的頻道'] } }),
+      () => validatePersonaHost({ [key]: ['訂閱我的頻道'] }),
+      /must not include payment, subscription, or link content/,
+    );
+    assert.throws(
+      () => validateHostPersona({ name: 'x', host: { [key]: ['訂閱我的頻道'] } }),
       /must not include payment, subscription, or link content/,
     );
     assert.throws(
@@ -199,7 +204,7 @@ test('custom request lines refuse payment, subscription, and link wording while 
       /must not include payment, subscription, or link content/,
     );
   }
-  const persona = validatePersona({
+  const persona = validateHostPersona({
     name: 'x',
     host: {
       sleepRequestLines: ['睡前再讓我吃一口嘛'],
@@ -208,4 +213,8 @@ test('custom request lines refuse payment, subscription, and link wording while 
   });
   assert.deepEqual(persona.host.sleepRequestLines, ['睡前再讓我吃一口嘛']);
   assert.deepEqual(persona.host.dailyRequestLines, ['今天也想吃點甜的']);
+  // The core validator ignores the host block entirely: it neither checks
+  // its request-line policy nor returns it.
+  const coreOnly = validatePersona({ name: 'x', host: { sleepRequestLines: ['訂閱我的頻道'] } });
+  assert.equal(coreOnly.host, undefined);
 });

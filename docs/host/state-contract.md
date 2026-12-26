@@ -213,9 +213,10 @@ Rules:
 
 ## Local host state (`scripts/local-host.mjs`)
 
-The bundled local host (`src/local-host.mjs`, started by
-`scripts/local-host.mjs`) keeps its own data under `stateDir` in two
-separate subdirectories:
+Host-layer modules load from `src/host-entry.mjs`; the core entry
+(`src/index.mjs`) exports core logic only. The bundled local host
+(`src/local-host.mjs`, started by `scripts/local-host.mjs`) keeps its own
+data under `stateDir` in two separate subdirectories:
 
 | Path | Written by | Contents |
 | --- | --- | --- |
@@ -260,6 +261,29 @@ separate subdirectories:
 - **Posting:** the local host builds the companion with all platform
   reads/writes disabled; no write journal or platform credential is used
   for posting from this host.
+
+## Host boundary and future porting
+
+- **What stays in the core:** schedule, mood, share desire, memory, diary,
+  quota ledgers/state, persona body validation, safety checks, and platform
+  write rules. The core may expose state facts (for example model-failure
+  classification or a share-desire interaction update) but does not decide
+  ask-for-a-treat behavior.
+- **What lives in the host:** presentation/interaction state — sleep state
+  (`sleep`), ask-for-a-treat request records (`requests`), local chat
+  messages, local diary, proactive-message timestamps, and settings — plus
+  host persona `host` block validation (`src/host/persona.mjs`).
+- **Pure reusable request module:** `src/host/requests.mjs` contains only
+  pure logic (line pools, 0.001 probability, cooldown and records) with no
+  `node:http`, `node:fs`, or `node:os` dependency, so a different host can
+  reuse it directly. Only the local web host (`src/local-host.mjs`,
+  `src/local-host-ui.mjs`) depends on Node's HTTP/filesystem modules.
+- **Reporting events back to the core:** the host owns sleep/request
+  presentation state, but if a future life loop needs to remember
+  interactions, sleep, or refusals, the host should report those events to
+  the core as facts (for example a share-desire interaction update or an
+  explicit fact API) instead of letting the request module change core
+  behavior. This split does not change the existing state file format.
 
 ---
 
@@ -308,7 +332,8 @@ separate subdirectories:
 
 ### 本地宿主狀態（`scripts/local-host.mjs`）
 
-內建本地宿主把資料放在 `stateDir` 下兩個分開的子資料夾：
+宿主層模組由 `src/host-entry.mjs` 載入；核心入口 `src/index.mjs` 只匯出
+核心邏輯。內建本地宿主把資料放在 `stateDir` 下兩個分開的子資料夾：
 
 - `stateDir/host/state.json`：宿主自己的設定、聊天訊息（最多保留 200 則）、
   本地日記（最多 300 則）、睡眠／喚醒狀態、兩場景撒嬌紀錄、主動留言時間、
@@ -329,6 +354,23 @@ macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
 本機 `.env`（POSIX 權限 `0600`）並留在記憶體，狀態檔只由執行時計算是否已設定金鑰；
 每次啟動產生的瀏覽器工作階段 token 只存在記憶體，不落盤也不由 CLI 印出。
 本地宿主建立陪伴物件時關閉所有平台讀寫，發文維持關閉。
+
+### 宿主邊界與未來移植
+
+- **核心保留：**排程、心情、分享欲、記憶、日記、配額狀態、人設本體
+  驗證、安全檢查與平台寫入規則。核心可提供狀態事實（例如模型失敗分類、
+  分享欲的互動更新），但不決定撒嬌行為。
+- **宿主保留：**呈現與互動狀態，例如睡眠狀態（`sleep`）、撒嬌紀錄
+  （`requests`）、本機聊天訊息、本地日記、主動留言時間與設定，以及宿主層
+  `persona.host` 驗證（`src/host/persona.mjs`）。
+- **純邏輯的撒嬌模組：**`src/host/requests.mjs` 只有台詞池、0.001 機率、
+  冷卻與紀錄等純邏輯，不依賴 `node:http`／`node:fs`／`node:os`，未來
+  其他宿主可直接重用；只有本地網頁宿主（`src/local-host.mjs`、
+  `src/local-host-ui.mjs`）依賴 Node 的 HTTP／檔案系統模組。
+- **把事件當事實回報核心：**睡眠與撒嬌的呈現狀態由宿主保存；若未來
+  生活迴圈需要記住互動、睡眠或拒絕事件，宿主應把這些事件當成事實回報
+  核心（例如分享欲互動更新或明確的事實 API），而不是讓撒嬌模組改變核心
+  行為。本次分層拆分不改變既有狀態檔格式。
 
 本機端點網址（`baseUrl`）儲存前會驗證並正規化：只接受 loopback 的 canonical
 `http(s)` URL，拒絕反斜線、空白、控制字元、帳號密碼、查詢參數與 `#` 片段；

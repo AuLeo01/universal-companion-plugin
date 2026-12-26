@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LocalCompanionHost, startLocalHost } from '../src/local-host.mjs';
+import { LocalCompanionHost, startLocalHost } from '../src/host-entry.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 

@@ -21,9 +21,12 @@ const maximumMetadataBytes = 10 * 1024 * 1024;
 const maximumBranches = 30;
 const localHostFiles = [
   'scripts/local-host.mjs',
+  'src/host-entry.mjs',
+  'src/host.mjs',
   'src/local-host.mjs',
   'src/local-host-ui.mjs',
-  'src/requests.mjs',
+  'src/host/persona.mjs',
+  'src/host/requests.mjs',
 ];
 const envVariables = [
   ['YOUTUBE_API_KEY', 'YouTube 讀取'],

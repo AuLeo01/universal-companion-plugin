@@ -414,7 +414,8 @@ test('fresh install resolves the matching branch snapshot and installs the local
     const installedRoot = /安裝位置：(.+)/.exec(stdout)?.[1]?.trim();
     assert.ok(installedRoot, output);
     for (const path of [
-      'scripts/local-host.mjs', 'src/local-host.mjs', 'src/local-host-ui.mjs', 'src/requests.mjs',
+      'scripts/local-host.mjs', 'src/host-entry.mjs', 'src/host.mjs', 'src/local-host.mjs',
+      'src/local-host-ui.mjs', 'src/host/persona.mjs', 'src/host/requests.mjs',
     ]) {
       assert.ok(rawRequests.includes(path), `missing raw download: ${path}`);
       const bytes = await readFile(join(installedRoot, path));

@@ -16,12 +16,12 @@ import { createUniversalCompanion } from './factory.mjs';
 import { StateStore } from './host.mjs';
 import { isLoopbackHostname } from './allowlist.mjs';
 import { renderLocalHostHtml } from './local-host-ui.mjs';
-import { parseBaseUrl } from './models.mjs';
-import { validatePersona } from './persona.mjs';
+import { classifyModelFailure, parseBaseUrl } from './models.mjs';
+import { validateHostPersona } from './host/persona.mjs';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
   REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, isRefusalText,
-} from './requests.mjs';
+} from './host/requests.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOST_STATE_SCHEMA = 1;
@@ -145,7 +145,7 @@ function loadPersonaInput({ root, personaPath = null, examplePersonaPath = null 
   for (const candidate of candidates) {
     try {
       const raw = JSON.parse(readFileSync(candidate.path, 'utf8'));
-      const persona = validatePersona(raw);
+      const persona = validateHostPersona(raw);
       return {
         persona,
         label: candidate.label,
@@ -317,21 +317,6 @@ function extractModelText(provider, response) {
   }
   if (typeof response?.output_text === 'string') return response.output_text;
   return '';
-}
-
-function classifyModelFailure(error) {
-  const status = error?.status;
-  const message = String(error?.message ?? '');
-  if (status === 402 || status === 429
-      || /quota|rate limit|insufficient|billing|credit|exceeded/i.test(message)) {
-    return 'quota';
-  }
-  if (error?.kind === 'network' || error?.kind === 'timeout'
-      || (Number.isInteger(status) && status >= 500)
-      || /ECONNREFUSED|fetch failed|network/i.test(message)) {
-    return 'unreachable';
-  }
-  return 'unavailable';
 }
 
 export class LocalCompanionHost {

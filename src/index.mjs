@@ -11,10 +11,10 @@ export * from './adapters.mjs';
 export * from './models.mjs';
 export * from './config.mjs';
 export * from './factory.mjs';
-export * from './host.mjs';
 export * from './circuit.mjs';
 export * from './persona.mjs';
 export * from './discovery.mjs';
 export * from './writes.mjs';
-export * from './requests.mjs';
-export * from './local-host.mjs';
+// Host-layer modules (StateStore, local host, host persona validation, and
+// the two ask-for-a-treat scenes) are intentionally not re-exported here.
+// Hosts load them from the host entry: ./src/host-entry.mjs.

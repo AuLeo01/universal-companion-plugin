@@ -4,7 +4,8 @@
     "node": ">=22.13.0"
   },
   "exports": {
-    ".": "./src/index.mjs"
+    ".": "./src/index.mjs",
+    "./host": "./src/host-entry.mjs"
   },
   "license": "MIT",
   "name": "universal-companion-plugin",
