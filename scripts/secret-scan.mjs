@@ -20,29 +20,21 @@ const SKIP_FILES = [
 ];
 
 const PLACEHOLDER_PATTERNS = [
-  // Only treat a complete fixture-like value as a placeholder. A bare
-  // /abcdefgh/i substring test would silently skip a real key that happens
-  // to contain those characters.
+  // Only complete fixture values, anchored low-entropy word-like labels, or
+  // the documented placeholder URL prefix are skipped. Broad substrings such
+  // as /example/i would hide a real high-entropy key containing that word.
   /^(?:sk_live_|GOCSPX-)?abcdefghijklmnop(?:1234)?$/i,
-  /1234567890/,
-  /123456789/,
-  /example/i,
-  /sample/i,
-  /dummy/i,
-  /fake/i,
-  /placeholder/i,
-  /redacted/i,
-  /changeme/i,
-  /change-me/i,
-  /your[-_]/i,
-  /xxxx/i,
-  /not[-_]?real/i,
-  /test[-_]?(?:key|token|secret)/i,
-  /user:pass/i,
-  /secret[-_]?value/i,
-  /^(?:[a-z]+-){1,}[a-z]+$/,
+  /^xoxb-1234567890-abcdefghij$/i,
+  /^(?:example|sample|dummy|fake|xxxx|placeholder|redacted|changeme|not[-_]?real)$/i,
+  /^test[-_]?(?:key|token|secret)$/i,
+  /^secret[-_]?value$/i,
+  /^user:pass$/i,
+  /^https?:\/\/user:pass@/i,
+  /^(?:[A-Za-z]+-)*(?:test|fixture|placeholder)-(?:[A-Za-z]+-)*(?:key|token|secret)(?:-\d+)?$/i,
+  /^(?:youtube|meta|x|file|test|model|api|client|app|your)(?:-[A-Za-z0-9]+)*(?:-key|-token|-secret)$/i,
+  /^(?:youtube|meta|unrelated)-secret-value-\d+$/i,
+  /^secret-(?:query|fragment)-value$/i,
 ];
-
 export const SECRET_PATTERNS = Object.freeze([
   {
     type: 'private-key',
@@ -107,8 +99,18 @@ export const SECRET_PATTERNS = Object.freeze([
 ]);
 
 export function looksLikePlaceholder(value) {
-  if (typeof value !== 'string' || value.trim() === '') return true;
-  return PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(value));
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  if (trimmed === '') return true;
+  if (PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(trimmed))) return true;
+  // Low-entropy fallbacks: short values, all digits, a tiny alphabet, or a
+  // repeated block (for example the 1234567890 fixture sequence).
+  const compact = trimmed.replace(/[^A-Za-z0-9]/g, '');
+  if (compact.length <= 8) return true;
+  if (/^\d+$/.test(compact)) return true;
+  if (new Set(compact.toLowerCase()).size <= 4) return true;
+  if (/(.{4,})\1{1,}/.test(compact)) return true;
+  return false;
 }
 
 function captureValue(match) {

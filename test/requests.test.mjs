@@ -172,7 +172,10 @@ test('refusal detector recognizes common refusals without treating normal engage
 });
 
 test('custom request lines refuse payment, subscription, and link wording while keeping wishes', () => {
-  const safeLines = ['我想多吃一點布丁', '今天可以多陪我一下嗎', '吃飽才有力氣陪你'];
+  const safeLines = [
+    DEFAULT_SLEEP_FAREWELL, '晚安。', '我想多吃一點布丁',
+    '今天可以多陪我一下嗎', '吃飽才有力氣陪你',
+  ];
   for (const line of [...SLEEP_REQUEST_LINES, ...DAILY_REQUEST_LINES, ...safeLines]) {
     assert.equal(assertRequestLineAllowed(line), line);
   }
@@ -190,6 +193,16 @@ test('custom request lines refuse payment, subscription, and link wording while 
   ]) {
     assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, or link content/, line);
   }
+  // Unicode compatibility forms, zero-width characters, and punctuation
+  // separators must not hide the same payment/subscription/link wording.
+  for (const line of [
+    '付-費', '訂·閱', '付 費', '訂\u200b閱', '付\u200b費', '付😀費',
+    'ｓｕｂｓｃｒｉｂｅ', 's-u-b-s-c-r-i-b-e', 's u b s c r i b e',
+    's.u.b.s.c.r.i.b.e', 'sub\u200bscribe', 'sub-scribe', 'pay-pal',
+    'h-t-t-p-s://example.com',
+  ]) {
+    assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, or link content/, line);
+  }
   for (const key of ['sleepRequestLines', 'dailyRequestLines']) {
     assert.throws(
       () => validatePersonaHost({ [key]: ['訂閱我的頻道'] }),
@@ -204,6 +217,26 @@ test('custom request lines refuse payment, subscription, and link wording while 
       /must not include payment, subscription, or link content/,
     );
   }
+  for (const sleepFarewell of [
+    '訂閱我的頻道', '訂·閱我的頻道', '付-費後再見', 's-u-b-s-c-r-i-b-e to me',
+    'sub\u200bscribe to me', 'https://example.com',
+  ]) {
+    assert.throws(
+      () => validatePersonaHost({ sleepFarewell }),
+      /must not include payment, subscription, or link content/,
+      sleepFarewell,
+    );
+    assert.throws(
+      () => validateHostPersona({ name: 'x', host: { sleepFarewell } }),
+      /must not include payment, subscription, or link content/,
+      sleepFarewell,
+    );
+  }
+  const safeFarewell = validateHostPersona({
+    name: 'x',
+    host: { sleepFarewell: DEFAULT_SLEEP_FAREWELL, sleepRequestLines: ['睡前再讓我吃一口嘛'] },
+  });
+  assert.equal(safeFarewell.host.sleepFarewell, DEFAULT_SLEEP_FAREWELL);
   const persona = validateHostPersona({
     name: 'x',
     host: {

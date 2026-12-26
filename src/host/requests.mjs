@@ -41,10 +41,22 @@ const PAYMENT_TERMS_EN = /\b(?:link|links|url|subscribe|subscription|patreon|pay
  */
 export function assertRequestLineAllowed(line, name = 'request line') {
   if (typeof line !== 'string') throw new TypeError(`${name} must be a string`);
-  const compact = line.replace(/\s+/g, '');
-  if (LINK_PATTERN.test(compact)
-      || PAYMENT_TERMS_CJK.test(compact)
-      || PAYMENT_TERMS_EN.test(line)) {
+  // Normalize compatibility forms and drop invisible format characters so
+  // fullwidth text, zero-width characters, and punctuation separators cannot
+  // hide a payment/subscription term or a link. English single-letter
+  // obfuscation such as "s-u-b-s-c-r-i-b-e" is collapsed back to a word.
+  const normalized = line.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  const collapsed = normalized.replace(
+    /(?<![A-Za-z])(?:[A-Za-z][\s\p{P}\p{S}]+){2,}[A-Za-z](?![A-Za-z])/gu,
+    (match) => match.replace(/[^A-Za-z]/g, ''),
+  );
+  const linkView = collapsed.replace(/[\s\-_\u2010-\u2015[\](){}<>]+/gu, '');
+  const cjkView = collapsed.replace(/[\p{P}\p{S}\s]/gu, '');
+  const enCompact = collapsed.replace(/[\p{P}\p{S}]/gu, '');
+  if (LINK_PATTERN.test(linkView)
+      || PAYMENT_TERMS_CJK.test(cjkView)
+      || PAYMENT_TERMS_EN.test(collapsed)
+      || PAYMENT_TERMS_EN.test(enCompact)) {
     throw new TypeError(`${name} must not include payment, subscription, or link content`);
   }
   return line;

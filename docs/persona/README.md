@@ -25,7 +25,7 @@ through the host layer (`validatePersonaHost()` / `validateHostPersona()` in
 | `speakingStyle.maxPostLength` | Optional self-imposed post length cap. |
 | `interests[]` | `{ topic, weight (0,10], keywords[] }`, or a bare topic string (weight 1). |
 | `boundaries.avoidTopics[]` / `boundaries.notes` | Topics the companion must not surface. |
-| `host.sleepFarewell` | Host-layer optional local-host goodbye line used when the model quota runs out or the model is unreachable. `null` uses the built-in default `我餓到無法動了，去睡覺囉`. |
+| `host.sleepFarewell` | Host-layer optional local-host goodbye line used when the model quota runs out or the model is unreachable. `null` uses the built-in default `我餓到無法動了，去睡覺囉`. It passes the same payment/subscription/link filter as request lines. |
 | `host.sleepRequestLines[]` | Host-layer optional custom line pool for the "sleep" ask-for-a-treat scene (up to 20 lines, 240 characters each). Empty uses the built-in pool. |
 | `host.dailyRequestLines[]` | Host-layer optional custom line pool for the "daily" ask-for-a-treat scene. Empty uses the built-in pool; this pool is separate from `sleepRequestLines`. |
 
@@ -50,10 +50,12 @@ settings page. The built-in pools are:
 
 A refused or ignored request silences only that scene for seven days. A
 custom list replaces the built-in pool for that scene; an empty or missing
-list keeps the default. Custom request lines containing payment or
-subscription wording, URLs, or bare domains are rejected, while safe
-customization remains. The sleep farewell line is separate from both
-pools and does not change the graceful-sleep behavior.
+list keeps the default. Custom request lines and `sleepFarewell` containing payment or
+subscription wording, URLs, or bare domains are rejected after NFKC
+normalization and removal of zero-width characters and punctuation/letter
+separators (including separated English letters), while safe customization
+remains. The sleep farewell line is separate from both pools and does not
+change the graceful-sleep behavior.
 
 ## Validation rules
 
@@ -62,7 +64,8 @@ pools and does not change the graceful-sleep behavior.
   contain credentials, tokens, or local paths.
 - The core validator checks the persona body only and ignores `host`; the
   host layer validates `host` (including payment/link filtering for request
-  lines) before the local host uses it.
+  lines and `sleepFarewell`, after normalizing punctuation, zero-width, and
+  letter separators) before the local host uses it.
 - The validated persona is deeply frozen; later mutation of the input
   object cannot change it.
 - The persona is not persisted into companion state; the host supplies it
@@ -86,13 +89,15 @@ pools and does not change the graceful-sleep behavior.
 （`src/host/persona.mjs`）驗證，不是核心人設驗證的一部分：
 
 - `host.sleepFarewell`：額度耗盡或模型連不上時進入睡眠的道別台詞；
-  設為 `null` 使用內建預設「我餓到無法動了，去睡覺囉」。
+  設為 `null` 使用內建預設「我餓到無法動了，去睡覺囉」；與自訂台詞一樣
+  要通過付費／訂閱／連結過濾。
 - `host.sleepRequestLines`：睡眠場景的撒嬌台詞池（最多 20 句、每句 240 字內）；
   只有因模型額度耗盡進入睡眠時才會觸發，連線失敗等其他睡眠原因不觸發。
 - `host.dailyRequestLines`：日常互動場景的撒嬌台詞池（與睡眠池分開，不共用）。
 
 兩場景的台詞與觸發邏輯都在宿主層純邏輯模組 `src/host/requests.mjs`，
 寫死在程式裡、不由模型生成，也不附任何付費或訂閱連結；
-留空或省略就使用內建台詞池。自訂台詞若含付費、訂閱字樣或連結／網址會被拒絕，
-其他安全的撒嬌文字仍可自訂。兩場景各自記錄觸發與冷卻、可各自關閉；
+留空或省略就使用內建台詞池。自訂台詞與 `host.sleepFarewell` 若含付費、訂閱字樣或
+連結／網址，會在 NFKC 正規化、移除零寬字元與標點／連字號等分隔符（英文也處理
+字母間分隔）後被拒絕，其他安全的文字仍可自訂。兩場景各自記錄觸發與冷卻、可各自關閉；
 被拒絕或忽略後只冷卻該場景 7 天。睡眠道別與優雅降級行為不受影響。

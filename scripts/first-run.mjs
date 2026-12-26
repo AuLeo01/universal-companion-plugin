@@ -23,6 +23,7 @@ const localHostFiles = [
   'scripts/local-host.mjs',
   'src/host-entry.mjs',
   'src/host.mjs',
+  'src/state.mjs',
   'src/local-host.mjs',
   'src/local-host-ui.mjs',
   'src/host/persona.mjs',
@@ -293,7 +294,7 @@ async function resolveOfficialSnapshot({
     const listed = await fetchJson(`${apiRoot}/branches?per_page=100`, { fetchImpl });
     if (Array.isArray(listed)) branches = listed;
   } catch {
-    log('無法列出官方分支；將改用官方 main 最新版本。');
+    fail('無法列出官方分支，因此找不到與這個安裝包 Git tree 相同的官方版本；已停止，未下載官方 main。');
   }
   const candidates = [];
   for (const branch of branches) {
@@ -314,8 +315,7 @@ async function resolveOfficialSnapshot({
     const snapshot = await fetchTreeSnapshot(meta, { fetchImpl, apiRoot });
     return { ...snapshot, sourceBranch: branch.name, localTreeSha, matchedLocalTree: true };
   }
-  const snapshot = await fetchTreeSnapshot(mainMeta, { fetchImpl, apiRoot });
-  return { ...snapshot, sourceBranch: mainBranch, localTreeSha, matchedLocalTree: false };
+  fail('找不到 Git tree 與這個安裝包完全相同的官方分支版本；已停止，未改裝官方 main。請下載維護者提供的最新安裝包，或等官方分支更新後再試。');
 }
 
 async function readBoundedResponse(response, maximumSize, path) {
@@ -669,7 +669,7 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
     `Node.js: ${process.versions.node}`,
     `Installer host platform: ${process.platform} ${process.arch}`,
     `Installer package SHA256SUMS: local integrity check only; it does not authenticate source origin.`,
-    'Each run resolves the official branch head whose Git tree matches this installer package (falling back to main when no branch head matches), and pins that commit/tree; every file matched its Git tree blob SHA.',
+    'Each run resolves the official branch head whose Git tree matches this installer package and pins that commit/tree; when no official branch head matches, the installer stops instead of installing main. Every file matched its Git tree blob SHA.',
     'The GitHub API/HTTPS response is not a separate publisher signature or independent review.',
     'Local host: open this installed folder and double-click the same START_HERE launcher; it serves a loopback-only settings/chat page and posting stays disabled.',
     '',
@@ -724,11 +724,7 @@ export async function main({
   console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
 
   const snapshot = await resolveOfficialSnapshot({ fetchImpl, apiRoot, root });
-  if (snapshot.matchedLocalTree) {
-    console.log(`官方來源分支：${snapshot.sourceBranch}（Git tree 與這個安裝包完全相同）。`);
-  } else {
-    console.log(`官方來源分支：${snapshot.sourceBranch}（沒有分支的 Git tree 與這個安裝包相同；改用官方 main 最新版本）。`);
-  }
+  console.log(`官方來源分支：${snapshot.sourceBranch}（Git tree 與這個安裝包完全相同）。`);
   if (existsSync(join(root, 'scripts', 'local-host.mjs'))) {
     for (const path of localHostFiles) {
       if (!snapshot.entries.some((entry) => entry.path === path)) {
@@ -761,7 +757,7 @@ export async function main({
     console.log('本地宿主只綁 localhost、發文維持關閉；它不讀取也不發文到社群平台。本專案仍沒有完整社群介面，也沒有官方相容宿主清單。');
     console.log('本地宿主會讀取 .env 與 persona.local.json；金鑰只留在這台電腦的記憶體，不寫進狀態檔。');
     console.log('persona 範例：docs/persona/example.json；空白模板：docs/persona/template.json。');
-    console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。安裝器會優先選擇 Git tree 與這個安裝包完全相同的官方分支版本，沒有相符分支時才改用官方 main 最新版本。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
+    console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。安裝器只安裝 Git tree 與這個安裝包完全相同的官方分支版本；找不到相符分支時會停止，不會改裝官方 main。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
     const interactive = process.stdin.isTTY && process.env.CI !== '1' && process.env.UCP_SETUP_NONINTERACTIVE !== '1';
     if (interactive) {
       if ((await askLine('要現在開啟本地宿主看看嗎？（y/N）：')).toLowerCase().startsWith('y')) {

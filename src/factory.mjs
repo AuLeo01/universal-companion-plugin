@@ -3,7 +3,7 @@ import { createCircuitBreakers } from './circuit.mjs';
 import { mergeConfig } from './config.mjs';
 import { DiaryBook, MemoryStore, MoodState, SafetyGate, Schedule, ShareDesire, prepareOutboundShare } from './core.mjs';
 import { DiscoveryPipeline } from './discovery.mjs';
-import { FileQuotaStore, SchedulerHost, StateStore } from './host.mjs';
+import { FileQuotaStore, SchedulerHost, StateStore } from './state.mjs';
 import { createModelProvider } from './models.mjs';
 import { validatePersona } from './persona.mjs';
 import { WriteJournal, WriteService, writeJournalView } from './writes.mjs';

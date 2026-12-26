@@ -38,3 +38,25 @@ test('AWS secret access keys are reported', () => {
   const findings = scanText(`awsSecretAccessKey = "${secret}"`, 'fixture.txt');
   assert.ok(findings.some((item) => item.type === 'aws-secret-access-key'));
 });
+
+test('high-entropy keys containing example, dummy, fake, sample, or xxxx are still reported', () => {
+  for (const marker of ['example', 'dummy', 'fake', 'sample', 'xxxx']) {
+    for (const suffix of [
+      `${marker}A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6`,
+      `${marker}AbCdEfGhIjKlMnOpQrStUvWxYz`,
+    ]) {
+      const key = ['sk', 'proj', suffix].join('-');
+      assert.equal(looksLikePlaceholder(key), false, key);
+      const findings = scanText(`OPENAI_API_KEY=${key}`, 'fixture.txt');
+      assert.ok(findings.some((item) => item.type === 'openai-or-anthropic-key'), key);
+    }
+  }
+});
+test('anchored placeholder labels and fixture prefixes remain skipped', () => {
+  for (const value of [
+    'example', 'sample', 'dummy', 'fake', 'xxxx', 'test-token',
+    'your-api-key', 'YOUTUBE-SECRET-VALUE-123', 'https://user:pass@example.com/pic.jpg',
+  ]) {
+    assert.equal(looksLikePlaceholder(value), true, value);
+  }
+});

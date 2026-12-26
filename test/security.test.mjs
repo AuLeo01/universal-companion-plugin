@@ -20,6 +20,8 @@ test('embedded IPv4 in IPv6 and non-public IPv6 ranges are refused', () => {
     '2002:7f00:1::', '2002:0a00:0005::',
     '2001:0:4136:e378:8000:63bf:3fff:fdd2',
     '2001:db8::1', '2001:2::1', '2001:10::1', '2001:20::1', '100::1', '3fff::1',
+    '2001:1::1', '2001:1::2', '2001:1::3', '2001:3::1', '2001:4:112::1',
+    '2001:30::1', '2620:4f:8000::1', '5f00::1', '100:0:0:1::1',
     'fc00::1', 'fd12::1', 'fe80::1', 'fec0::1', 'ff02::1',
     '127.0.0.1', '10.0.0.5', '172.16.0.1', '192.168.1.1', '169.254.1.1', '100.64.0.1',
     '198.18.0.1', '192.0.2.1', '198.51.100.1', '203.0.113.1', '0.0.0.0', '224.0.0.1',
@@ -29,12 +31,42 @@ test('embedded IPv4 in IPv6 and non-public IPv6 ranges are refused', () => {
     assert.equal(isPrivateOrLoopbackHostname(host), true, host);
     assert.equal(isPublicIpAddress(host.replace(/^\[|\]$/g, '')), false, host);
   }
-  for (const host of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', 'example.com']) {
+  for (const host of [
+    '8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '::ffff:8.8.8.8',
+    '2001:4860:4860::8888', '2001:1::4', '2620:4f:8001::1', '5eff::1', 'example.com',
+  ]) {
     assert.equal(isPrivateOrLoopbackHostname(host), false, host);
   }
   assert.equal(isPublicIpAddress('93.184.216.34'), true);
   assert.equal(isPublicIpAddress('2606:2800:220:1:248:1893:25c8:1946'), true);
   assert.equal(isPublicIpAddress('::ffff:8.8.8.8'), true);
+  assert.equal(isPublicIpAddress('2001:1::4'), true);
+  assert.equal(isPublicIpAddress('2001:4860:4860::8888'), true);
+});
+test('short, hex, and non-canonical IP-like hostnames are refused before DNS lookup', async () => {
+  const ipLike = [
+    '127.1', '10.1', '192.168.1', '0177.1', '0x7f.1', '0x7f000001',
+    '2130706433', '1.2.3.4.5', '127.0.0.1.5', '0x7f.0.0.1',
+  ];
+  let lookups = 0;
+  const lookup = async () => {
+    lookups += 1;
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  for (const host of ipLike) {
+    assert.equal(isPrivateOrLoopbackHostname(host), true, host);
+    assert.equal(isPublicIpAddress(host), false, host);
+    await assert.rejects(
+      () => assertPublicHostname(host, { lookup }),
+      /private\/loopback/,
+      host,
+    );
+  }
+  assert.equal(lookups, 0);
+  assert.equal(isPrivateOrLoopbackHostname('8.8.8.8'), false);
+  assert.equal(isPublicIpAddress('8.8.8.8'), true);
+  assert.deepEqual(await assertPublicHostname('8.8.8.8', { lookup }), ['8.8.8.8']);
+  assert.equal(lookups, 0);
 });
 
 test('public hostname checks require every DNS answer to be public and reject resolution failures', async () => {

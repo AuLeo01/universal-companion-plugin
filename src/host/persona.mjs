@@ -61,8 +61,13 @@ export function validatePersonaHost(input = {}, { safetyGate = new SafetyGate() 
   if (!isPlainObject(hostInput)) throw new TypeError('persona.host must be an object');
   rejectUnknownKeys(hostInput, ['sleepFarewell', 'sleepRequestLines', 'dailyRequestLines'], 'persona.host');
   const gate = safetyGate;
+  const sleepFarewell = safeText(
+    gate, hostInput.sleepFarewell, 'persona.host.sleepFarewell', { maxLength: 240 });
+  if (sleepFarewell !== null) {
+    assertRequestLineAllowed(sleepFarewell, 'persona.host.sleepFarewell');
+  }
   return Object.freeze({
-    sleepFarewell: safeText(gate, hostInput.sleepFarewell, 'persona.host.sleepFarewell', { maxLength: 240 }),
+    sleepFarewell,
     sleepRequestLines: safeRequestLineList(
       gate, hostInput.sleepRequestLines, 'persona.host.sleepRequestLines', { maxItems: 20 }),
     dailyRequestLines: safeRequestLineList(

@@ -414,8 +414,8 @@ test('fresh install resolves the matching branch snapshot and installs the local
     const installedRoot = /安裝位置：(.+)/.exec(stdout)?.[1]?.trim();
     assert.ok(installedRoot, output);
     for (const path of [
-      'scripts/local-host.mjs', 'src/host-entry.mjs', 'src/host.mjs', 'src/local-host.mjs',
-      'src/local-host-ui.mjs', 'src/host/persona.mjs', 'src/host/requests.mjs',
+      'scripts/local-host.mjs', 'src/host-entry.mjs', 'src/host.mjs', 'src/state.mjs',
+      'src/local-host.mjs', 'src/local-host-ui.mjs', 'src/host/persona.mjs', 'src/host/requests.mjs',
     ]) {
       assert.ok(rawRequests.includes(path), `missing raw download: ${path}`);
       const bytes = await readFile(join(installedRoot, path));
@@ -437,6 +437,99 @@ test('fresh install resolves the matching branch snapshot and installs the local
     assert.equal(hostCheck.status, 0, hostOutput);
     assert.match(hostOutput, /本地宿主（本機網頁）/);
     assert.match(hostOutput, /發文：關閉（預設）/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('fresh install fails closed when no official branch tree matches instead of installing main', {
+  skip: process.env.UCP_INSTALLER_CHECK_ACTIVE === '1',
+  timeout: 240_000,
+}, async () => {
+  const mainSha = 'a'.repeat(40);
+  const otherSha = 'b'.repeat(40);
+  const mainTreeSha = '1'.repeat(40);
+  const otherTreeSha = '2'.repeat(40);
+  const rawRequests = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const send = (status, body) => {
+      const bytes = Buffer.from(JSON.stringify(body));
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': bytes.length });
+      res.end(bytes);
+    };
+    if (url.pathname === '/api/git/ref/heads/main') {
+      send(200, { object: { type: 'commit', sha: mainSha } });
+      return;
+    }
+    if (url.pathname === `/api/git/commits/${mainSha}`) {
+      send(200, { sha: mainSha, tree: { sha: mainTreeSha } });
+      return;
+    }
+    if (url.pathname === `/api/git/commits/${otherSha}`) {
+      send(200, { sha: otherSha, tree: { sha: otherTreeSha } });
+      return;
+    }
+    if (url.pathname === '/api/branches') {
+      send(200, [
+        { name: 'main', commit: { sha: mainSha } },
+        { name: 'review/installer', commit: { sha: otherSha } },
+      ]);
+      return;
+    }
+    if (url.pathname.startsWith('/raw/')) rawRequests.push(url.pathname);
+    send(404, { error: 'not found' });
+  });
+  const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-no-match-'));
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const firstRunUrl = new URL('../scripts/first-run.mjs', import.meta.url).href;
+    const wrapperPath = join(sandbox, 'run-installer.mjs');
+    await writeFile(wrapperPath, [
+      `import { main } from ${JSON.stringify(firstRunUrl)};`,
+      'await main({ root: process.env.UCP_TEST_ROOT, apiRoot: process.env.UCP_TEST_API_ROOT, rawRoot: process.env.UCP_TEST_RAW_ROOT, documentsDir: process.env.UCP_TEST_DOCUMENTS_DIR });',
+      '',
+    ].join('\n'));
+    const child = spawn(process.execPath, [wrapperPath], {
+      cwd: projectRoot,
+      env: {
+        ...process.env,
+        CI: '1',
+        UCP_SETUP_NONINTERACTIVE: '1',
+        UCP_INSTALLER_CHECK_ACTIVE: '1',
+        UCP_TEST_ROOT: projectRoot,
+        UCP_TEST_API_ROOT: `http://127.0.0.1:${port}/api`,
+        UCP_TEST_RAW_ROOT: `http://127.0.0.1:${port}/raw`,
+        UCP_TEST_DOCUMENTS_DIR: join(sandbox, 'documents'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    const output = `${stdout}\n${stderr}`;
+    assert.notEqual(code, 0, output);
+    assert.match(output, /找不到 Git tree 與這個安裝包完全相同的官方分支版本/);
+    assert.match(output, /未改裝官方 main/);
+    assert.doesNotMatch(stdout, /官方檔案已下載/);
+    assert.deepEqual(rawRequests, []);
+    let installedFiles = [];
+    try {
+      installedFiles = await filesUnder(join(sandbox, 'documents'));
+    } catch (error) {
+      assert.equal(error.code, 'ENOENT');
+    }
+    assert.equal(installedFiles.some((file) => file.endsWith('INSTALL-RESULT.txt')), false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(sandbox, { recursive: true, force: true });

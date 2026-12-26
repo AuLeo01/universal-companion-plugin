@@ -13,7 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createUniversalCompanion } from './factory.mjs';
-import { StateStore } from './host.mjs';
+import { StateStore } from './state.mjs';
 import { isLoopbackHostname } from './allowlist.mjs';
 import { renderLocalHostHtml } from './local-host-ui.mjs';
 import { classifyModelFailure, parseBaseUrl } from './models.mjs';

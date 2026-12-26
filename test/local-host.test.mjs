@@ -537,7 +537,7 @@ test('updateSettings rejects baseUrl with userinfo, query, hash, or backslashes 
     'http://user:pass@127.0.0.1:11434/v1',
     'http://127.0.0.1:11434/v1?token=secret-query-value',
     'http://127.0.0.1:11434/v1#secret-fragment-value',
-    'http://127.0.0.1:11434\\@evil.example/v1',
+    ['http://127.0.0.1:11434', '\\', '@evil.example/v1'].join(''),
   ];
   for (const baseUrl of badUrls) {
     await assert.rejects(

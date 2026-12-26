@@ -15,6 +15,7 @@ export * from './circuit.mjs';
 export * from './persona.mjs';
 export * from './discovery.mjs';
 export * from './writes.mjs';
-// Host-layer modules (StateStore, local host, host persona validation, and
-// the two ask-for-a-treat scenes) are intentionally not re-exported here.
-// Hosts load them from the host entry: ./src/host-entry.mjs.
+// Host-facing modules (the local host, host persona validation, and the two
+// ask-for-a-treat scenes) are intentionally not re-exported here. The core
+// factory uses the core-dependable state module (./state.mjs) internally for
+// optional persistence; hosts load host APIs from ./src/host-entry.mjs.

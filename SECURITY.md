@@ -58,24 +58,34 @@
   to `.env` only after the model configuration builds successfully; the
   session token is never written to disk. Sleeping chat does not call the
   model and `autoWakeOnChat` defaults to false; an explicit wake/reconnect
-  or a saved model-setting change probes once. Ask-for-a-treat lines reject
-  links, bare domains, and payment/subscription wording. Posting and platform
-  reads are disabled in this host.
+  or a saved model-setting change probes once. Ask-for-a-treat lines and
+  `persona.host.sleepFarewell` reject links, bare domains, and
+  payment/subscription wording after NFKC normalization and removal of
+  zero-width characters and punctuation/letter separators (for example
+  `付-費`, `訂·閱`, `s-u-b-s-c-r-i-b-e`, or a zero-width character inside a
+  word). Posting and platform reads are disabled in this host.
 - **Core/host layer split.** The core entry (`src/index.mjs`) exports core
-  logic only; host modules (`StateStore`, `FileQuotaStore`, `SchedulerHost`,
-  the local host, host persona validation, and ask-for-a-treat scenes) load
-  from `src/host-entry.mjs`. Core persona validation (`src/persona.mjs`)
-  validates the persona body only and accepts/ignores the optional `host`
-  block; the host layer (`src/host/persona.mjs`) validates `persona.host`,
-  including the SafetyGate secret check and the payment/subscription/link
-  filter for custom request lines. The ask-for-a-treat module
+  logic only, and its recursive import graph excludes `src/host.mjs`, the
+  local host modules, host persona validation, the ask-for-a-treat module,
+  and `node:http`/`node:https`/`node:http2`. `StateStore`, `FileQuotaStore`,
+  and `SchedulerHost` are implemented in the core-dependable `src/state.mjs`
+  because the core factory uses them for optional `stateDir` persistence
+  (the core uses Node filesystem APIs through that module); `src/host.mjs`
+  is only a compatibility re-export. Host APIs — the local host, host
+  persona validation, and ask-for-a-treat scenes — load from
+  `src/host-entry.mjs`. Core persona validation (`src/persona.mjs`) validates
+  the persona body only and accepts/ignores the optional `host` block; the
+  host layer (`src/host/persona.mjs`) validates `persona.host`, including the
+  SafetyGate secret check and the payment/subscription/link filter for custom
+  request lines and `sleepFarewell`. The ask-for-a-treat module
   (`src/host/requests.mjs`) is pure logic with no `node:http`, `node:fs`, or
-  `node:os` dependency, so another host can reuse it; only the local web host
-  (`src/local-host.mjs`, `src/local-host-ui.mjs`) depends on Node HTTP/fs.
-  Host presentation state (sleep, request records) stays in the host; future
-  life-loop memory of interactions, sleep, or refusals should be reported to
-  the core as facts rather than changing core behavior from the request
-  module. State file formats are unchanged.
+  `node:os` dependency, so another host can reuse it; the local web host
+  (`src/local-host.mjs`, `src/local-host-ui.mjs`) uses Node HTTP, and the
+  core-dependable state module uses Node filesystem APIs. Host presentation
+  state (sleep, request records) stays in the host; future life-loop memory
+  of interactions, sleep, or refusals should be reported to the core as facts
+  rather than changing core behavior from the request module. State file
+  formats are unchanged.
 - **Secret scan is local-only.** `scripts/secret-scan.mjs` runs as part of
   `scripts/check.mjs`, reads only files in the local working tree (via
   `git ls-files`, with a directory walk fallback), never uploads or sends
@@ -83,8 +93,10 @@
   the matched value. It covers private keys, OpenAI/Anthropic/Google/GitHub
   (including `github_pat_`)/Slack/AWS tokens, JWTs, AWS secret access key
   assignments, sensitive assignments, environment assignments, and URL
-  credentials; placeholder matching requires a complete fixture-like value
-  rather than a short substring. It is a backstop, not a guarantee.
+  credentials; placeholder matching is limited to anchored fixture-like or
+  low-entropy values rather than a broad substring, so high-entropy keys
+  containing words such as `example` or `dummy` are still reported. It is a
+  backstop, not a guarantee.
 - **Writes are opt-in.** The default companion is read-only. Enabling
   writes (`config.write.enabled`) is the host's explicit authorization;
   `pending` mode holds drafts for host confirmation, `auto` mode

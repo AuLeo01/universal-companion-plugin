@@ -213,10 +213,14 @@ Rules:
 
 ## Local host state (`scripts/local-host.mjs`)
 
-Host-layer modules load from `src/host-entry.mjs`; the core entry
-(`src/index.mjs`) exports core logic only. The bundled local host
-(`src/local-host.mjs`, started by `scripts/local-host.mjs`) keeps its own
-data under `stateDir` in two separate subdirectories:
+Host APIs load from `src/host-entry.mjs`; the core entry (`src/index.mjs`)
+exports core logic only, and its recursive import graph excludes host
+modules and `node:http`/`node:https`/`node:http2`. `StateStore`,
+`FileQuotaStore`, and `SchedulerHost` are implemented in the core-dependable
+`src/state.mjs` because the core factory uses them for optional `stateDir`
+persistence; `src/host.mjs` is a compatibility re-export. The bundled local
+host (`src/local-host.mjs`, started by `scripts/local-host.mjs`) keeps its
+own data under `stateDir` in two separate subdirectories:
 
 | Path | Written by | Contents |
 | --- | --- | --- |
@@ -272,12 +276,16 @@ data under `stateDir` in two separate subdirectories:
 - **What lives in the host:** presentation/interaction state — sleep state
   (`sleep`), ask-for-a-treat request records (`requests`), local chat
   messages, local diary, proactive-message timestamps, and settings — plus
-  host persona `host` block validation (`src/host/persona.mjs`).
+  host persona `host` block validation (`src/host/persona.mjs`, including
+  payment/subscription/link filtering for `sleepFarewell` and custom request
+  lines).
 - **Pure reusable request module:** `src/host/requests.mjs` contains only
   pure logic (line pools, 0.001 probability, cooldown and records) with no
   `node:http`, `node:fs`, or `node:os` dependency, so a different host can
-  reuse it directly. Only the local web host (`src/local-host.mjs`,
-  `src/local-host-ui.mjs`) depends on Node's HTTP/filesystem modules.
+  reuse it directly. The core-dependable state module (`src/state.mjs`) uses
+  Node filesystem APIs for optional persistence; the local web host
+  (`src/local-host.mjs`, `src/local-host-ui.mjs`) uses Node HTTP and
+  reads/writes its own state file.
 - **Reporting events back to the core:** the host owns sleep/request
   presentation state, but if a future life loop needs to remember
   interactions, sleep, or refusals, the host should report those events to
@@ -332,8 +340,12 @@ data under `stateDir` in two separate subdirectories:
 
 ### 本地宿主狀態（`scripts/local-host.mjs`）
 
-宿主層模組由 `src/host-entry.mjs` 載入；核心入口 `src/index.mjs` 只匯出
-核心邏輯。內建本地宿主把資料放在 `stateDir` 下兩個分開的子資料夾：
+宿主 API 由 `src/host-entry.mjs` 載入；核心入口 `src/index.mjs` 只匯出
+核心邏輯，其遞迴 import graph 不含宿主模組與 `node:http`／`node:https`／
+`node:http2`。`StateStore`、`FileQuotaStore` 與 `SchedulerHost` 實作在
+核心可依賴的 `src/state.mjs`（核心 factory 需要它支援可選 `stateDir` 落盤）；
+`src/host.mjs` 只是相容 re-export。內建本地宿主把資料放在 `stateDir` 下
+兩個分開的子資料夾：
 
 - `stateDir/host/state.json`：宿主自己的設定、聊天訊息（最多保留 200 則）、
   本地日記（最多 300 則）、睡眠／喚醒狀態、兩場景撒嬌紀錄、主動留言時間、
@@ -362,11 +374,13 @@ macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
   分享欲的互動更新），但不決定撒嬌行為。
 - **宿主保留：**呈現與互動狀態，例如睡眠狀態（`sleep`）、撒嬌紀錄
   （`requests`）、本機聊天訊息、本地日記、主動留言時間與設定，以及宿主層
-  `persona.host` 驗證（`src/host/persona.mjs`）。
+  `persona.host` 驗證（`src/host/persona.mjs`，含 `sleepFarewell` 與自訂
+  台詞的付費／訂閱／連結過濾）。
 - **純邏輯的撒嬌模組：**`src/host/requests.mjs` 只有台詞池、0.001 機率、
   冷卻與紀錄等純邏輯，不依賴 `node:http`／`node:fs`／`node:os`，未來
-  其他宿主可直接重用；只有本地網頁宿主（`src/local-host.mjs`、
-  `src/local-host-ui.mjs`）依賴 Node 的 HTTP／檔案系統模組。
+  其他宿主可直接重用；核心可依賴的狀態模組 `src/state.mjs` 會使用 Node
+  檔案系統模組做可選落盤，本地網頁宿主（`src/local-host.mjs`、
+  `src/local-host-ui.mjs`）則使用 Node HTTP 並讀寫自己的狀態檔。
 - **把事件當事實回報核心：**睡眠與撒嬌的呈現狀態由宿主保存；若未來
   生活迴圈需要記住互動、睡眠或拒絕事件，宿主應把這些事件當成事實回報
   核心（例如分享欲互動更新或明確的事實 API），而不是讓撒嬌模組改變核心
