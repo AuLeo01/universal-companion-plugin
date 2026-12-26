@@ -2,16 +2,34 @@
 
 ## Unreleased
 
+- **Review sentence-period and word-form follow-up (behavior unchanged):**
+  - `src/host/requests.mjs` separates explicit-link detection (a compact view)
+    from bare-domain detection (a dot-normalized view that preserves ordinary
+    whitespace) and adds a limited spaced-domain rule requiring whitespace
+    before the dot. Normal English sentence periods (`Hello. World`,
+    `Hello. World!`, `Good. News`, `Nice. Fun`, `Hello. Today`,
+    `我學了 Hello. World`) are allowed again, while `example . com`,
+    `example.com`, and `去 example.edu 看看` remain rejected.
+  - Removed five non-IANA entries (`movies`, `sales`, `hotel`, `accounting`,
+    `corp`) from the bare-domain TLD list; docs now call it a broad common
+    IANA ccTLD/gTLD list, not a full IANA list.
+  - Added English inflections `subscriber`/`subscribers`, `patron`/`patrons`,
+    `donor`/`donors`, `sponsoring`, `sponsorships`, `billings`, `paypals`,
+    `venmos`, `kofis`, and `cashapps`; tests cover them and confirm ordinary
+    English `pay` in a normal sentence is still allowed.
+  - Local Linux ARM64 sandbox verification now passes 133/133 tests; CI status
+    is unchanged and the new local commit is not pushed.
 - **Review residual follow-up (Hangul fillers, common TLDs, word forms;
   behavior unchanged):**
   - `src/host/requests.mjs` removes Hangul fillers (U+115F, U+1160, U+3164,
     U+FFA0) before term matching; U+00AD soft hyphen and U+180E Mongolian
     vowel separator were already removed as format characters (`\p{Cf}`),
     and tests now cover them along with U+034F, U+2060, U+FEFF, and U+2800.
-  - Bare-domain detection uses a broad common ccTLD/gTLD list (including
-    `edu`, `tv`, `be`, and `to`), and English payment terms include
-    inflected forms such as `subscriptions`, `subscribed`, `donations`, and
-    `payments`. Docs state the list is broad but not a full IANA TLD list.
+  - Bare-domain detection uses a broad common IANA ccTLD/gTLD list (including
+    `edu`, `tv`, `be`, and `to`; the follow-up below removes five non-IANA
+    entries), and English payment terms include inflected forms such as
+    `subscriptions`, `subscribed`, `donations`, and `payments`. Docs state the
+    list is broad but not a full IANA TLD list.
   - Mixed-script Unicode homoglyphs (for example Cyrillic U+0430, Cyrillic
     U+0455, or Greek U+03B1) remain a documented known limitation; no
     skeleton normalization is added.
@@ -151,11 +169,12 @@
   macOS. Run 51979648605 on `0c05a59` failed overall because the macOS job
   was cancelled before starting due to runner capacity (Ubuntu and Windows
   passed). The new local commit (round-three review fixes N1–N6 plus
-  N3/N5/N6 residual, Hangul-filler, common-TLD, word-form, and doc fixes)
+  N3/N5/N6 residual, Hangul-filler, common-TLD, word-form, sentence-period,
+  and doc fixes)
   has not been pushed; its three-platform CI result is unconfirmed. Docs
   state exact per-commit status and do not claim branch-tip CI passed.
   Local Linux ARM64 sandbox verification passed integrity, secret scan, and
-  132/132 tests.
+  133/133 tests.
 - Still unverified: Windows/macOS native double-click and Gatekeeper,
   three-platform CI for the new local commit (not pushed yet), real platform
   credentials/writes, real model connections, DNS rebinding/redirect residual

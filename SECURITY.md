@@ -62,10 +62,13 @@
   model and `autoWakeOnChat` defaults to false; an explicit wake/reconnect
   or a saved model-setting change probes once. Ask-for-a-treat lines and
   `persona.host.sleepFarewell` reject links, common bare-domain patterns (a
-  broad common ccTLD/gTLD list, not a full IANA list, including domains
-  followed by Chinese text or punctuation), and payment/subscription word
-  forms (including inflections such as `subscriptions`, `subscribed`,
-  `donations`, and `payments`) after NFKD compatibility normalization,
+  broad common IANA ccTLD/gTLD list, not a full IANA list, including domains
+  followed by Chinese text or punctuation; ordinary English sentence periods
+  such as `Hello. World` remain allowed, while spaced spellings such as
+  `example . com` are rejected), and payment/subscription word forms
+  (including inflections such as `subscriptions`, `subscribers`, `patrons`,
+  `donors`, `sponsoring`, `sponsorships`, `billings`, `paypals`, `venmos`,
+  `kofis`, and `cashapps`) after NFKD compatibility normalization,
   removal of combining marks,
   zero-width/format characters (including U+00AD soft hyphen and U+180E
   Mongolian vowel separator), and Hangul fillers (U+115F, U+1160, U+3164,

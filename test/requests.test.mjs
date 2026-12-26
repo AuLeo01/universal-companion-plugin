@@ -189,6 +189,9 @@ test('custom request lines refuse payment, subscription, and link wording while 
     'subscribe to my channel for more',
     'subscriptions', 'subscribed', 'subscribing', 'donations', 'payments',
     'urls', 'memberships', 'checkouts', 'sponsored',
+    'subscriber', 'subscribers', 'patron', 'patrons', 'donor', 'donors',
+    'sponsoring', 'sponsorships', 'billings', 'paypals', 'venmos', 'kofis',
+    'cashapps',
     '去 example.edu 看看', 'example.tv!', 'example.be，看看', 'example.to。',
     '刷卡買點心給我',
     '斗內我一點',
@@ -292,5 +295,25 @@ test('Hangul fillers and other invisible characters cannot hide payment terms', 
     '今天也想吃點甜的',
   ]) {
     assert.equal(assertRequestLineAllowed(line), line);
+  }
+});
+
+test('ordinary sentence periods are not mistaken for bare domains while spaced domains stay blocked', () => {
+  for (const line of [
+    'Hello. World',
+    'Hello. World!',
+    'Good. News',
+    'Nice. Fun',
+    'Hello. Today',
+    '我學了 Hello. World',
+  ]) {
+    assert.equal(assertRequestLineAllowed(line), line);
+  }
+  for (const line of ['example . com', 'example.com', '去 example.edu 看看', 'example . edu!']) {
+    assert.throws(
+      () => assertRequestLineAllowed(line),
+      /must not include payment, subscription, or link content/,
+      line,
+    );
   }
 });

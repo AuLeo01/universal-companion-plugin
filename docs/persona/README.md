@@ -52,15 +52,18 @@ A refused or ignored request silences only that scene for seven days. A
 custom list replaces the built-in pool for that scene; an empty or missing
 list keeps the default. Custom request lines and `sleepFarewell` containing payment or
 subscription word forms (including inflections such as `subscriptions`,
-`subscribed`, `donations`, and `payments`), URLs, or common bare-domain
-patterns (a broad common ccTLD/gTLD list, not a full IANA list) are rejected
-after NFKD normalization, removal of combining marks, zero-width/format
+`subscribers`, `patrons`, `donors`, `sponsoring`, `sponsorships`, `billings`,
+`paypals`, `venmos`, `kofis`, and `cashapps`), URLs, or common bare-domain
+patterns (a broad common IANA ccTLD/gTLD list, not a full IANA list) are
+rejected after NFKD normalization, removal of combining marks, zero-width/format
 characters (including U+00AD soft hyphen and U+180E Mongolian vowel
 separator), and Hangul fillers (U+115F, U+1160, U+3164, U+FFA0),
 normalization of ideographic full stops (U+3002/U+FF61) for link checks, and
 collapsing punctuation/letter separators or spaces inside English terms
 (including separated English letters), while safe customization remains.
 Common bare domains are also caught when followed by Chinese text or punctuation.
+Ordinary English sentence periods such as `Hello. World` remain allowed, while
+spaced domain spellings such as `example . com` are still rejected.
 This filter is normalization-based, not a homoglyph skeleton: mixed-script
 lookalikes such as Cyrillic U+0430 for `a`, Cyrillic U+0455 for `s`, or
 Greek U+03B1 for `a` remain a known limitation and are not blocked. The
@@ -109,12 +112,14 @@ graceful-sleep behavior.
 兩場景的台詞與觸發邏輯都在宿主層純邏輯模組 `src/host/requests.mjs`，
 寫死在程式裡、不由模型生成，也不附任何付費或訂閱連結；
 留空或省略就使用內建台詞池。自訂台詞與 `host.sleepFarewell` 若含付費、訂閱詞形
-（含 `subscriptions`、`subscribed`、`donations`、`payments` 等屈折形）、連結／網址或
-常見裸網域（廣泛的常見 ccTLD／gTLD 清單，非完整 IANA 清單），會在 NFKD 正規化、
+（含 `subscriptions`、`subscribers`、`patrons`、`donors`、`sponsoring`、
+`sponsorships`、`billings`、`paypals`、`venmos`、`kofis`、`cashapps` 等屈折形）、
+連結／網址或常見裸網域（廣泛的常見 IANA ccTLD／gTLD 清單，非完整 IANA 清單），會在 NFKD 正規化、
 移除組合重音、零寬／格式字元（含 U+00AD soft hyphen 與 U+180E 蒙古文母音分隔符）
 及 Hangul filler（U+115F、U+1160、U+3164、U+FFA0）、將表意句點（U+3002／U+FF61）
 正規化為 `.`、移除標點／連字號等分隔符（英文也處理字母間分隔與詞內空白）後被拒絕；
-上述常見裸網域後接中文或標點也會被攔截，其他安全的文字仍可自訂。此過濾不做同形字
+上述常見裸網域後接中文或標點也會被攔截；普通英文句點句（如 `Hello. World`）仍允許，
+但 `example . com` 這類間隔寫法仍會被拒。其他安全的文字仍可自訂。此過濾不做同形字
 （homoglyph）骨架正規化：以 Cyrillic U+0430、Cyrillic U+0455 或希臘 U+03B1 等混用
 字元取代英文字母的繞過仍是已知限制。
 兩場景各自記錄觸發與冷卻、可各自關閉；

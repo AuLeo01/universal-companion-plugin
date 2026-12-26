@@ -31,9 +31,9 @@ const MAX_LINE_LENGTH = 240;
 // wording are refused so a persona file cannot turn the companion into an
 // advertisement. The patterns cover both explicit URLs and bare domains such
 // as "paypal.me/name" or "example.com/pay".
-// Broad common-TLD list, not a full IANA list: country-code TLDs plus common
-// generic TLDs, so bare domains such as example.edu, example.tv, example.be,
-// or example.to are caught as well as .com/.net/.org.
+// Broad common IANA ccTLD/gTLD list, not every IANA TLD: country-code TLDs
+// plus common generic TLDs, so bare domains such as example.edu, example.tv,
+// example.be, or example.to are caught as well as .com/.net/.org.
 const BARE_DOMAIN_TLDS = Object.freeze([...new Set(`
   ac ad ae af ag ai al am ao aq ar as at au aw ax az
   ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz
@@ -50,35 +50,47 @@ const BARE_DOMAIN_TLDS = Object.freeze([...new Set(`
   com net org edu gov mil int arpa info biz name pro mobi asia cat coop jobs travel post tel xxx
   app dev page blog shop store online site website tech cloud ai xyz club top vip link pay
   live life world today news media social group team work works studio design art photo
-  photography pics pictures gallery video movie movies music band show theater theatre games game
+  photography pics pictures gallery video movie music band show theater theatre games game
   fun cool space zone digital network systems solutions services software computer email chat
   forum community support help center academy education school college university institute training
   courses finance financial money cash bank credit creditcard loans loan mortgage insurance market
-  marketing sale sales deals discount coupons free gift gifts travel tours tickets hotel hotels
+  marketing sale deals discount coupons free gift gifts travel tours tickets hotels
   flights cruise cruises food cafe coffee restaurant bar beer wine pizza recipes kitchen health care
   clinic dental dentist doctor hospital pharmacy fitness fit yoga fashion clothing shoes jewelry
-  beauty salon spa law legal lawyer attorney tax accounting consulting business company enterprises
-  inc llc ltd limited corp foundation fund charity church faith realty estate property homes house
+  beauty salon spa law legal lawyer attorney tax consulting business company enterprises
+  inc llc ltd limited foundation fund charity church faith realty estate property homes house
   rentals rent lease cars auto bike pet dog cat london nyc berlin paris tokyo
 `.trim().split(/\s+/))]);
 const BARE_DOMAIN_TLD_PATTERN = BARE_DOMAIN_TLDS
   .slice()
   .sort((a, b) => b.length - a.length)
   .join('|');
-const LINK_PATTERN = new RegExp(
-  `(?:https?:\\/\\/|ftp:\\/\\/|mailto:|www\\.|(?:[a-z0-9-]+\\.)+(?:${BARE_DOMAIN_TLD_PATTERN})(?![a-z0-9-]))`,
+const EXPLICIT_LINK_PATTERN = /(?:https?:\/\/|ftp:\/\/|mailto:|www\.)/i;
+const BARE_DOMAIN_PATTERN = new RegExp(
+  `(?:[a-z0-9-]+\\.)+(?:${BARE_DOMAIN_TLD_PATTERN})(?![a-z0-9-])`,
+  'i',
+);
+// "example . com" is still caught by a limited spaced rule, but a normal
+// sentence period ("Hello. World") is not: the spaced rule requires
+// whitespace before the dot, while BARE_DOMAIN_PATTERN keeps the dot adjacent
+// to its labels.
+const SPACED_BARE_DOMAIN_PATTERN = new RegExp(
+  `(?:^|[^a-z0-9-])[a-z0-9-]+\\s+\\.\\s*(?:${BARE_DOMAIN_TLD_PATTERN})(?![a-z0-9-])`,
   'i',
 );
 const PAYMENT_TERMS_CJK = /(?:付費|付錢|付款|訂閱|贊助|斗內|抖內|打賞|課金|儲值|充值|刷卡|信用卡|轉帳|匯款|購買|買會員|加入會員|連結|網址)/;
 const PAYMENT_TERM_WORDS = Object.freeze([
   'link', 'links', 'linked', 'linking', 'url', 'urls',
   'subscribe', 'subscribes', 'subscribed', 'subscribing',
-  'subscription', 'subscriptions', 'patreon', 'patreons', 'paypal', 'venmo',
-  'zelle', 'onlyfans', 'kofi', 'buymeacoffee', 'cashapp',
-  'donate', 'donates', 'donated', 'donating', 'donation', 'donations',
+  'subscriber', 'subscribers', 'subscription', 'subscriptions',
+  'patreon', 'patreons', 'patron', 'patrons', 'paypal', 'paypals', 'venmo',
+  'venmos', 'zelle', 'onlyfans', 'kofi', 'kofis', 'buymeacoffee',
+  'cashapp', 'cashapps', 'donate', 'donates', 'donated', 'donating',
+  'donation', 'donations', 'donor', 'donors',
   'tipjar', 'tipjars', 'paywall', 'paywalls', 'payment', 'payments',
-  'billing', 'checkout', 'checkouts', 'membership', 'memberships',
-  'sponsor', 'sponsors', 'sponsored', 'sponsorship',
+  'billing', 'billings', 'checkout', 'checkouts', 'membership', 'memberships',
+  'sponsor', 'sponsors', 'sponsored', 'sponsoring', 'sponsorship',
+  'sponsorships',
 ]);
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Allow whitespace and punctuation/symbol separators between letters so
@@ -113,11 +125,12 @@ export function assertRequestLineAllowed(line, name = 'request line') {
     /(?<![A-Za-z])(?:[A-Za-z][\s\p{P}\p{S}]+){2,}[A-Za-z](?![A-Za-z])/gu,
     (match) => match.replace(/[^A-Za-z]/g, ''),
   );
-  const linkView = collapsed
-    .replace(/[\u3002\uff61]/g, '.')
-    .replace(/[\s\-_\u2010-\u2015[\](){}<>]+/gu, '');
+  const dotView = collapsed.replace(/[\u3002\uff61]/g, '.');
+  const compactLinkView = dotView.replace(/[\s\-_\u2010-\u2015[\](){}<>]+/gu, '');
   const cjkView = collapsed.replace(/[\p{P}\p{S}\s]/gu, '');
-  if (LINK_PATTERN.test(linkView)
+  if (EXPLICIT_LINK_PATTERN.test(compactLinkView)
+      || BARE_DOMAIN_PATTERN.test(dotView)
+      || SPACED_BARE_DOMAIN_PATTERN.test(dotView)
       || PAYMENT_TERMS_CJK.test(cjkView)
       || PAYMENT_TERMS_EN.test(collapsed)) {
     throw new TypeError(`${name} must not include payment, subscription, or link content`);
