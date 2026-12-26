@@ -148,10 +148,10 @@ test('manifest hashes match checkout line-ending conversion', async () => {
   for (const line of manifest.split('\n')) {
     if (!line.trim()) continue;
     const [expected, path] = [line.slice(0, 64), line.slice(66)];
-    let content = await readFile(join(projectRoot, path));
-    if (/\.(bat|ps1)$/.test(path)) {
-      content = Buffer.from(content.toString('utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'utf8');
-    }
+    let text = (await readFile(join(projectRoot, path), 'utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (/\.(bat|ps1)$/.test(path)) text = text.replace(/\n/g, '\r\n');
+    else if (!text.endsWith('\n')) text += '\n';
+    const content = Buffer.from(text, 'utf8');
     assert.equal(createHash('sha256').update(content).digest('hex'), expected, path);
   }
 });

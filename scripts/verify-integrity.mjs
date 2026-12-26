@@ -80,7 +80,14 @@ for (const [relativePath, expectedHash] of entries) {
   } catch {
     fail(`缺少 manifest 列出的檔案：${relativePath}`);
   }
-  const actualHash = createHash('sha256').update(content).digest('hex');
+  // Hash the canonical text form so checkout line-ending conversion
+  // (bat/ps1 to CRLF, everything else to LF) and a missing final newline
+  // from manual web edits do not cause false integrity failures.
+  // Any other content change still changes the hash.
+  let text = content.toString('utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (/\.(bat|ps1)$/.test(relativePath)) text = text.replace(/\n/g, '\r\n');
+  else if (!text.endsWith('\n')) text += '\n';
+  const actualHash = createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
   if (actualHash !== expectedHash) {
     fail(`檔案與 manifest 不符：${relativePath}。請重新下載完整安裝包。`);
   }
