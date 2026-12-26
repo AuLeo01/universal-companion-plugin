@@ -75,7 +75,7 @@ test('documents path follows OneDrive known folder, XDG redirection, and spaces'
       platform: 'win32', env: { OneDrive: 'D:\\OneDrive' }, home: 'C:\\Users\\A',
       knownFolder: () => '', exists: () => true,
     }),
-    join('D:\\OneDrive', 'Documents'),
+    'D:\\OneDrive\\Documents',
   );
   // Linux: XDG_DOCUMENTS_DIR with spaces is honoured.
   assert.equal(

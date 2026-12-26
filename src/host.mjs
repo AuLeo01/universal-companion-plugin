@@ -96,6 +96,9 @@ function decodeEnvelope(text, { kind, schemaVersion, path }) {
 }
 
 function fsyncDirectory(directory) {
+  // Windows cannot fsync a directory handle (EPERM); NTFS journals the
+  // metadata change instead, so the rename durability step is POSIX-only.
+  if (process.platform === 'win32') return;
   const dirFd = openSync(directory, 'r');
   try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
 }

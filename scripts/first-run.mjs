@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 
@@ -259,6 +259,9 @@ export function documentsPath({
   readTextFile = (path) => readFileSync(path, 'utf8'),
   knownFolder = null,
 } = {}) {
+  // Join with the target platform's separator, not the host's, so paths
+  // for another platform are formed correctly.
+  const platformJoin = platform === 'win32' ? win32.join : posix.join;
   if (platform === 'win32') {
     // Ask Windows for the real Documents known folder; this follows
     // OneDrive known-folder redirection instead of guessing under home.
@@ -276,18 +279,18 @@ export function documentsPath({
     } catch { /* fall through to the checks below */ }
     for (const name of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) {
       if (env[name]) {
-        const candidate = join(env[name], 'Documents');
+        const candidate = platformJoin(env[name], 'Documents');
         if (exists(candidate)) return candidate;
       }
     }
-    return join(home, 'Documents');
+    return platformJoin(home, 'Documents');
   }
   if (platform === 'linux') {
     // Respect XDG user-dirs redirection (XDG_DOCUMENTS_DIR), which may
     // point outside ~/Documents or contain spaces.
     try {
-      const configHome = env.XDG_CONFIG_HOME || join(home, '.config');
-      const content = readTextFile(join(configHome, 'user-dirs.dirs'));
+      const configHome = env.XDG_CONFIG_HOME || platformJoin(home, '.config');
+      const content = readTextFile(platformJoin(configHome, 'user-dirs.dirs'));
       const match = content.match(/^XDG_DOCUMENTS_DIR=(?:"([^"]*)"|(\S+))/m);
       if (match) {
         const expanded = (match[1] ?? match[2]).replace(/^\$HOME(?=\/|$)/, home);
@@ -295,7 +298,7 @@ export function documentsPath({
       }
     } catch { /* no user-dirs file; use the default below */ }
   }
-  return join(home, 'Documents');
+  return platformJoin(home, 'Documents');
 }
 
 async function makeInstallationDirectory(commitSha) {
