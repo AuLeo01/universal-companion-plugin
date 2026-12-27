@@ -158,8 +158,7 @@ test('beginner guide labels text mockups and explains the local demo host honest
   assert.match(guide, /Git blob SHA[^\n]*指紋/);
   assert.match(guide, /上一個階段推送到 `review\/installer` 的 `7d64260`/);
   assert.match(guide, /run 51999821836/);
-  assert.match(guide, /目前遠端 `review\/installer` 的 HEAD 已是 `55f12c7`/);
-  assert.match(guide, /`a320f5c`[^\n]*本輪驗收邊界調整仍在本機、尚未推送，也尚未跑 CI/);
+  assert.match(guide, /遠端 `review\/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 三平台全部通過/);
   assert.match(guide, /`ea7bd98`（run 52080697775）三平台（Ubuntu、Windows、macOS）全部通過/);
   assert.match(guide, /c3a34ea[^\n]*52079693668[^\n]*Windows 因[^\n]*POSIX 檔案模式斷言失敗/);
   assert.match(guide, /ea7bd98[^\n]*修正後通過/);
