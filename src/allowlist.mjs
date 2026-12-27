@@ -1,3 +1,5 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
+
 // A frozen array, not a Set: Object.freeze cannot stop Set.add(), which
 // would let a caller widen the allowlist at runtime.
 export const ALLOWED_HOSTS = Object.freeze([
@@ -17,12 +19,121 @@ const ALLOWED_HOST_SET = new Set(ALLOWED_HOSTS);
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 export function normalizeHostname(hostname) {
-  return String(hostname).toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  return String(hostname).toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.+$/, '');
 }
 
 export function isLoopbackHostname(hostname) {
   return LOCAL_HOSTS.has(String(hostname).toLowerCase())
     || LOCAL_HOSTS.has(normalizeHostname(hostname));
+}
+
+function parseIPv4(value) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(value));
+  if (!match) return null;
+  const parts = match.slice(1);
+  // Reject non-canonical leading-zero IPv4 literals (for example
+  // 012.0.0.1) instead of guessing how another parser might read them.
+  if (parts.some((part) => part.length > 1 && part.startsWith('0'))) return null;
+  const bytes = parts.map(Number);
+  if (bytes.some((byte) => byte < 0 || byte > 255)) return null;
+  return bytes;
+}
+
+function parseIPv6(value) {
+  let host = normalizeHostname(value);
+  if (!host.includes(':') || host.includes('%')) return null;
+  // Allow a dotted IPv4 tail and convert it to two hex groups.
+  const lastColon = host.lastIndexOf(':');
+  const tail = host.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const bytes = parseIPv4(tail);
+    if (!bytes) return null;
+    const high = ((bytes[0] << 8) | bytes[1]).toString(16);
+    const low = ((bytes[2] << 8) | bytes[3]).toString(16);
+    host = `${host.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const halves = host.split('::');
+  if (halves.length > 2) return null;
+  const leftText = halves[0] ? halves[0].split(':') : [];
+  const rightText = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const parseGroups = (parts) => {
+    const groups = [];
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+    return groups;
+  };
+  const left = parseGroups(leftText);
+  const right = parseGroups(rightText);
+  if (!left || !right) return null;
+  if (halves.length === 2) {
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    return [...left, ...Array(missing).fill(0), ...right];
+  }
+  if (left.length !== 8) return null;
+  return left;
+}
+
+function isPrivateOrLoopbackIPv4(bytes) {
+  const [a, b, c] = bytes;
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 100 && b >= 64 && b <= 127) // carrier-grade NAT
+    || (a === 169 && b === 254) // link-local
+    || (a === 172 && b >= 16 && b <= 31) // private
+    || (a === 192 && b === 0 && (c === 0 || c === 2)) // reserved / documentation
+    || (a === 192 && b === 31 && c === 196) // AS112 special purpose
+    || (a === 192 && b === 52 && c === 193) // AMT special purpose
+    || (a === 192 && b === 88 && c === 99) // deprecated 6to4 relay anycast
+    || (a === 192 && b === 175 && c === 48) // direct delegation AS112
+    || (a === 192 && b === 168) // private
+    || (a === 198 && (b === 18 || b === 19)) // benchmarking
+    || (a === 198 && b === 51 && c === 100) // documentation
+    || (a === 203 && b === 0 && c === 113); // documentation
+}
+
+function embeddedIPv4(groups) {
+  return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
+}
+
+function isPrivateOrLoopbackIPv6(groups) {
+  const first = groups[0];
+  if (groups.every((group) => group === 0)) return true; // ::
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true; // ::1
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d) is judged by the embedded IPv4.
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return isPrivateOrLoopbackIPv4(embeddedIPv4(groups));
+  }
+  // IPv4-translated form (::ffff:0:0/96) is likewise refused.
+  if (groups.slice(0, 4).every((group) => group === 0)
+      && groups[4] === 0xffff && groups[5] === 0) {
+    return true;
+  }
+  // IPv4-compatible IPv6 (::/96), including ::7f00:1. This deprecated form
+  // is refused outright rather than trusting its embedded IPv4.
+  if (groups.slice(0, 6).every((group) => group === 0)) return true;
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48).
+  if (first === 0x0064 && groups[1] === 0xff9b) return true;
+  // 6to4 (2002::/16) tunnels can embed IPv4.
+  if (first === 0x2002) return true;
+  // IANA lists the entire 2001::/23 block as non-globally-reachable
+  // special-purpose space (Teredo, AMT, AS112-v6, ORCHID, and related
+  // allocations). Public addresses such as 2001:4860:4860::8888 are outside
+  // this /23 and remain allowed.
+  if (first === 0x2001 && groups[1] <= 0x01ff) return true; // 2001::/23
+  if (first === 0x2620 && groups[1] === 0x004f && groups[2] === 0x8000) return true; // 2620:4f:8000::/48
+  if (first === 0x5f00) return true; // 5f00::/16 SRv6
+  // Documentation, benchmarking, discard, and other non-public ranges.
+  if (first === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32
+  if (first === 0x0100 && groups.slice(1, 4).every((group) => group === 0)) return true; // 100::/64
+  if (first === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 1) return true; // 100:0:0:1::/64
+  if (first === 0x3fff && (groups[1] & 0xf000) === 0) return true; // 3fff::/20
+  if ((first & 0xfe00) === 0xfc00) return true; // unique-local fc00::/7
+  if ((first & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((first & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
+  if ((first & 0xff00) === 0xff00) return true; // multicast ff00::/8
+  return false;
 }
 
 // Loopback / private / link-local / multicast IP literals and localhost
@@ -33,40 +144,115 @@ export function isPrivateOrLoopbackHostname(hostname) {
   if (isLoopbackHostname(host) || host.endsWith('.localhost') || host.endsWith('.local')) {
     return true;
   }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    return a === 0 || a === 10 || a === 127 || a >= 224
-      || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19))
-      || (a === 100 && b >= 64 && b <= 127);
-  }
   if (host.includes(':')) {
-    if (host === '::' || host === '::1') return true;
-    // IPv4-mapped IPv6 (::ffff:a.b.c.d, 0:0:0:0:0:ffff:a.b.c.d). The URL
-    // parser normalizes the dotted form to hex groups ([::ffff:7f00:1]),
-    // so decode both spellings back to IPv4 and judge that address.
-    const mapped = /^(?:::|(?:0{1,4}:){5})ffff:(.+)$/.exec(host);
-    if (mapped) {
-      const rest = mapped[1];
-      if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(rest)) {
-        return isPrivateOrLoopbackHostname(rest);
-      }
-      const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
-      if (hex) {
-        const hi = parseInt(hex[1], 16);
-        const lo = parseInt(hex[2], 16);
-        return isPrivateOrLoopbackHostname(
-          `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
-      }
-      return true; // malformed mapped form: refuse rather than guess
-    }
-    const first = parseInt(host.split(':')[0] || '0', 16);
-    return (first >= 0xfe80 && first <= 0xfebf) // link-local fe80::/10
-      || (first >= 0xfc00 && first <= 0xfdff) // unique-local fc00::/7
-      || first >= 0xff00; // multicast ff00::/8
+    const groups = parseIPv6(host);
+    // Malformed IPv6 is refused rather than guessed at.
+    return groups === null ? true : isPrivateOrLoopbackIPv6(groups);
   }
+  // Any dotted numeric/hex IP-like spelling is treated as an IP literal.
+  // Only a canonical four-octet decimal IPv4 literal can pass; short forms
+  // (127.1), leading zeros (0177.1), hex components (0x7f.1), and extra
+  // components are refused rather than guessed at by another parser.
+  if (/^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))+$/i.test(host)) {
+    const bytes = parseIPv4(host);
+    return bytes === null ? true : isPrivateOrLoopbackIPv4(bytes);
+  }
+  // Bare integer/hex IP spellings are URL-normalized by the URL parser; if
+  // one reaches this function directly, refuse it rather than treat it as
+  // an ordinary hostname.
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true;
   return false;
+}
+
+export function isPublicIpAddress(address) {
+  const host = normalizeHostname(address);
+  if (host.includes(':')) {
+    const groups = parseIPv6(host);
+    return groups !== null && !isPrivateOrLoopbackIPv6(groups);
+  }
+  const bytes = parseIPv4(host);
+  return bytes !== null && !isPrivateOrLoopbackIPv4(bytes);
+}
+
+function isIpLiteral(hostname) {
+  return hostname.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
+/**
+ * Resolve every address for a hostname and require all of them to be public.
+ * `lookup` is injectable so tests can verify the DNS decision offline; the
+ * default is Node's local resolver, and nothing is sent to a third party.
+ */
+export async function assertPublicHostname(hostname, { lookup = dnsLookup } = {}) {
+  const host = normalizeHostname(hostname);
+  if (isPrivateOrLoopbackHostname(host)) {
+    throw new Error('blocked: image host is a private/loopback address');
+  }
+  if (isIpLiteral(host)) return Object.freeze([host]);
+  if (typeof lookup !== 'function') throw new TypeError('lookup must be a function');
+  let records;
+  try {
+    records = await lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error('blocked: image host could not be resolved');
+  }
+  const normalized = (Array.isArray(records) ? records : [records])
+    .map((record) => (typeof record === 'string' ? record : record?.address))
+    .filter((address) => typeof address === 'string' && address.trim() !== '');
+  if (normalized.length === 0) {
+    throw new Error('blocked: image host could not be resolved');
+  }
+  for (const address of normalized) {
+    if (!isPublicIpAddress(address)) {
+      throw new Error('blocked: image host resolves to a private/loopback address');
+    }
+  }
+  return Object.freeze(normalized);
+}
+
+// Characters that different URL parsers can disagree about. Backslashes and
+// raw control/whitespace characters are refused outright, and the authority
+// section may not contain percent escapes (which could hide host delimiters).
+const IMAGE_URL_FORBIDDEN_CHARS = /[\u0000-\u0020\u007f\\]/;
+
+/**
+ * Validate and canonicalize a public https image URL synchronously. Callers
+ * must send the returned parsed.href, never the original input string, so
+ * every downstream consumer sees the same parser's interpretation.
+ */
+export function canonicalPublicImageUrl(input) {
+  if (typeof input !== 'string' || input === '') {
+    throw new TypeError('imageUrl must be a valid URL');
+  }
+  let parsed;
+  try { parsed = new URL(input); } catch { throw new TypeError('imageUrl must be a valid URL'); }
+  if (IMAGE_URL_FORBIDDEN_CHARS.test(input)) {
+    throw new TypeError('imageUrl must be a public https URL without backslashes or control characters');
+  }
+  const authority = /^https:\/\/([^/?#]*)/i.exec(input)?.[1];
+  if (authority === undefined || authority.includes('%')) {
+    throw new TypeError('imageUrl must be a public https URL without percent-encoded host delimiters');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password
+      || parsed.port || parsed.hash || isPrivateOrLoopbackHostname(parsed.hostname)) {
+    throw new TypeError(
+      'imageUrl must be a public https URL without userinfo, non-standard port, fragment, or private/loopback host');
+  }
+  return parsed.href;
+}
+
+/**
+ * Validate a public https image URL: literal host checks first, then DNS.
+ * The platform will fetch this URL server-side, so a hostname that resolves
+ * to any internal address is refused before any request is made. This is a
+ * best-effort initial-URL check: the platform performs its own fetch later,
+ * so DNS rebinding or an HTTP redirect after this check cannot be pinned
+ * locally (see SECURITY.md).
+ */
+export async function assertPublicImageUrl(input, { lookup = dnsLookup } = {}) {
+  const parsed = new URL(canonicalPublicImageUrl(input));
+  await assertPublicHostname(parsed.hostname, { lookup });
+  return parsed;
 }
 
 export function assertAllowedUrl(input, { allowLocalhost = false } = {}) {

@@ -4,12 +4,16 @@
     "node": ">=22.13.0"
   },
   "exports": {
-    ".": "./src/index.mjs"
+    ".": "./src/index.mjs",
+    "./host": "./src/host-entry.mjs"
   },
   "license": "MIT",
   "name": "universal-companion-plugin",
   "scripts": {
     "check": "node scripts/check.mjs",
+    "local-host": "node scripts/local-host.mjs",
+    "local-host:check": "node scripts/local-host.mjs --check",
+    "secret-scan": "node scripts/secret-scan.mjs",
     "setup:check": "node scripts/first-run.mjs",
     "test": "node scripts/check.mjs"
   },

@@ -3,7 +3,7 @@ import { createCircuitBreakers } from './circuit.mjs';
 import { mergeConfig } from './config.mjs';
 import { DiaryBook, MemoryStore, MoodState, SafetyGate, Schedule, ShareDesire, prepareOutboundShare } from './core.mjs';
 import { DiscoveryPipeline } from './discovery.mjs';
-import { FileQuotaStore, SchedulerHost, StateStore } from './host.mjs';
+import { FileQuotaStore, SchedulerHost, StateStore } from './state.mjs';
 import { createModelProvider } from './models.mjs';
 import { validatePersona } from './persona.mjs';
 import { WriteJournal, WriteService, writeJournalView } from './writes.mjs';
@@ -32,6 +32,7 @@ export function createUniversalCompanion({
   random = Math.random,
   persona: personaInput = null,
   discoverySources = [],
+  dnsLookup = null,
 } = {}) {
   if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
     throw new TypeError('credentials must be an object');
@@ -39,6 +40,9 @@ export function createUniversalCompanion({
   if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required');
   if (typeof now !== 'function') throw new TypeError('now must be a function');
   if (onWake !== null && typeof onWake !== 'function') throw new TypeError('onWake must be a function');
+  if (dnsLookup !== null && typeof dnsLookup !== 'function') {
+    throw new TypeError('dnsLookup must be a function');
+  }
   const config = mergeConfig(configOverrides);
   const safetyGate = new SafetyGate({ allowWrite: config.allowWrite });
   const persona = personaInput === null ? null
@@ -134,7 +138,7 @@ export function createUniversalCompanion({
   const meta = metaEnabled
     ? new MetaAdapter({
       accessToken: credentials.metaAccessToken, fetchImpl, config, safetyGate,
-      circuitBreaker: circuitBreakers.meta,
+      circuitBreaker: circuitBreakers.meta, dnsLookup,
     })
     : null;
   const model = config.model.provider
@@ -167,6 +171,7 @@ export function createUniversalCompanion({
     circuitBreakers,
     journal: writeJournal,
     now,
+    dnsLookup,
   });
 
   return Object.freeze({

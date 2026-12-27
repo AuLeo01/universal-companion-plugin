@@ -18,7 +18,9 @@ test('persona validation accepts the shipped example and rejects secrets/typos',
 
   const template = await readFile(
     new URL('../docs/persona/template.json', import.meta.url), 'utf8');
-  assert.ok(loadPersonaJson(template).name);
+  const templatePersona = loadPersonaJson(template);
+  assert.ok(templatePersona.name);
+  assert.equal(templatePersona.host, undefined);
 
   assert.throws(() => validatePersona({ name: 'x', surprise: true }), /unknown persona key/);
   assert.throws(() => validatePersona({

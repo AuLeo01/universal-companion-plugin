@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { YOUTUBE_WRITE_UNIT_COST } from './adapters.mjs';
-import { isPrivateOrLoopbackHostname } from './allowlist.mjs';
+import { assertPublicImageUrl, canonicalPublicImageUrl } from './allowlist.mjs';
 import { CircuitOpenError } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
 import { SafetyGate } from './core.mjs';
@@ -132,15 +132,9 @@ export class WriteJournal {
     if (text !== null && limit !== undefined && text.length > limit) {
       throw new TypeError(`draft.text exceeds ${limit} characters`);
     }
-    const imageUrl = safe(draft.imageUrl, 'imageUrl');
+    let imageUrl = safe(draft.imageUrl, 'imageUrl');
     if (imageUrl !== null) {
-      let parsed;
-      try { parsed = new URL(imageUrl); } catch { throw new TypeError('draft.imageUrl must be a valid URL'); }
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password
-          || isPrivateOrLoopbackHostname(parsed.hostname)) {
-        throw new TypeError(
-          'draft.imageUrl must be a public https URL without userinfo or private/loopback host');
-      }
+      imageUrl = canonicalPublicImageUrl(imageUrl);
     }
     const at = this.#nowIso();
     const record = {
@@ -230,7 +224,7 @@ export class WriteJournal {
       if (!allowed.includes(key)) throw new TypeError(`write record field is not patchable: ${key}`);
     }
     const transitions = {
-      pending: ['pending', 'dispatching', 'discarded'],
+      pending: ['pending', 'dispatching', 'failed', 'discarded'],
       dispatching: ['pending', 'sent', 'failed', 'unknown'],
       unknown: ['unknown', 'sent', 'failed', 'discarded'],
       sent: ['sent'],
@@ -311,15 +305,9 @@ export class WriteJournal {
       if (text !== null && limit !== undefined && text.length > limit) {
         throw new TypeError(`write record text exceeds ${limit} characters`);
       }
-      const imageUrl = nullableText(raw.imageUrl, 'imageUrl');
+      let imageUrl = nullableText(raw.imageUrl, 'imageUrl');
       if (imageUrl !== null) {
-        let parsed;
-        try { parsed = new URL(imageUrl); } catch { throw new TypeError('write record imageUrl must be a valid URL'); }
-        if (parsed.protocol !== 'https:' || parsed.username || parsed.password
-            || isPrivateOrLoopbackHostname(parsed.hostname)) {
-          throw new TypeError(
-            'write record imageUrl must be a public https URL without userinfo or private/loopback host');
-        }
+        imageUrl = canonicalPublicImageUrl(imageUrl);
       }
       const createdAt = new Date(raw.createdAt);
       const updatedAt = new Date(raw.updatedAt);
@@ -372,8 +360,12 @@ export class WriteService {
   #breakers;
   #journal;
   #now;
+  #dnsLookup;
 
-  constructor({ config, safetyGate, adapters = {}, circuitBreakers = {}, journal = null, now = () => new Date(), onChange = null } = {}) {
+  constructor({
+    config, safetyGate, adapters = {}, circuitBreakers = {}, journal = null, now = () => new Date(),
+    onChange = null, dnsLookup = null,
+  } = {}) {
     if (!config) throw new TypeError('config is required');
     this.#config = validateConfig(config);
     if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
@@ -383,6 +375,10 @@ export class WriteService {
     this.#now = now;
     this.#journal = journal ?? new WriteJournal({ safetyGate, now, onChange });
     if (!(this.#journal instanceof WriteJournal)) throw new TypeError('journal must be a WriteJournal');
+    if (dnsLookup !== null && typeof dnsLookup !== 'function') {
+      throw new TypeError('dnsLookup must be a function');
+    }
+    this.#dnsLookup = dnsLookup;
   }
 
   get journal() { return writeJournalView(this.#journal); }
@@ -420,14 +416,7 @@ export class WriteService {
     const accountId = optionalId(draft.accountId, 'accountId', numeric);
     let imageUrl = null;
     if (draft.imageUrl !== undefined && draft.imageUrl !== null) {
-      imageUrl = String(draft.imageUrl).trim();
-      let parsed;
-      try { parsed = new URL(imageUrl); } catch { throw new TypeError('draft.imageUrl must be a valid URL'); }
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password
-          || isPrivateOrLoopbackHostname(parsed.hostname)) {
-        throw new TypeError(
-          'draft.imageUrl must be a public https URL without userinfo or private/loopback host');
-      }
+      imageUrl = canonicalPublicImageUrl(String(draft.imageUrl).trim());
       this.#gate.assertSafeText(imageUrl);
     }
     // Per-action required fields, checked before any record exists.
@@ -474,7 +463,11 @@ export class WriteService {
 
   // Dry-run preview: validates and prices the draft, dispatches nothing,
   // creates no journal record. Allowed before opt-in so hosts can show
-  // exactly what enabling writes would send.
+  // exactly what enabling writes would send. This is synchronous and only
+  // runs local format/safety checks (including canonical image URL syntax);
+  // the DNS resolution of an image host happens asynchronously in submit()
+  // and confirm(), so a preview may still be rejected later. dnsChecked is
+  // therefore always false here.
   preview(draft) {
     const validated = this.#validateDraft(draft);
     const breaker = this.#breakerFor(validated.platform);
@@ -486,6 +479,7 @@ export class WriteService {
       mode: this.mode,
       circuitState: breaker ? breaker.state : null,
       wouldDispatch: this.enabled && (!breaker || breaker.state !== 'open'),
+      dnsChecked: false,
     });
   }
 
@@ -493,6 +487,11 @@ export class WriteService {
     if (!this.enabled) {
       throw new Error('blocked: writes are disabled (host write opt-in required)');
     }
+  }
+
+  async #assertImageUrl(imageUrl) {
+    if (!imageUrl) return;
+    await assertPublicImageUrl(imageUrl, this.#dnsLookup ? { lookup: this.#dnsLookup } : {});
   }
 
   /**
@@ -510,6 +509,7 @@ export class WriteService {
     }
     const validated = this.#validateDraft(draft);
     this.#adapterFor(validated.platform);
+    await this.#assertImageUrl(validated.imageUrl);
     const record = this.#journal.create(validated);
     if (effectiveMode === 'pending') return record;
     const breaker = this.#breakerFor(validated.platform);
@@ -566,6 +566,16 @@ export class WriteService {
   async #dispatch(id) {
     const record = this.#journal.get(id);
     const adapter = this.#adapterFor(record.platform);
+    // Resolve the image host again immediately before dispatch so a hostname
+    // that changed to a private address after submit is refused without ever
+    // entering the uncertain 'dispatching' state.
+    try {
+      await this.#assertImageUrl(record.imageUrl);
+    } catch (error) {
+      const message = this.#gate.assertSafeText(
+        String(error?.message ?? 'image URL refused').slice(0, 500));
+      return this.#journal.update(id, { status: 'failed', error: message });
+    }
     // Persist 'dispatching' before sending: a crash from here on restores
     // as 'unknown', not as a resendable pending draft.
     this.#journal.update(id, { status: 'dispatching', error: null });

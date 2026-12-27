@@ -6,6 +6,11 @@ import { SafetyGate } from './core.mjs';
 // passes the SafetyGate, so a persona file can never smuggle credentials
 // or local paths into outbound text or persisted state. Unknown keys are
 // rejected so typos fail loudly instead of being silently ignored.
+//
+// Core validation covers the persona body only. The optional `host` block
+// belongs to the host layer: it is accepted and ignored here (so a shared
+// persona file still loads in the core), and validated separately by
+// `src/host/persona.mjs` before a host uses it.
 
 const MAX_TEXT = 500;
 const MAX_LIST = 50;
@@ -103,7 +108,7 @@ export function validatePersona(input, { safetyGate = new SafetyGate() } = {}) {
   if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
   if (!isPlainObject(input)) throw new TypeError('persona must be an object');
   rejectUnknownKeys(input,
-    ['name', 'personality', 'schedule', 'speakingStyle', 'interests', 'boundaries'], 'persona');
+    ['name', 'personality', 'schedule', 'speakingStyle', 'interests', 'boundaries', 'host'], 'persona');
   const gate = safetyGate;
 
   const name = safeText(gate, input.name, 'persona.name', { required: true, maxLength: 100 });
@@ -166,6 +171,8 @@ export function validatePersona(input, { safetyGate = new SafetyGate() } = {}) {
     notes: safeText(gate, boundariesInput.notes, 'persona.boundaries.notes', { maxLength: 2_000 }),
   });
 
+  // `host` is accepted for compatibility with shared persona files but is
+  // deliberately not validated or returned by the core validator.
   return Object.freeze({ name, personality, schedule, speakingStyle, interests, boundaries });
 }
 
