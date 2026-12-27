@@ -2,17 +2,26 @@
 
 These rules govern the public release (0.2.0+).
 
-1. **Read-only by default, writes by explicit opt-in.** The companion
-   reads through official APIs. Posting, replying, commenting, and
-   liking exist only when the host sets `config.write.enabled`; the
-   three config spellings (`readOnly` / `allowWrite` / `write.enabled`)
-   must agree.
-2. **Opt-in is the authorization; mode is the host's choice.** After
-   opt-in there is no per-action approval wall — posting is the main
-   gameplay loop. `pending` mode holds each draft for host
-   confirmation; `auto` mode dispatches on submit and the host is
-   responsible for what the companion posts. Dry-run previews are
-   always available and never dispatch.
+1. **Writes are on by default, clearly disclosed, and can be turned
+   off with one click.** The companion reads through official APIs.
+   Platform writes (posting, replying, commenting, liking) are enabled
+   by default with mode `pending`; the three config spellings
+   (`readOnly` / `allowWrite` / `write.enabled`) must agree, and a host
+   may still switch them off explicitly. Every host must show the
+   core's write disclosure at first-run, on the settings screen, and at
+   the enable control, and must offer a one-click disable whose
+   disabled state persists across restarts; re-enabling requires the
+   disclosure to be acknowledged again. Without a platform credential
+   nothing is written.
+2. **Disclosure is the authorization; mode is the host's choice.**
+   Once the disclosure is shown and acknowledged there is no
+   per-action approval wall — posting is the main gameplay loop.
+   `pending` mode holds each draft for host confirmation; `auto` mode
+   dispatches on submit and the host is responsible for what the
+   companion posts. Dry-run previews are always available and never
+   dispatch. The host performs the UI and persistence; the core supplies
+   the disclosure text, the notice obligation, the control-state
+   contract, and pre-write safety checks.
 3. **Unknown outcomes are never auto-resent.** Uncertain write results
    (timeout, network error, 5xx, crash mid-dispatch) are journaled as
    `unknown` and resolved only by the host after verification.

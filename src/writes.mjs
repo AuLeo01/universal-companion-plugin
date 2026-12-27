@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { YOUTUBE_WRITE_UNIT_COST } from './adapters.mjs';
+import { YOUTUBE_WRITE_UNIT_COST, xWriteCostKey } from './adapters.mjs';
 import { assertPublicImageUrl, canonicalPublicImageUrl } from './allowlist.mjs';
 import { CircuitOpenError } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
@@ -62,6 +62,9 @@ function optionalId(value, name, pattern) {
 // definite "not accepted" answer too). Everything else is 'unknown'.
 export function classifyWriteError(error) {
   if (error instanceof CircuitOpenError) return 'circuit-open';
+  // Host guard refused after an async authorization step, before any HTTP
+  // request was sent: keep the draft pending for a later retry.
+  if (error?.kind === 'pre-dispatch-hold') return 'pending';
   // Explicitly marked pre-dispatch refusal (quota, budget, SafetyGate,
   // opt-in): nothing was sent, so the failure is definite.
   if (error?.kind === 'local-refusal') return 'failed';
@@ -361,10 +364,11 @@ export class WriteService {
   #journal;
   #now;
   #dnsLookup;
+  #beforeDispatch;
 
   constructor({
     config, safetyGate, adapters = {}, circuitBreakers = {}, journal = null, now = () => new Date(),
-    onChange = null, dnsLookup = null,
+    onChange = null, dnsLookup = null, beforeDispatch = null,
   } = {}) {
     if (!config) throw new TypeError('config is required');
     this.#config = validateConfig(config);
@@ -379,6 +383,10 @@ export class WriteService {
       throw new TypeError('dnsLookup must be a function');
     }
     this.#dnsLookup = dnsLookup;
+    if (beforeDispatch !== null && typeof beforeDispatch !== 'function') {
+      throw new TypeError('beforeDispatch must be a function');
+    }
+    this.#beforeDispatch = beforeDispatch;
   }
 
   get journal() { return writeJournalView(this.#journal); }
@@ -437,8 +445,9 @@ export class WriteService {
 
   #estimate(draft) {
     if (draft.platform === 'x') {
+      const costKey = xWriteCostKey(draft.action, draft.text ?? '');
       return Object.freeze({
-        kind: 'x-usd', amount: this.#config.x.writeCostsUsd[draft.action],
+        kind: 'x-usd', amount: this.#config.x.writeCostsUsd[costKey],
         note: 'estimated cost charged to the X daily budget; not measured',
       });
     }
@@ -576,6 +585,24 @@ export class WriteService {
         String(error?.message ?? 'image URL refused').slice(0, 500));
       return this.#journal.update(id, { status: 'failed', error: message });
     }
+    // The host can refuse dispatch after the asynchronous image-URL check
+    // (for example when the companion fell asleep meanwhile). A refusal is
+    // a pre-dispatch hold: the record stays pending and nothing is sent.
+    if (this.#beforeDispatch) {
+      try {
+        const allowed = await this.#beforeDispatch(record);
+        if (allowed === false) {
+          return this.#journal.update(id, {
+            status: 'pending',
+            error: this.#gate.assertSafeText('blocked: dispatch refused by host guard'),
+          });
+        }
+      } catch (error) {
+        const message = this.#gate.assertSafeText(
+          String(error?.message ?? 'blocked: dispatch refused by host guard').slice(0, 500));
+        return this.#journal.update(id, { status: 'pending', error: message });
+      }
+    }
     // Persist 'dispatching' before sending: a crash from here on restores
     // as 'unknown', not as a resendable pending draft.
     this.#journal.update(id, { status: 'dispatching', error: null });
@@ -591,9 +618,14 @@ export class WriteService {
       const classification = classifyWriteError(error);
       const message = this.#gate.assertSafeText(
         String(error?.message ?? 'write failed').slice(0, 500));
-      if (classification === 'circuit-open') {
-        // Breaker opened between submit and dispatch: hold as pending.
-        return this.#journal.update(id, { status: 'pending', error: message });
+      if (classification === 'circuit-open' || classification === 'pending') {
+        // Breaker opened between submit and dispatch, or a host guard
+        // refused after an async step: hold as pending, nothing was sent.
+        return this.#journal.update(id, {
+          status: 'pending',
+          containerId: error?.containerId ?? record.containerId,
+          error: message,
+        });
       }
       return this.#journal.update(id, {
         status: classification,

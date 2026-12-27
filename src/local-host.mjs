@@ -1,7 +1,11 @@
-// A smallest usable local host: loopback-only HTTP server, a self-contained
+// Local companion host: loopback-only HTTP server, a self-contained
 // settings/chat page, local state persistence, model chat, graceful sleep on
-// quota/connection failures, and restrained proactive messages. Platform
-// writes stay disabled; this host never posts to social platforms.
+// quota/connection failures, the stage-2 life loop (timed wakes, platform
+// reads through the core adapters, windowsill footprint, bedtime diary,
+// appointments, proactive contact and summary pushes), and platform writes
+// governed by the core write policy (default on in pending mode, disclosure
+// shown at first run/settings/enable, one-click disable, per-platform
+// credential checks). External email/webhook delivery stays unimplemented.
 
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -13,10 +17,25 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createUniversalCompanion } from './factory.mjs';
+import { X_WRITE_COST_USD } from './adapters.mjs';
 import { StateStore } from './state.mjs';
 import { isLoopbackHostname } from './allowlist.mjs';
 import { renderLocalHostHtml } from './local-host-ui.mjs';
 import { classifyModelFailure, parseBaseUrl } from './models.mjs';
+import { LifeLoop, buildFetchPlan } from './life.mjs';
+import {
+  detectSystemTimeZone, isMinuteInRange, listTimeZones, localDateKey, minuteOfDay,
+  normalizeTimeZone, timeToMinutes,
+} from './time.mjs';
+import {
+  formatQuietHoursRange, parseQuietHoursReply, parseQuietHoursRequest,
+  quietHoursClarificationMessage, quietHoursKeptMessage,
+  quietHoursPendingClarificationMessage, quietHoursUpdatedMessage,
+} from './quiet-hours.mjs';
+import {
+  WRITE_DISCLOSURE, WRITE_CONTROL_ACTIONS, applyWriteControlAction, checkWritePreconditions,
+  defaultWriteControlState, resolveWritePolicy, validateWriteControlState, writeNoticeRequirement,
+} from './write-policy.mjs';
 import { validateHostPersona } from './host/persona.mjs';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
@@ -38,11 +57,213 @@ const DEFAULT_MODELS = Object.freeze({
 const CREDENTIAL_NAMES = Object.freeze([
   ['YOUTUBE_API_KEY', 'youtubeApiKey'],
   ['YOUTUBE_ACCESS_TOKEN', 'youtubeAccessToken'],
+  ['YOUTUBE_CLIENT_ID', 'youtubeClientId'],
+  ['YOUTUBE_CLIENT_SECRET', 'youtubeClientSecret'],
+  ['YOUTUBE_REFRESH_TOKEN', 'youtubeRefreshToken'],
   ['X_BEARER_TOKEN', 'xBearerToken'],
+  ['X_CLIENT_ID', 'xClientId'],
+  ['X_CLIENT_SECRET', 'xClientSecret'],
+  ['X_REFRESH_TOKEN', 'xRefreshToken'],
   ['META_ACCESS_TOKEN', 'metaAccessToken'],
+  ['META_FACEBOOK_PAGE_TOKEN', 'metaFacebookPageToken'],
+  ['META_INSTAGRAM_ACCESS_TOKEN', 'metaInstagramAccessToken'],
+  ['META_THREADS_ACCESS_TOKEN', 'metaThreadsAccessToken'],
 ]);
+const BUDGET_ENV_NAME = 'X_DAILY_BUDGET_USD';
+const X_WRITE_COST_KEYS = Object.freeze(['post', 'reply', 'like', 'postWithUrl', 'replyWithUrl']);
+const PLATFORM_DEFAULTS = Object.freeze({
+  xDailyBudgetUsd: 0,
+  xWriteCostsUsd: X_WRITE_COST_USD,
+  youtubeKeywords: [],
+  xTrackedAccounts: [],
+  xKeywords: [],
+  facebookPageId: null,
+  instagramAccountId: null,
+  threadsAccountId: null,
+});
+const TASTE_DEFAULTS = Object.freeze({
+  likedKeywords: [], dislikedKeywords: [], likedAccounts: [], dislikedAccounts: [],
+});
+const PUSH_DEFAULTS = Object.freeze({
+  browserNotification: false, emailAddress: null, webhookUrl: null,
+});
+const PROACTIVE_FREQUENCIES = Object.freeze(['restraint', 'standard', 'active']);
+const LIFE_SETTINGS_DEFAULTS = Object.freeze({
+  proactive: {
+    quietStart: '22:30',
+    quietEnd: '07:30',
+    dailyLimit: null,
+    minIntervalMinutes: null,
+    cooldownMinutes: null,
+    longSilenceHours: 24,
+    ignoreAfterHours: 24,
+  },
+  share: { threshold: 60, recordThreshold: 30, topicCooldownDays: 7 },
+  wake: {
+    windows: [{ start: '09:00', end: '11:30' }, { start: '19:00', end: '22:00' }],
+    maxWakesPerWindow: 1,
+    maxWakesPerDay: 2,
+    avoidTopOfHourMinutes: 10,
+    skipChance: 0.2,
+  },
+  fetch: {
+    perPlatformPerWakeMax: 30,
+    youtube: {
+      searchKeywordsMax: 2,
+      resultsPerKeyword: 10,
+      subscriptionVideosMax: 10,
+      commentsPerVideoMax: 3,
+      maxVideosWithComments: 3,
+      dailyUnitLimit: 10000,
+      dailySearchLimit: 100,
+    },
+    x: { trackedAccountsMax: 10, keywordItemsMax: 10 },
+    meta: { perPlatformMax: 10 },
+  },
+  memory: {
+    shortTermRetentionDays: 14,
+    shortTermMaxRecall: 5,
+    longTermMaxEntries: 200,
+    longTermMaxRecall: 8,
+    diaryRetentionDays: 90,
+    diaryMaxRecall: 3,
+  },
+  appointments: { maxPending: 3, minIntervalMinutes: 30 },
+  writes: { dailyPlatformPostLimit: 2, dailyTotalPostLimit: 3 },
+  recall: { shortTerm: true, longTerm: true, diary: true },
+});
+const LIFE_SECTION_KEYS = Object.freeze({
+  proactive: Object.keys(LIFE_SETTINGS_DEFAULTS.proactive),
+  share: Object.keys(LIFE_SETTINGS_DEFAULTS.share),
+  wake: Object.keys(LIFE_SETTINGS_DEFAULTS.wake),
+  memory: Object.keys(LIFE_SETTINGS_DEFAULTS.memory),
+  appointments: Object.keys(LIFE_SETTINGS_DEFAULTS.appointments),
+  writes: Object.keys(LIFE_SETTINGS_DEFAULTS.writes),
+  recall: Object.keys(LIFE_SETTINGS_DEFAULTS.recall),
+});
+function defaultLifeSettings() {
+  return JSON.parse(JSON.stringify(LIFE_SETTINGS_DEFAULTS));
+}
+function lifeInt(value, name, min, max) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new TypeError(`${name} 必須是 ${min} 到 ${max} 的整數`);
+  }
+  return value;
+}
+function lifeNumber(value, name, min, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new TypeError(`${name} 必須是 ${min} 到 ${max} 的數字`);
+  }
+  return value;
+}
+function lifeTime(value, name) {
+  if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+    throw new TypeError(`${name} 必須是 HH:MM 格式`);
+  }
+  return value;
+}
+function normalizeLifeSettings(raw, base = defaultLifeSettings()) {
+  const result = JSON.parse(JSON.stringify(base));
+  if (raw === undefined || raw === null) return result;
+  if (!isPlainObject(raw)) throw new TypeError('生活設定格式不正確');
+  for (const key of Object.keys(raw)) {
+    if (key !== 'fetch' && !Object.hasOwn(LIFE_SECTION_KEYS, key)) {
+      throw new TypeError(`不支援的生活設定：${key}`);
+    }
+  }
+  for (const [section, keys] of Object.entries(LIFE_SECTION_KEYS)) {
+    if (raw[section] === undefined) continue;
+    if (!isPlainObject(raw[section])) throw new TypeError(`生活設定 ${section} 格式不正確`);
+    for (const key of Object.keys(raw[section])) {
+      if (!keys.includes(key)) throw new TypeError(`不支援的生活設定：${section}.${key}`);
+      result[section][key] = raw[section][key];
+    }
+  }
+  if (raw.fetch !== undefined) {
+    if (!isPlainObject(raw.fetch)) throw new TypeError('生活設定 fetch 格式不正確');
+    for (const key of Object.keys(raw.fetch)) {
+      if (!['perPlatformPerWakeMax', 'youtube', 'x', 'meta'].includes(key)) {
+        throw new TypeError(`不支援的生活設定：fetch.${key}`);
+      }
+      if (key === 'perPlatformPerWakeMax') {
+        result.fetch.perPlatformPerWakeMax = raw.fetch[key];
+        continue;
+      }
+      if (!isPlainObject(raw.fetch[key])) throw new TypeError(`生活設定 fetch.${key} 格式不正確`);
+      for (const sub of Object.keys(raw.fetch[key])) {
+        if (!Object.hasOwn(result.fetch[key], sub)) {
+          throw new TypeError(`不支援的生活設定：fetch.${key}.${sub}`);
+        }
+        result.fetch[key][sub] = raw.fetch[key][sub];
+      }
+    }
+  }
+  return validateLifeSettings(result);
+}
+function validateLifeSettings(settings) {
+  const p = settings.proactive;
+  lifeTime(p.quietStart, '安靜時段開始');
+  lifeTime(p.quietEnd, '安靜時段結束');
+  if (p.quietStart === p.quietEnd) throw new TypeError('安靜時段開始與結束不能相同');
+  if (p.dailyLimit !== null) lifeInt(p.dailyLimit, '主動聯繫每日上限', 1, 50);
+  if (p.minIntervalMinutes !== null) lifeNumber(p.minIntervalMinutes, '主動聯繫最短間隔（分鐘）', 0, 10080);
+  if (p.cooldownMinutes !== null) lifeNumber(p.cooldownMinutes, '主動聯繫冷卻（分鐘）', 0, 10080);
+  lifeNumber(p.longSilenceHours, '久未互動小時數', 1, 720);
+  lifeNumber(p.ignoreAfterHours, '未回覆視為忽略小時數', 1, 720);
+  const s = settings.share;
+  lifeInt(s.threshold, '分享門檻', 0, 100);
+  lifeInt(s.recordThreshold, '記錄門檻', 0, 100);
+  if (s.recordThreshold > s.threshold) throw new TypeError('記錄門檻不能高於分享門檻');
+  lifeNumber(s.topicCooldownDays, '同主題冷卻天數', 0, 365);
+  const w = settings.wake;
+  if (!Array.isArray(w.windows) || w.windows.length < 1 || w.windows.length > 24) {
+    throw new TypeError('清醒時間窗必須是 1 到 24 個時段');
+  }
+  w.windows = w.windows.map((window, index) => {
+    if (!isPlainObject(window)) throw new TypeError(`第 ${index + 1} 個清醒時間窗格式不正確`);
+    for (const key of Object.keys(window)) {
+      if (!['start', 'end'].includes(key)) throw new TypeError(`不支援的清醒時間窗欄位：${key}`);
+    }
+    const start = lifeTime(window.start, `第 ${index + 1} 個清醒時間窗開始`);
+    const end = lifeTime(window.end, `第 ${index + 1} 個清醒時間窗結束`);
+    if (start === end) throw new TypeError('清醒時間窗的開始與結束不能相同');
+    return { start, end };
+  });
+  lifeInt(w.maxWakesPerWindow, '每個時間窗最多醒來次數', 1, 20);
+  lifeInt(w.maxWakesPerDay, '每日最多醒來次數', 1, 50);
+  lifeInt(w.avoidTopOfHourMinutes, '避開整點分鐘數', 0, 25);
+  lifeNumber(w.skipChance, '整窗跳過機率', 0, 1);
+  const f = settings.fetch;
+  lifeInt(f.perPlatformPerWakeMax, '每次醒來每平台最多處理則數', 1, 200);
+  lifeInt(f.youtube.searchKeywordsMax, 'YouTube 搜尋關鍵字上限', 0, 20);
+  lifeInt(f.youtube.resultsPerKeyword, 'YouTube 每個關鍵字結果數', 1, 50);
+  lifeInt(f.youtube.subscriptionVideosMax, 'YouTube 訂閱影片上限', 0, 50);
+  lifeInt(f.youtube.commentsPerVideoMax, '每支影片留言上限', 0, 20);
+  lifeInt(f.youtube.maxVideosWithComments, '每輪讀留言的影片上限', 0, 20);
+  lifeInt(f.youtube.dailyUnitLimit, 'YouTube 每日配額單位上限', 1, 10000);
+  lifeInt(f.youtube.dailySearchLimit, 'YouTube 每日搜尋上限', 1, 100);
+  lifeInt(f.x.trackedAccountsMax, 'X 追蹤帳號上限', 0, 100);
+  lifeInt(f.x.keywordItemsMax, 'X 關鍵字上限', 0, 100);
+  lifeInt(f.meta.perPlatformMax, 'Meta 每平台上限', 0, 100);
+  const m = settings.memory;
+  lifeInt(m.shortTermRetentionDays, '短期記憶保留天數', 1, 3650);
+  lifeInt(m.shortTermMaxRecall, '短期記憶召回上限', 1, 50);
+  lifeInt(m.longTermMaxEntries, '長期記憶最多筆數', 1, 10000);
+  lifeInt(m.longTermMaxRecall, '長期記憶召回上限', 1, 50);
+  lifeInt(m.diaryRetentionDays, '日記保留天數', 1, 3650);
+  lifeInt(m.diaryMaxRecall, '日記召回上限', 1, 50);
+  lifeInt(settings.appointments.maxPending, '待完成預約上限', 1, 20);
+  lifeNumber(settings.appointments.minIntervalMinutes, '預約最短間隔（分鐘）', 0, 1440);
+  lifeInt(settings.writes.dailyPlatformPostLimit, '每平台每日發文上限', 0, 50);
+  lifeInt(settings.writes.dailyTotalPostLimit, '每日總發文上限', 0, 100);
+  for (const type of ['shortTerm', 'longTerm', 'diary']) {
+    if (typeof settings.recall[type] !== 'boolean') throw new TypeError('記憶召回開關必須是布林值');
+  }
+  return settings;
+}
 const ENV_NAMES = new Set([
   ...CREDENTIAL_NAMES.map(([name]) => name),
+  BUDGET_ENV_NAME,
   'MODEL_API_KEY', 'MODEL_PROVIDER', 'MODEL_NAME', 'MODEL_BASE_URL',
 ]);
 const WAKE_GREETING = '我醒來囉，剛剛睡了一覺，現在沒事了。你還好嗎？';
@@ -100,31 +321,45 @@ export function readLocalEnvironment(path) {
 }
 
 /**
- * Atomically update one known .env field while preserving unrelated lines.
- * The file is kept private (0600) on POSIX. Values are never printed.
+ * Atomically update one or more known .env fields in a single read-modify-write
+ * while preserving unrelated lines. The file is kept private (0600) on POSIX.
+ * Values are never printed.
  */
-export function writeLocalEnvironmentValue(path, name, value) {
-  if (!ENV_NAMES.has(name)) throw new TypeError(`unsupported .env field: ${name}`);
-  if (typeof value !== 'string' || value.trim() === '') throw new TypeError('value is required');
+export function writeLocalEnvironmentValues(path, entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new TypeError('at least one .env field is required');
+  }
+  const values = new Map();
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      throw new TypeError('.env entries must be [name, value] pairs');
+    }
+    const [name, value] = entry;
+    if (!ENV_NAMES.has(name)) throw new TypeError(`unsupported .env field: ${name}`);
+    if (typeof value !== 'string' || value.trim() === '') throw new TypeError('value is required');
+    values.set(name, value);
+  }
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   let lines = [];
   if (existsSync(path)) {
-    try { lines = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').split('\n'); } catch { lines = []; }
+    // Never fall back to an empty file when an existing .env cannot be read:
+    // that would silently overwrite unrelated fields during a partial update.
+    lines = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').split('\n');
   }
-  const encoded = `${name}=${JSON.stringify(value)}`;
-  let replaced = false;
+  const replaced = new Set();
   const next = lines.map((line) => {
     const match = /^\s*([A-Z][A-Z0-9_]*)\s*=/.exec(line);
-    if (match && match[1] === name) {
-      replaced = true;
-      return encoded;
+    if (match && values.has(match[1])) {
+      replaced.add(match[1]);
+      return `${match[1]}=${JSON.stringify(values.get(match[1]))}`;
     }
     return line;
   });
-  if (!replaced) {
+  for (const [name, value] of values) {
+    if (replaced.has(name)) continue;
     if (next.length > 0 && next[next.length - 1] !== '') next.push('');
-    next.push(encoded);
+    next.push(`${name}=${JSON.stringify(value)}`);
   }
   const text = `${next.join('\n').replace(/\n*$/, '')}\n`;
   const temp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
@@ -132,6 +367,18 @@ export function writeLocalEnvironmentValue(path, name, value) {
   try { chmodSync(temp, 0o600); } catch { /* Windows best effort */ }
   renameSync(temp, path);
   try { chmodSync(path, 0o600); } catch { /* Windows best effort */ }
+}
+export function writeLocalEnvironmentValue(path, name, value) {
+  writeLocalEnvironmentValues(path, [[name, value]]);
+}
+// Serialize same-process .env read-modify-write calls so a token refresh and
+// a settings save cannot overwrite each other's fields. The queue keeps
+// running after a failed write; each caller still receives its own error.
+let localEnvironmentWriteQueue = Promise.resolve();
+export function writeLocalEnvironmentValuesQueued(path, entries) {
+  const run = localEnvironmentWriteQueue.then(() => writeLocalEnvironmentValues(path, entries));
+  localEnvironmentWriteQueue = run.catch(() => {});
+  return run;
 }
 
 function loadPersonaInput({ root, personaPath = null, examplePersonaPath = null }) {
@@ -179,7 +426,18 @@ function defaultHostState() {
       model: DEFAULT_MODELS.local,
       baseUrl: null,
       allowCustomLocalEndpoint: false,
+      timezone: null,
+      timezoneSource: null,
       requests: { sleep: { enabled: true }, daily: { enabled: true } },
+      writeMode: 'pending',
+      proactiveFrequency: 'restraint',
+      taste: { ...TASTE_DEFAULTS },
+      push: { ...PUSH_DEFAULTS },
+      platforms: {
+        ...PLATFORM_DEFAULTS,
+        xWriteCostsUsd: { ...X_WRITE_COST_USD },
+      },
+      life: defaultLifeSettings(),
     },
     messages: [],
     diary: [],
@@ -188,9 +446,82 @@ function defaultHostState() {
     },
     requests: null,
     proactive: { lastUserAt: null, lastProactiveAt: null, lastReason: null },
-    stats: { chats: 0, modelFailures: 0, sleeps: 0, wakes: 0 },
+    lastShare: null,
+    writeControl: defaultWriteControlState(),
+    lifeLoop: null,
+    lastPush: null,
+    pendingMeta: {},
+    pendingQuietHours: null,
+    stats: { chats: 0, modelFailures: 0, sleeps: 0, wakes: 0, wakesLife: 0 },
     nextMessageId: 1,
   };
+}
+function cleanStringList(value, name, maxItems = 50) {
+  if (!Array.isArray(value)) throw new TypeError(`${name} 必須是清單`);
+  const cleaned = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') throw new TypeError(`${name} 的每一項都必須是文字`);
+    const trimmed = entry.trim();
+    if (trimmed === '') continue;
+    if (trimmed.length > 120) throw new TypeError(`${name} 的項目太長`);
+    if (!cleaned.includes(trimmed)) cleaned.push(trimmed);
+    if (cleaned.length > maxItems) throw new TypeError(`${name} 最多 ${maxItems} 項`);
+  }
+  return cleaned;
+}
+function normalizeTaste(raw) {
+  const base = { ...TASTE_DEFAULTS };
+  if (!isPlainObject(raw)) return base;
+  for (const key of Object.keys(TASTE_DEFAULTS)) {
+    if (Array.isArray(raw[key])) {
+      base[key] = raw[key].filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+        .map((entry) => entry.trim()).slice(0, 50);
+    }
+  }
+  return base;
+}
+function normalizePush(raw) {
+  const base = { ...PUSH_DEFAULTS };
+  if (!isPlainObject(raw)) return base;
+  base.browserNotification = raw.browserNotification === true;
+  base.emailAddress = typeof raw.emailAddress === 'string' && raw.emailAddress.trim() !== ''
+    ? raw.emailAddress.trim() : null;
+  base.webhookUrl = typeof raw.webhookUrl === 'string' && raw.webhookUrl.trim() !== ''
+    ? raw.webhookUrl.trim() : null;
+  return base;
+}
+function normalizePlatforms(raw, environment) {
+  const base = { ...PLATFORM_DEFAULTS, xWriteCostsUsd: { ...X_WRITE_COST_USD } };
+  const envBudget = Number(environment?.[BUDGET_ENV_NAME]);
+  const envUsable = Number.isFinite(envBudget) && envBudget > 0;
+  if (!isPlainObject(raw)) {
+    if (envUsable) base.xDailyBudgetUsd = envBudget;
+    return base;
+  }
+  if (typeof raw.xDailyBudgetUsd === 'number' && Number.isFinite(raw.xDailyBudgetUsd)
+      && raw.xDailyBudgetUsd > 0) {
+    base.xDailyBudgetUsd = raw.xDailyBudgetUsd;
+  } else if (envUsable) {
+    base.xDailyBudgetUsd = envBudget;
+  }
+  for (const key of ['youtubeKeywords', 'xTrackedAccounts', 'xKeywords']) {
+    if (Array.isArray(raw[key])) {
+      base[key] = raw[key].filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+        .map((entry) => entry.trim()).slice(0, 20);
+    }
+  }
+  for (const key of ['facebookPageId', 'instagramAccountId', 'threadsAccountId']) {
+    if (typeof raw[key] === 'string' && /^[0-9]{1,30}$/.test(raw[key])) base[key] = raw[key];
+  }
+  if (isPlainObject(raw.xWriteCostsUsd)) {
+    for (const key of X_WRITE_COST_KEYS) {
+      const value = raw.xWriteCostsUsd[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0.001 && value <= 1000) {
+        base.xWriteCostsUsd[key] = value;
+      }
+    }
+  }
+  return base;
 }
 
 function safeIso(value) {
@@ -199,9 +530,27 @@ function safeIso(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-function normalizeHostState(raw, environment) {
+function normalizeHostState(raw, environment, defaults = {}) {
   const base = defaultHostState();
-  if (!isPlainObject(raw)) return base;
+  const baseLife = defaultLifeSettings();
+  if (isPlainObject(defaults.quietHours)
+      && typeof defaults.quietHours.start === 'string'
+      && typeof defaults.quietHours.end === 'string'
+      && /^([01]\d|2[0-3]):[0-5]\d$/.test(defaults.quietHours.start)
+      && /^([01]\d|2[0-3]):[0-5]\d$/.test(defaults.quietHours.end)
+      && defaults.quietHours.start !== defaults.quietHours.end) {
+    baseLife.proactive.quietStart = defaults.quietHours.start;
+    baseLife.proactive.quietEnd = defaults.quietHours.end;
+  }
+  if (!isPlainObject(raw)) {
+    base.settings.platforms = normalizePlatforms(null, environment);
+    base.settings.life = baseLife;
+    if (defaults.timezone) {
+      base.settings.timezone = defaults.timezone;
+      base.settings.timezoneSource = defaults.timezoneSource ?? 'detected';
+    }
+    return base;
+  }
   if (raw.schema !== undefined && raw.schema !== HOST_STATE_SCHEMA) {
     throw new TypeError(`unsupported local host state schema: ${raw.schema}`);
   }
@@ -221,13 +570,33 @@ function normalizeHostState(raw, environment) {
     sleep: { enabled: rawRequests.sleep?.enabled !== false },
     daily: { enabled: rawRequests.daily?.enabled !== false },
   };
+  const storedTimeZone = normalizeTimeZone(rawSettings.timezone);
+  const fallbackTimeZone = normalizeTimeZone(defaults.timezone);
+  const timezone = storedTimeZone ?? fallbackTimeZone;
+  const storedSource = ['detected', 'user', 'browser', 'installer'].includes(rawSettings.timezoneSource)
+    ? rawSettings.timezoneSource : null;
+  const timezoneSource = timezone === null ? null
+    : (storedTimeZone ? (storedSource ?? 'user') : (defaults.timezoneSource ?? 'detected'));
   base.settings = {
     provider,
     model,
     baseUrl,
     allowCustomLocalEndpoint: rawSettings.allowCustomLocalEndpoint === true,
+    timezone,
+    timezoneSource,
     requests,
+    writeMode: rawSettings.writeMode === 'auto' ? 'auto' : 'pending',
+    proactiveFrequency: PROACTIVE_FREQUENCIES.includes(rawSettings.proactiveFrequency)
+      ? rawSettings.proactiveFrequency : 'restraint',
+    taste: normalizeTaste(rawSettings.taste),
+    push: normalizePush(rawSettings.push),
+    platforms: normalizePlatforms(rawSettings.platforms, environment),
   };
+  try {
+    base.settings.life = normalizeLifeSettings(rawSettings.life, baseLife);
+  } catch {
+    base.settings.life = baseLife;
+  }
   if (Array.isArray(raw.messages)) {
     base.messages = raw.messages.filter((message) => isPlainObject(message)
       && ['user', 'companion', 'system'].includes(message.role)
@@ -264,14 +633,54 @@ function normalizeHostState(raw, environment) {
       lastReason: typeof raw.proactive.lastReason === 'string' ? raw.proactive.lastReason : null,
     };
   }
+  if (isPlainObject(raw.lastShare)) {
+    base.lastShare = {
+      platform: typeof raw.lastShare.platform === 'string' ? raw.lastShare.platform : null,
+      id: typeof raw.lastShare.id === 'string' ? raw.lastShare.id : null,
+      title: typeof raw.lastShare.title === 'string' ? raw.lastShare.title : null,
+      url: typeof raw.lastShare.url === 'string' ? raw.lastShare.url : null,
+      at: safeIso(raw.lastShare.at),
+    };
+  }
   if (isPlainObject(raw.stats)) {
-    for (const key of ['chats', 'modelFailures', 'sleeps', 'wakes']) {
+    for (const key of ['chats', 'modelFailures', 'sleeps', 'wakes', 'wakesLife']) {
       if (Number.isInteger(raw.stats[key]) && raw.stats[key] >= 0) base.stats[key] = raw.stats[key];
     }
   }
   if (Number.isInteger(raw.nextMessageId) && raw.nextMessageId > 0) {
     base.nextMessageId = raw.nextMessageId;
   }
+  if (isPlainObject(raw.writeControl)) {
+    try {
+      base.writeControl = validateWriteControlState(raw.writeControl);
+    } catch {
+      base.writeControl = defaultWriteControlState();
+    }
+  }
+  if (isPlainObject(raw.lifeLoop)) base.lifeLoop = raw.lifeLoop;
+  if (isPlainObject(raw.lastPush)) {
+    base.lastPush = {
+      at: safeIso(raw.lastPush.at),
+      summary: typeof raw.lastPush.summary === 'string' ? raw.lastPush.summary : '',
+      channel: raw.lastPush.channel === 'browser-notification' ? 'browser-notification' : 'local-page',
+      browserNotification: raw.lastPush.browserNotification === true,
+      kind: typeof raw.lastPush.kind === 'string' ? raw.lastPush.kind : null,
+    };
+  }
+  if (isPlainObject(raw.pendingMeta)) {
+    for (const [id, meta] of Object.entries(raw.pendingMeta)) {
+      if (!/^write-[0-9a-f-]{1,64}$/i.test(id) || !isPlainObject(meta)) continue;
+      base.pendingMeta[id] = {
+        title: typeof meta.title === 'string' ? meta.title : null,
+        url: typeof meta.url === 'string' ? meta.url : null,
+        whyShare: typeof meta.whyShare === 'string' ? meta.whyShare : null,
+        platform: typeof meta.platform === 'string' ? meta.platform : null,
+      };
+    }
+  }
+  // A quiet-hours candidate applies only to the immediate next sentence, so
+  // it never survives a restart; ignore any stored value.
+  base.pendingQuietHours = null;
   base.requests = raw.requests ?? null;
   return base;
 }
@@ -335,8 +744,11 @@ export class LocalCompanionHost {
   #proactiveMinGapMs;
   #shareSilenceMs;
   #proactiveInFlight = null;
+  #lifeInFlight = null;
+  #lifeLoop;
   #stateDir;
   #envPath;
+  #envPathProvided;
   #personaInfo;
   #environment;
 
@@ -350,6 +762,8 @@ export class LocalCompanionHost {
     now = () => new Date(),
     random = Math.random,
     fetchImpl = globalThis.fetch,
+    timezone = undefined,
+    detectTimeZone = detectSystemTimeZone,
     token = null,
     proactiveIntervalMs = 60_000,
     reconnectAfterMs = 24 * 60 * 60 * 1000,
@@ -366,11 +780,13 @@ export class LocalCompanionHost {
     if (typeof now !== 'function') throw new TypeError('now must be a function');
     if (typeof random !== 'function') throw new TypeError('random must be a function');
     if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
+    if (typeof detectTimeZone !== 'function') throw new TypeError('detectTimeZone must be a function');
     this.#now = now;
     this.#random = random;
     this.#fetchImpl = fetchImpl;
     this.#stateDir = resolve(stateDir);
     this.#envPath = envPath ?? join(root, '.env');
+    this.#envPathProvided = envPath !== null;
     this.#environment = environment
       ? { ...environment }
       : readLocalEnvironment(this.#envPath).values;
@@ -396,7 +812,34 @@ export class LocalCompanionHost {
     } catch {
       loaded = null;
     }
-    this.state = normalizeHostState(loaded, this.#environment);
+    let seed = null;
+    if (!loaded) {
+      try {
+        const rawSeed = JSON.parse(readFileSync(join(root, 'host-settings.json'), 'utf8'));
+        if (isPlainObject(rawSeed)) seed = rawSeed;
+      } catch { seed = null; }
+    }
+    let defaultTimeZone = null;
+    let defaultTimeZoneSource = null;
+    if (timezone === undefined) {
+      const seedTimeZone = normalizeTimeZone(seed?.timezone);
+      if (seedTimeZone) {
+        defaultTimeZone = seedTimeZone;
+        defaultTimeZoneSource = 'installer';
+      } else {
+        defaultTimeZone = normalizeTimeZone(detectTimeZone());
+        defaultTimeZoneSource = defaultTimeZone ? 'detected' : null;
+      }
+    } else if (timezone !== null) {
+      defaultTimeZone = normalizeTimeZone(timezone);
+      if (defaultTimeZone === null) throw new TypeError('timezone must be a valid IANA timezone');
+      defaultTimeZoneSource = 'user';
+    }
+    this.state = normalizeHostState(loaded, this.#environment, {
+      timezone: defaultTimeZone,
+      timezoneSource: defaultTimeZoneSource,
+      quietHours: seed?.quietHours,
+    });
     this.state.settings.requests = {
       sleep: { enabled: this.state.settings.requests?.sleep?.enabled !== false },
       daily: { enabled: this.state.settings.requests?.daily?.enabled !== false },
@@ -421,6 +864,7 @@ export class LocalCompanionHost {
       this.requestTracker.setEnabled(scene, this.state.settings.requests[scene].enabled);
     }
     this.companion = this.#buildCompanion();
+    this.#lifeLoop = this.#buildLifeLoop(this.state.lifeLoop);
     this.#initialized = true;
     this.save();
   }
@@ -449,11 +893,121 @@ export class LocalCompanionHost {
   }
 
   #scheduleConfig() {
-    const windows = this.persona?.schedule?.activeWindows ?? [];
-    if (windows.length > 0) {
-      return { windows: windows.map((window) => ({ start: window.start, end: window.end })), skipChance: 0 };
+    const wake = this.state.settings.life.wake;
+    return {
+      windows: wake.windows.map((window) => ({ start: window.start, end: window.end })),
+      skipChance: wake.skipChance,
+      timezone: this.state.settings.timezone,
+    };
+  }
+
+  #lifePolicies() {
+    const life = this.state.settings.life;
+    const minute = 60 * 1000;
+    const hour = 60 * minute;
+    const day = 24 * hour;
+    return {
+      timezone: this.state.settings.timezone,
+      sharePolicy: {
+        threshold: life.share.threshold,
+        recordThreshold: life.share.recordThreshold,
+        topicCooldownMs: life.share.topicCooldownDays * day,
+      },
+      wakePolicy: {
+        windows: life.wake.windows.map((window) => ({ start: window.start, end: window.end })),
+        skipChance: life.wake.skipChance,
+        maxWakesPerWindow: life.wake.maxWakesPerWindow,
+        maxWakesPerDay: life.wake.maxWakesPerDay,
+        avoidTopOfHourMinutes: life.wake.avoidTopOfHourMinutes,
+      },
+      fetchLimits: life.fetch,
+      appointmentPolicy: {
+        maxPending: life.appointments.maxPending,
+        minIntervalMs: life.appointments.minIntervalMinutes * minute,
+      },
+      writeLimits: {
+        dailyPlatformPostLimit: life.writes.dailyPlatformPostLimit,
+        dailyTotalPostLimit: life.writes.dailyTotalPostLimit,
+      },
+      memoryPolicy: {
+        types: {
+          shortTerm: {
+            retentionDays: life.memory.shortTermRetentionDays,
+            maxRecall: life.memory.shortTermMaxRecall,
+          },
+          longTerm: {
+            retentionDays: null,
+            maxEntries: life.memory.longTermMaxEntries,
+            maxRecall: life.memory.longTermMaxRecall,
+          },
+          diary: {
+            retentionDays: life.memory.diaryRetentionDays,
+            maxRecall: life.memory.diaryMaxRecall,
+          },
+        },
+      },
+      proactivePolicy: {
+        quietHours: { start: life.proactive.quietStart, end: life.proactive.quietEnd },
+        dailyLimit: life.proactive.dailyLimit,
+        minIntervalMs: life.proactive.minIntervalMinutes === null
+          ? null : life.proactive.minIntervalMinutes * minute,
+        cooldownMs: life.proactive.cooldownMinutes === null
+          ? null : life.proactive.cooldownMinutes * minute,
+        longSilenceMs: life.proactive.longSilenceHours * hour,
+        ignoreAfterMs: life.proactive.ignoreAfterHours * hour,
+      },
+    };
+  }
+
+  async #handleXRefreshToken(token) {
+    if (typeof token !== 'string' || token.trim() === '') {
+      throw new TypeError('X refresh token must be a non-empty string');
     }
-    return { skipChance: 0 };
+    const value = token.trim();
+    this.#environment.X_REFRESH_TOKEN = value;
+    if (this.#envPath && (this.#envPathProvided || existsSync(this.#envPath))) {
+      await writeLocalEnvironmentValuesQueued(this.#envPath, [['X_REFRESH_TOKEN', value]]);
+    }
+  }
+
+  #writePolicy() {
+    return resolveWritePolicy({
+      controlState: this.state.writeControl,
+      config: { write: { enabled: true, mode: this.state.settings.writeMode } },
+    });
+  }
+
+  // What the core adapters are allowed to do, derived from local settings and
+  // whether the matching credential exists. Platforms without credentials
+  // stay disabled, so no adapter is constructed and nothing is written.
+  #platformConfig() {
+    const credentials = this.#platformCredentials();
+    const platforms = this.state.settings.platforms;
+    const youtubeEnabled = Boolean(credentials.youtubeApiKey || credentials.youtubeAccessToken
+      || (credentials.youtubeClientId && credentials.youtubeClientSecret && credentials.youtubeRefreshToken));
+    const xBudget = Number(platforms.xDailyBudgetUsd) || 0;
+    const xEnabled = xBudget > 0 && Boolean(credentials.xBearerToken
+      || (credentials.xClientId && credentials.xClientSecret && credentials.xRefreshToken));
+    const metaToken = (specific) => Boolean(credentials[specific] || credentials.metaAccessToken);
+    const youtube = this.state.settings.life.fetch.youtube;
+    return {
+      youtube: {
+        enabled: youtubeEnabled,
+        dailyUnitLimit: youtube.dailyUnitLimit,
+        dailySearchLimit: youtube.dailySearchLimit,
+      },
+      x: {
+        enabled: xEnabled,
+        dailyBudgetUsd: xBudget,
+        ownedReadsOnly: false,
+        writeCostsUsd: { ...X_WRITE_COST_USD, ...(platforms.xWriteCostsUsd ?? {}) },
+      },
+      meta: {
+        facebookPage: metaToken('metaFacebookPageToken'),
+        instagramProfessional: metaToken('metaInstagramAccessToken'),
+        threads: metaToken('metaThreadsAccessToken'),
+      },
+    };
   }
 
   #buildCompanion() {
@@ -462,11 +1016,13 @@ export class LocalCompanionHost {
     if (settings.provider && settings.provider !== 'local' && this.#environment.MODEL_API_KEY) {
       credentials.modelApiKey = this.#environment.MODEL_API_KEY;
     }
+    const policy = this.#writePolicy();
     const common = {
       config: {
-        youtube: { enabled: false },
-        x: { enabled: false },
-        meta: { facebookPage: false, instagramProfessional: false, threads: false },
+        readOnly: !policy.enabled,
+        allowWrite: policy.enabled,
+        write: { enabled: policy.enabled, mode: settings.writeMode },
+        ...this.#platformConfig(),
         schedule: this.#scheduleConfig(),
       },
       credentials,
@@ -475,6 +1031,12 @@ export class LocalCompanionHost {
       random: this.#random,
       stateDir: join(this.#stateDir, 'core'),
       persona: this.persona,
+      onXRefreshToken: (token) => this.#handleXRefreshToken(token),
+      beforeWriteDispatch: () => {
+        if (this.state.sleep.sleeping) {
+          throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
+        }
+      },
     };
     let companion;
     try {
@@ -488,7 +1050,74 @@ export class LocalCompanionHost {
     return companion;
   }
 
+  #buildLifeLoop(restoreState = null, preferSettings = false) {
+    const settings = this.state.settings;
+    const loop = new LifeLoop({
+      safetyGate: this.companion.safetyGate,
+      now: this.#now,
+      random: this.#random,
+      writeMode: settings.writeMode,
+      ...this.#lifePolicies(),
+      onChange: () => { if (this.#initialized) this.save(); },
+    });
+    let restored = false;
+    if (restoreState) {
+      try {
+        loop.restore(restoreState);
+        restored = true;
+      } catch {
+        restored = false;
+      }
+    }
+    if (restored && !preferSettings) {
+      // The snapshot is authoritative for the life-loop state; mirror its
+      // values back into host settings so both files agree after migration.
+      settings.proactiveFrequency = loop.proactive.frequency;
+      settings.writeMode = loop.writeMode;
+      settings.taste = normalizeTaste(loop.taste.settings);
+      const push = loop.pushSettings;
+      settings.push = normalizePush({
+        browserNotification: push.browserNotification,
+        emailAddress: push.email?.address ?? settings.push.emailAddress ?? null,
+        webhookUrl: push.webhook?.url ?? settings.push.webhookUrl ?? null,
+      });
+      settings.life.recall = {
+        shortTerm: loop.memory.recallEnabled('shortTerm'),
+        longTerm: loop.memory.recallEnabled('longTerm'),
+        diary: loop.memory.recallEnabled('diary'),
+      };
+    }
+    loop.proactive.setFrequency(settings.proactiveFrequency);
+    loop.setWriteMode(settings.writeMode);
+    loop.taste.update(settings.taste);
+    const pushPatch = {
+      browserNotification: settings.push.browserNotification,
+      channel: settings.push.browserNotification ? 'browser-notification' : 'local-page',
+      ...(settings.push.browserNotification ? { userConfirmed: true } : {}),
+      email: { enabled: false, address: settings.push.emailAddress },
+      webhook: { enabled: false, url: settings.push.webhookUrl },
+    };
+    loop.updatePushSettings(pushPatch);
+    for (const type of ['shortTerm', 'longTerm', 'diary']) {
+      loop.setRecallEnabled(type, settings.life.recall[type] === true);
+    }
+    return loop;
+  }
+
+  // Rebuild the core companion (after settings, credentials or write-control
+  // changes) while keeping the life loop state across the swap.
+  #reloadCompanion(lifeSnapshot = null, { preferSettings = false } = {}) {
+    const snapshot = lifeSnapshot ?? this.#lifeLoop?.snapshot() ?? this.state.lifeLoop;
+    this.companion = this.#buildCompanion();
+    this.#lifeLoop = this.#buildLifeLoop(snapshot, preferSettings);
+  }
+
   #appendMessage(role, text, kind = null) {
+    // A proactive or otherwise interleaved companion message breaks the
+    // immediate-next-sentence link, so drop any quiet-hours candidate.
+    if (role === 'companion' && kind !== 'quiet-hours-proposal') {
+      this.#clearQuietHoursCandidate();
+    }
     const at = this.#now().toISOString();
     const message = {
       id: `msg-${this.state.nextMessageId}`,
@@ -503,6 +1132,10 @@ export class LocalCompanionHost {
       this.state.messages.splice(0, this.state.messages.length - MAX_MESSAGES);
     }
     return message;
+  }
+
+  #clearQuietHoursCandidate() {
+    this.state.pendingQuietHours = null;
   }
 
   #appendDiary(kind, text) {
@@ -527,7 +1160,12 @@ export class LocalCompanionHost {
   save() {
     if (!this.#stateStore) return false;
     this.state.requests = this.requestTracker.snapshot();
-    this.#stateStore.save(this.state);
+    try {
+      if (this.#lifeLoop) this.state.lifeLoop = this.#lifeLoop.snapshot();
+    } catch { /* keep the last valid life snapshot */ }
+    // Keep the candidate in memory for the immediate next sentence only; the
+    // state file never persists it.
+    this.#stateStore.save({ ...this.state, pendingQuietHours: null });
     try { this.companion?.saveState?.(); } catch { /* core state is saved on its own mutations */ }
     return true;
   }
@@ -556,6 +1194,12 @@ export class LocalCompanionHost {
       this.#appendMessage('companion', request.line, 'sleep-request');
     }
     this.#appendDiary('sleep', request ? `${farewell} / ${request.line}` : farewell);
+    try {
+      if (this.#lifeLoop) {
+        this.#lifeLoop.setSleepState({ sleeping: true, quotaExhausted: reason === 'quota' });
+      }
+    } catch { /* sleep state sync is best effort */ }
+    try { if (this.#lifeLoop) this.#writeBedtimeDiary(now, '模型休息前寫下今天'); } catch { /* diary best effort */ }
     this.state.stats.sleeps += 1;
     this.state.stats.modelFailures += 1;
     this.save();
@@ -574,12 +1218,31 @@ export class LocalCompanionHost {
         return { woke: false, message: '角色正在睡覺，現在沒有回覆。' };
       }
     }
+    const sleepState = this.state.sleep;
+    const sleepSince = sleepState.since;
+    const sleepReason = sleepState.reason;
+    const probeInterrupted = () => {
+      if (!this.state.sleep.sleeping) {
+        this.save();
+        return { woke: false, alreadyAwake: true };
+      }
+      if (this.state.sleep !== sleepState || this.state.sleep.since !== sleepSince
+          || this.state.sleep.reason !== sleepReason) {
+        this.save();
+        return { woke: false, message: '睡眠狀態在探測期間已改變，這次不叫醒。' };
+      }
+      return null;
+    };
     this.state.sleep.lastProbeAt = at.toISOString();
     try {
       const response = await this.companion.model.generate('請只回覆：我在。');
+      const interrupted = probeInterrupted();
+      if (interrupted) return interrupted;
       const text = extractModelText(this.companion.model.provider, response).trim();
       if (!text) throw new Error('model probe returned no text');
     } catch {
+      const interrupted = probeInterrupted();
+      if (interrupted) return interrupted;
       this.save();
       return { woke: false, message: '模型還是連不上，角色繼續睡。' };
     }
@@ -588,6 +1251,7 @@ export class LocalCompanionHost {
     };
     this.#appendMessage('companion', WAKE_GREETING, 'wake-greeting');
     this.#appendDiary('wake', WAKE_GREETING);
+    try { this.#lifeLoop?.setSleepState({ sleeping: false }); } catch { /* best effort */ }
     this.state.stats.wakes += 1;
     this.save();
     return { woke: true, message: '角色醒了。' };
@@ -621,6 +1285,27 @@ export class LocalCompanionHost {
     return lines.join('\n');
   }
 
+  #recallPrompt() {
+    try {
+      const recalled = this.#lifeLoop.recall();
+      const lines = [];
+      for (const type of ['shortTerm', 'longTerm', 'diary']) {
+        for (const entry of recalled[type] ?? []) {
+          if (lines.length >= 10) break;
+          try {
+            const safe = this.companion.safetyGate.assertSafeText(String(entry.text).slice(0, 200));
+            if (safe.trim() !== '') lines.push(`- ${safe.trim()}`);
+          } catch { /* skip unsafe recalled text */ }
+        }
+        if (lines.length >= 10) break;
+      }
+      if (lines.length === 0) return '';
+      return `以下是記得的片段（只在相關時使用，不要逐字念出）：\n${lines.join('\n')}`;
+    } catch {
+      return '';
+    }
+  }
+
   async #generateReply() {
     if (!this.companion.model) {
       return {
@@ -631,7 +1316,8 @@ export class LocalCompanionHost {
           : '尚未設定模型。請在上方選擇本機模型或雲端模型，儲存後再聊天。',
       };
     }
-    const prompt = `${this.#personaPrompt()}\n\n以下是最近的對話：\n${this.#recentPrompt()}\n\n請只輸出你要對使用者說的下一個回覆。`;
+    const recall = this.#recallPrompt();
+    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt()}\n\n請只輸出你要對使用者說的下一個回覆。`;
     try {
       const response = await this.companion.model.generate(prompt);
       const text = extractModelText(this.companion.model.provider, response).trim();
@@ -646,17 +1332,63 @@ export class LocalCompanionHost {
     }
   }
 
-  async #generateProactive(reason) {
-    if (!this.companion.model) return PROACTIVE_FALLBACK[reason] ?? PROACTIVE_FALLBACK.share;
-    const reasonText = reason === 'reconnect'
-      ? '使用者已經很久沒有出現，請主動關心他，但不要責怪、不要洗版。'
-      : '你突然想到使用者，請主動分享一句簡短的話。';
-    const prompt = `${this.#personaPrompt()}\n\n${reasonText}\n請只輸出你要主動留給使用者的一句話，不要提到模型、額度、付費或訂閱。`;
-    const response = await this.companion.model.generate(prompt);
-    const text = extractModelText(this.companion.model.provider, response).trim();
-    if (!text) throw new Error('model returned no text');
-    this.companion.safetyGate.assertSafeText(text);
-    return text;
+  async #handleQuietHoursChat(text, at) {
+    const current = {
+      start: this.state.settings.life.proactive.quietStart,
+      end: this.state.settings.life.proactive.quietEnd,
+    };
+    const pending = this.state.pendingQuietHours;
+    if (pending) {
+      const reply = parseQuietHoursReply(text);
+      if (reply === 'agree') {
+        const { start, end } = pending;
+        await this.updateSettings(
+          { life: { proactive: { quietStart: start, quietEnd: end } } },
+          { now: at },
+        );
+        this.state.pendingQuietHours = null;
+        const line = quietHoursUpdatedMessage(start, end);
+        this.#appendMessage('companion', line, 'quiet-hours-updated');
+        return { notice: line };
+      }
+      // A candidate is only valid for the immediate next sentence. Any other
+      // reply drops it; a new fixed pattern below can still write directly.
+      this.state.pendingQuietHours = null;
+      if (reply === 'deny') {
+        const line = quietHoursKeptMessage(current.start, current.end);
+        this.#appendMessage('companion', line, 'quiet-hours-kept');
+        return { notice: line };
+      }
+      if (reply === 'clarify') {
+        const line = quietHoursPendingClarificationMessage();
+        this.#appendMessage('companion', line, 'quiet-hours-clarify');
+        return { notice: line };
+      }
+    }
+    const request = parseQuietHoursRequest(text, current);
+    if (request.status === 'clear') {
+      if (request.start === current.start && request.end === current.end) {
+        this.state.pendingQuietHours = null;
+        const line = `現在安靜時段已經是${formatQuietHoursRange(current.start, current.end)}，不用改。`;
+        this.#appendMessage('companion', line, 'quiet-hours-same');
+        return { notice: line };
+      }
+      await this.updateSettings(
+        { life: { proactive: { quietStart: request.start, quietEnd: request.end } } },
+        { now: at },
+      );
+      this.state.pendingQuietHours = null;
+      const line = quietHoursUpdatedMessage(request.start, request.end);
+      this.#appendMessage('companion', line, 'quiet-hours-updated');
+      return { notice: line };
+    }
+    if (request.status === 'unclear') {
+      this.state.pendingQuietHours = null;
+      const line = quietHoursClarificationMessage();
+      this.#appendMessage('companion', line, 'quiet-hours-clarify');
+      return { notice: line };
+    }
+    return null;
   }
 
   async chat(input, { now = this.#now() } = {}) {
@@ -666,6 +1398,9 @@ export class LocalCompanionHost {
     try {
       this.companion.safetyGate.assertSafeText(text);
     } catch {
+      // A blocked message is still a reply to any pending candidate; the
+      // candidate only survives the immediate next sentence.
+      this.#clearQuietHoursCandidate();
       return {
         notice: '這句話裡有像密碼或金鑰的內容，我不會送出。',
         state: this.snapshot(),
@@ -676,6 +1411,47 @@ export class LocalCompanionHost {
     this.state.proactive.lastUserAt = at.toISOString();
     this.state.stats.chats += 1;
     this.companion.shareDesire.observe(0.35);
+    try {
+      const lastShare = this.state.lastShare;
+      if (lastShare) {
+        const sharedAt = Date.parse(lastShare.at);
+        if (!Number.isFinite(sharedAt) || at.getTime() - sharedAt > 24 * 60 * 60 * 1000) {
+          this.state.lastShare = null;
+        } else {
+          let response = null;
+          if (/不喜歡|討厭|不愛|不想要|別再|沒興趣/.test(text)) response = 'dislike';
+          else if (/喜歡|愛|讚|不錯|好看|有趣|謝謝|謝啦/.test(text)) response = 'like';
+          if (response) {
+            this.#lifeLoop.noteUserResponse({
+              response,
+              item: {
+                platform: lastShare.platform,
+                id: lastShare.id,
+                title: lastShare.title,
+                url: lastShare.url,
+              },
+              at,
+            });
+            try {
+              this.#lifeLoop.markInteracted({
+                platform: lastShare.platform, id: lastShare.id, title: lastShare.title, at,
+              });
+            } catch { /* share item may lack a usable id */ }
+            this.state.lastShare = null;
+          }
+        }
+      }
+    } catch { /* share feedback must never block chat */ }
+    try {
+      this.#lifeLoop.noteUserInteraction({ at });
+      this.#lifeLoop.remember({
+        type: 'shortTerm',
+        text: `使用者說：${text.slice(0, 200)}`,
+        source: { platform: 'local', id: `chat:${at.toISOString()}`, observedAt: at },
+        at,
+      });
+      this.#lifeLoop.summarizePreferences({ at });
+    } catch { /* life-loop bookkeeping must never block chat */ }
     for (const scene of ['sleep', 'daily']) {
       if (this.requestTracker.isPending(scene)) {
         this.requestTracker.recordReply(scene, { refused: isRefusalText(text), now: at });
@@ -684,6 +1460,8 @@ export class LocalCompanionHost {
 
     let notice = null;
     if (this.state.sleep.sleeping) {
+      // Sleeping breaks the immediate-next-sentence link for any candidate.
+      this.#clearQuietHoursCandidate();
       if (this.#autoWakeOnChat) {
         const last = this.state.sleep.lastProbeAt ? Date.parse(this.state.sleep.lastProbeAt) : 0;
         if (at.getTime() - last >= this.#wakeProbeMinIntervalMs) {
@@ -699,6 +1477,12 @@ export class LocalCompanionHost {
         this.save();
         return { sleeping: true, notice, state: this.snapshot() };
       }
+    }
+
+    const quietReply = await this.#handleQuietHoursChat(text, at);
+    if (quietReply) {
+      this.save();
+      return { notice: quietReply.notice, state: this.snapshot() };
     }
 
     const reply = await this.#generateReply();
@@ -736,74 +1520,772 @@ export class LocalCompanionHost {
   }
 
   async tickProactive(options = {}) {
-    if (this.#proactiveInFlight) return null;
-    const run = this.#runTickProactive(options);
-    this.#proactiveInFlight = run;
+    // Proactive contact is governed by the core ProactivePolicy inside the
+    // life loop; the legacy standalone runner is gone so there is one path.
+    return this.tickLife(options);
+  }
+
+  // ---- write disclosure and one-click control ---------------------------
+  async controlWrites(action, { confirmNotice = false, now = this.#now() } = {}) {
+    if (!WRITE_CONTROL_ACTIONS.includes(action)) {
+      throw new TypeError(`action must be one of: ${WRITE_CONTROL_ACTIONS.join(', ')}`);
+    }
+    const at = toDate(now, 'now');
+    const previous = { ...this.state.writeControl };
+    let next = previous;
+    if (action === 'enable') {
+      if (confirmNotice !== true) {
+        throw new Error('blocked: re-enabling writes requires confirming the disclosure was read');
+      }
+      if (!next.noticeAcknowledged) next = applyWriteControlAction(next, 'acknowledge-notice', { now: at });
+      next = applyWriteControlAction(next, 'enable', { now: at });
+    } else {
+      next = applyWriteControlAction(next, action, { now: at });
+    }
+    this.state.writeControl = { ...next };
     try {
-      return await run;
-    } finally {
-      if (this.#proactiveInFlight === run) this.#proactiveInFlight = null;
+      this.#reloadCompanion();
+    } catch (error) {
+      this.state.writeControl = previous;
+      this.#reloadCompanion();
+      throw error;
+    }
+    this.save();
+    const messages = {
+      'one-click-disable': '平台寫入已關閉，設定已保存；重新啟動後仍會保持關閉。',
+      'acknowledge-notice': '已記錄你看過平台寫入告知。',
+      enable: '平台寫入已重新開啟，請確認模式與各平台憑據。',
+    };
+    return { message: messages[action], state: this.snapshot() };
+  }
+
+  #draftView(record) {
+    const meta = this.state.pendingMeta[record.id] ?? {};
+    return { ...record, title: meta.title ?? null, url: meta.url ?? null, whyShare: meta.whyShare ?? null };
+  }
+
+  async confirmDraft(id, { now = this.#now() } = {}) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    const at = toDate(now, 'now');
+    if (this.state.sleep.sleeping) {
+      throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
+    }
+    const meta = this.state.pendingMeta[id] ?? null;
+    const result = await this.companion.writes.confirm(id);
+    const sleepingAfter = this.state.sleep.sleeping === true;
+    if (sleepingAfter && result?.status === 'pending') {
+      this.save();
+      throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
+    }
+    delete this.state.pendingMeta[id];
+    if (meta && (result?.status === 'pending' || result?.status === 'sent')) {
+      try {
+        const platform = meta.platform ?? result.platform;
+        const title = meta.title
+          || (typeof result.text === 'string' && result.text.trim() !== '' ? result.text.trim().slice(0, 120) : '平台貼文');
+        this.#lifeLoop.recordPostOutcome({
+          platform,
+          title,
+          url: meta.url ?? null,
+          status: result.status,
+          remoteId: result.remoteId ?? null,
+          at,
+        });
+      } catch { /* outcome memory must never block draft confirmation */ }
+    }
+    if (result?.status === 'unknown') {
+      this.#appendDiary('write', '平台發文結果不明，已標記；不會自動重發。');
+    }
+    let message = '草稿已送出確認。';
+    if (sleepingAfter && result?.status === 'sent') {
+      message = '平台已接受送出，但送出期間角色已入睡；貼文已實際送出，不會重送。';
+      this.#appendDiary('write', '送出期間角色已入睡，但平台已接受貼文；已標記為已送出，不會重送。');
+    }
+    this.save();
+    return {
+      message,
+      record: result,
+      sleeping: sleepingAfter,
+      sentDuringSleep: sleepingAfter && result?.status === 'sent',
+      state: this.snapshot(),
+    };
+  }
+
+  discardDraft(id, { now = this.#now() } = {}) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    toDate(now, 'now');
+    const result = this.companion.writes.discard(id);
+    delete this.state.pendingMeta[id];
+    this.save();
+    return { message: '草稿已取消。', record: result, state: this.snapshot() };
+  }
+
+  resolveUnknownDraft(id, { resolution, remoteId = null } = {}) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    const result = this.companion.writes.resolveUnknown(id, { resolution, remoteId });
+    this.save();
+    return { message: '已記錄人工核對結果。', record: result, state: this.snapshot() };
+  }
+
+  // ---- life loop: fetch, share, post, push ------------------------------
+  #recordPush({ at, summary, channel = 'local-page', browserNotification = false, kind = null }) {
+    let safeSummary;
+    try {
+      safeSummary = this.companion.safetyGate.assertSafeText(String(summary).slice(0, 300));
+    } catch {
+      safeSummary = '有一則新通知。';
+    }
+    const useBrowser = browserNotification === true && channel === 'browser-notification';
+    this.state.lastPush = {
+      at: toDate(at, 'at').toISOString(),
+      summary: safeSummary,
+      channel: useBrowser ? 'browser-notification' : 'local-page',
+      browserNotification: useBrowser,
+      kind,
+    };
+    return this.state.lastPush;
+  }
+
+  #writeBedtimeDiary(at, note = null) {
+    const when = toDate(at, 'at');
+    const footprint = this.#lifeLoop.todayFootprint(when);
+    const seenCount = footprint.seen?.length ?? 0;
+    const thoughtCount = footprint.thoughts?.length ?? 0;
+    const appointments = footprint.appointments ?? [];
+    const doneCount = appointments.filter((entry) => entry.status === 'done').length;
+    const skippedCount = appointments.filter((entry) => entry.status === 'skipped').length;
+    const parts = [`今天看到 ${seenCount} 則內容，留下 ${thoughtCount} 句想說的話`];
+    if (appointments.length > 0) parts.push(`預約完成 ${doneCount} 件、跳過 ${skippedCount} 件`);
+    if (note) parts.push(note);
+    const text = `${parts.join('；')}。`;
+    this.#lifeLoop.writeDiary({ text, at: when });
+    this.#appendDiary('life-diary', text);
+    return text;
+  }
+
+  #readFailureItem(platform, index, error) {
+    let reason = '平台讀取失敗';
+    try {
+      reason = `平台讀取失敗：${this.companion.safetyGate.assertSafeText(String(error?.message ?? 'unknown').slice(0, 160))}`;
+    } catch { /* keep generic reason */ }
+    return {
+      platform,
+      id: `read-error-${platform}-${index}`,
+      title: '平台讀取失敗',
+      readError: reason,
+    };
+  }
+
+  #youtubeItems(response, { tracked = false, search = false } = {}) {
+    const items = Array.isArray(response?.items) ? response.items : [];
+    const mapped = [];
+    for (const entry of items) {
+      const videoId = entry?.id?.videoId ?? entry?.contentDetails?.upload?.videoId
+        ?? entry?.snippet?.resourceId?.videoId;
+      if (typeof videoId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(videoId)) continue;
+      const snippet = entry?.snippet ?? {};
+      mapped.push({
+        platform: 'youtube',
+        id: videoId,
+        title: typeof snippet.title === 'string' && snippet.title.trim() !== '' ? snippet.title : `YouTube 影片 ${videoId}`,
+        description: typeof snippet.description === 'string' ? snippet.description : null,
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+        publishedAt: snippet.publishedAt ?? null,
+        account: snippet.channelTitle ?? snippet.videoOwnerChannelTitle ?? null,
+        captionsObtained: false,
+        limitedReason: 'captions-unavailable',
+        tracked,
+        search,
+      });
+    }
+    return mapped;
+  }
+
+  #xItems(response, { tracked = false, search = false } = {}) {
+    const items = Array.isArray(response?.data) ? response.data : [];
+    const mapped = [];
+    for (const entry of items) {
+      if (typeof entry?.id !== 'string' || entry.id === '') continue;
+      mapped.push({
+        platform: 'x',
+        id: entry.id,
+        title: typeof entry.text === 'string' && entry.text.trim() !== ''
+          ? entry.text.trim().slice(0, 200) : `X 貼文 ${entry.id}`,
+        body: typeof entry.text === 'string' ? entry.text : null,
+        url: `https://x.com/i/status/${entry.id}`,
+        publishedAt: entry.created_at ?? null,
+        account: entry.author_id ?? null,
+        tracked,
+        search,
+      });
+    }
+    return mapped;
+  }
+
+  #youtubeComments(response, max) {
+    const threads = Array.isArray(response?.items) ? response.items : [];
+    const comments = [];
+    for (const thread of threads) {
+      if (comments.length >= max) break;
+      const snippet = thread?.snippet?.topLevelComment?.snippet;
+      const raw = snippet?.textDisplay ?? snippet?.textOriginal;
+      if (typeof raw !== 'string' || raw.trim() === '') continue;
+      let text;
+      try {
+        text = this.companion.safetyGate.assertSafeText(raw.trim());
+      } catch { continue; }
+      if (typeof text !== 'string' || text.trim() === '') continue;
+      comments.push(text.trim().slice(0, 500));
+    }
+    return comments;
+  }
+
+  async #attachYoutubeComments(items, limits, sleepingNow = () => this.state.sleep.sleeping === true) {
+    if (!this.companion.youtube) return;
+    const maxVideos = limits?.maxVideosWithComments ?? 0;
+    const perVideo = limits?.commentsPerVideoMax ?? 0;
+    if (maxVideos <= 0 || perVideo <= 0) return;
+    const seen = new Set();
+    let attempted = 0;
+    for (const item of items) {
+      if (attempted >= maxVideos) break;
+      if (item?.platform !== 'youtube' || typeof item.id !== 'string' || seen.has(item.id)) continue;
+      seen.add(item.id);
+      attempted += 1;
+      if (sleepingNow()) return;
+      try {
+        const response = await this.companion.youtube.listComments(item.id, perVideo);
+        if (sleepingNow()) return;
+        const comments = this.#youtubeComments(response, perVideo);
+        if (comments.length > 0) item.comments = comments;
+      } catch (error) {
+        if (sleepingNow()) return;
+        if (/quota|daily unit limit|daily search limit|429/i.test(String(error?.message ?? ''))) break;
+        item.commentReadError = '留言讀取失敗';
+        if (!String(item.limitedReason ?? '').includes('comments-read-failed')) {
+          item.limitedReason = item.limitedReason
+            ? `${item.limitedReason};comments-read-failed` : 'comments-read-failed';
+        }
+      }
     }
   }
 
-  async #runTickProactive({ now = this.#now() } = {}) {
-    if (this.state.sleep.sleeping) return null;
-    const at = toDate(now, 'now');
-    if (!this.companion.schedule.isAwake(at)) return null;
-    if (!this.state.proactive.lastUserAt) return null;
-    const lastProactive = this.state.proactive.lastProactiveAt
-      ? Date.parse(this.state.proactive.lastProactiveAt) : 0;
-    if (lastProactive && at.getTime() - lastProactive < this.#proactiveMinGapMs) return null;
-    const lastUser = Date.parse(this.state.proactive.lastUserAt);
-    const silence = at.getTime() - lastUser;
-    let reason = null;
-    if (silence >= this.#reconnectAfterMs
-        && (!lastProactive || at.getTime() - lastProactive >= this.#reconnectCooldownMs)) {
-      reason = 'reconnect';
-    } else if (silence >= this.#shareSilenceMs && this.companion.shareDesire.canShare(at.getTime())) {
-      reason = 'share';
+  async #fetchForWake(at, sleepingNow = () => this.state.sleep.sleeping === true) {
+    const items = [];
+    const config = this.companion.config;
+    const settings = this.state.settings.platforms;
+    const credentials = this.#platformCredentials();
+    const planFor = (platform) => buildFetchPlan({ platform, config, limits: this.state.settings.life.fetch });
+    let failures = 0;
+    const fail = (platform, error) => { items.push(this.#readFailureItem(platform, failures += 1, error)); };
+
+    const youtubePlan = planFor('youtube');
+    if (youtubePlan.allowed && this.companion.youtube) {
+      const limits = youtubePlan.limits;
+      const youtubeItems = [];
+      const keywords = settings.youtubeKeywords.slice(0, limits.searchKeywordsMax);
+      for (const keyword of keywords) {
+        if (sleepingNow()) return items;
+        try {
+          const response = await this.companion.youtube.searchVideos(keyword, limits.resultsPerKeyword);
+          if (sleepingNow()) return items;
+          youtubeItems.push(...this.#youtubeItems(response, { search: true }));
+        } catch (error) {
+          if (sleepingNow()) return items;
+          fail('youtube', error);
+        }
+      }
+      const hasOauth = Boolean(credentials.youtubeAccessToken
+        || (credentials.youtubeClientId && credentials.youtubeClientSecret && credentials.youtubeRefreshToken));
+      if (hasOauth) {
+        if (sleepingNow()) return items;
+        try {
+          const response = await this.companion.youtube.getSubscriptionVideos(limits.subscriptionVideosMax);
+          if (sleepingNow()) return items;
+          youtubeItems.push(...this.#youtubeItems(response, { tracked: true }));
+        } catch (error) {
+          if (sleepingNow()) return items;
+          fail('youtube', error);
+        }
+      }
+      if (sleepingNow()) return items;
+      await this.#attachYoutubeComments(youtubeItems, limits, sleepingNow);
+      if (sleepingNow()) return items;
+      items.push(...youtubeItems);
     }
-    if (!reason) return null;
-    const beforeLastProactive = this.state.proactive.lastProactiveAt;
-    let text;
+
+    if (sleepingNow()) return items;
+    const xPlan = planFor('x');
+    if (xPlan.allowed && this.companion.x) {
+      const limits = xPlan.limits;
+      for (const account of settings.xTrackedAccounts.slice(0, limits.trackedAccountsMax)) {
+        if (sleepingNow()) return items;
+        if (!/^[0-9]{1,30}$/.test(account)) {
+          fail('x', new Error('追蹤帳號需填數字帳號 ID'));
+          continue;
+        }
+        try {
+          const response = await this.companion.x.getUserTimeline(account, 10);
+          if (sleepingNow()) return items;
+          items.push(...this.#xItems(response, { tracked: true }));
+        } catch (error) {
+          if (sleepingNow()) return items;
+          fail('x', error);
+        }
+      }
+      for (const keyword of settings.xKeywords.slice(0, limits.keywordItemsMax)) {
+        if (sleepingNow()) return items;
+        try {
+          const response = await this.companion.x.searchRecent(keyword, 10);
+          if (sleepingNow()) return items;
+          items.push(...this.#xItems(response, { search: true }));
+        } catch (error) {
+          if (sleepingNow()) return items;
+          fail('x', error);
+        }
+      }
+    }
+
+    if (sleepingNow()) return items;
+    const metaPlan = planFor('facebook');
+    if (metaPlan.allowed && this.companion.meta && settings.facebookPageId) {
+      if (sleepingNow()) return items;
+      try {
+        const response = await this.companion.meta.getFacebookPagePosts(settings.facebookPageId, metaPlan.limits.perPlatformMax);
+        if (sleepingNow()) return items;
+        for (const entry of Array.isArray(response?.data) ? response.data : []) {
+          if (typeof entry?.id !== 'string') continue;
+          items.push({
+            platform: 'facebook',
+            id: entry.id,
+            title: typeof entry.message === 'string' && entry.message.trim() !== ''
+              ? entry.message.trim().slice(0, 200) : `Facebook 貼文 ${entry.id}`,
+            body: typeof entry.message === 'string' ? entry.message : null,
+            url: entry.permalink_url ?? `https://www.facebook.com/${settings.facebookPageId}/posts/${entry.id}`,
+            publishedAt: entry.created_time ?? null,
+            account: settings.facebookPageId,
+            tracked: true,
+          });
+        }
+      } catch (error) {
+        if (sleepingNow()) return items;
+        fail('facebook', error);
+      }
+    }
+
+    if (sleepingNow()) return items;
+    const instagramPlan = planFor('instagram');
+    if (instagramPlan.allowed && this.companion.meta && settings.instagramAccountId) {
+      if (sleepingNow()) return items;
+      try {
+        const response = await this.companion.meta.getInstagramMedia(settings.instagramAccountId, instagramPlan.limits.perPlatformMax);
+        if (sleepingNow()) return items;
+        for (const entry of Array.isArray(response?.data) ? response.data : []) {
+          if (typeof entry?.id !== 'string') continue;
+          items.push({
+            platform: 'instagram',
+            id: entry.id,
+            title: typeof entry.caption === 'string' && entry.caption.trim() !== ''
+              ? entry.caption.trim().slice(0, 200) : `Instagram 媒體 ${entry.id}`,
+            body: typeof entry.caption === 'string' ? entry.caption : null,
+            url: entry.permalink ?? 'https://www.instagram.com/',
+            publishedAt: entry.timestamp ?? null,
+            account: settings.instagramAccountId,
+            tracked: true,
+          });
+        }
+      } catch (error) {
+        if (sleepingNow()) return items;
+        fail('instagram', error);
+      }
+    }
+
+    if (sleepingNow()) return items;
+    const threadsPlan = planFor('threads');
+    if (threadsPlan.allowed && this.companion.meta && settings.threadsAccountId) {
+      if (sleepingNow()) return items;
+      try {
+        const response = await this.companion.meta.getThreadsPosts(settings.threadsAccountId, threadsPlan.limits.perPlatformMax);
+        if (sleepingNow()) return items;
+        for (const entry of Array.isArray(response?.data) ? response.data : []) {
+          if (typeof entry?.id !== 'string') continue;
+          items.push({
+            platform: 'threads',
+            id: entry.id,
+            title: typeof entry.text === 'string' && entry.text.trim() !== ''
+              ? entry.text.trim().slice(0, 200) : `Threads 貼文 ${entry.id}`,
+            body: typeof entry.text === 'string' ? entry.text : null,
+            url: entry.permalink ?? 'https://www.threads.net/',
+            publishedAt: entry.timestamp ?? null,
+            account: settings.threadsAccountId,
+            tracked: true,
+          });
+        }
+      } catch (error) {
+        if (sleepingNow()) return items;
+        fail('threads', error);
+      }
+    }
+    return items;
+  }
+
+  async #syncPost(decision, at) {
+    if (this.state.sleep.sleeping) {
+      this.#appendDiary('write', '角色正在睡覺，未送出平台發文。');
+      return { skipped: 'sleeping' };
+    }
+    const platform = decision.platform;
+    if (platform === 'youtube') {
+      this.#appendDiary('write', 'YouTube 不自動發文；內容只記在窗台足跡。');
+      return { skipped: 'unsupported-platform' };
+    }
+    const preconditions = checkWritePreconditions({
+      platform,
+      config: this.companion.config,
+      credentials: this.#platformCredentials(),
+      controlState: this.state.writeControl,
+    });
+    if (!preconditions.allowed) {
+      this.#appendDiary('write', `平台同步未執行（${preconditions.blockers.join(', ')}）。`);
+      return { skipped: preconditions.blockers };
+    }
+    const limits = { x: 280, threads: 500, instagram: 2200, facebook: 63206 };
+    const limit = limits[platform] ?? 500;
+    const link = decision.url ? ` ${decision.url}` : '';
+    let text = `${decision.title}${link}\n${decision.whyShare}`;
+    if (text.length > limit) text = `${text.slice(0, limit - 1)}…`;
+    const draft = { platform, action: 'post', text };
+    if (platform !== 'x') {
+      const accountId = {
+        facebook: this.state.settings.platforms.facebookPageId,
+        instagram: this.state.settings.platforms.instagramAccountId,
+        threads: this.state.settings.platforms.threadsAccountId,
+      }[platform];
+      if (!accountId) {
+        this.#appendDiary('write', `${platform} 同步未執行（missing-account-id）。`);
+        return { skipped: 'missing-account-id' };
+      }
+      draft.accountId = accountId;
+    }
+    if (platform === 'instagram') {
+      this.#appendDiary('write', 'Instagram 發文需要圖片網址，這則內容沒有，已略過。');
+      return { skipped: 'missing-image-url' };
+    }
     try {
-      text = await this.#generateProactive(reason);
-    } catch (error) {
-      if (/possible secret|blocked:/.test(String(error?.message ?? '')) && !error?.status) return null;
-      this.#enterSleep(classifyModelFailure(error), at);
+      const record = await this.companion.writes.submit(draft, { mode: this.state.settings.writeMode });
+      if (record.status === 'pending') {
+        this.state.pendingMeta[record.id] = {
+          title: decision.title, url: decision.url ?? null, whyShare: decision.whyShare ?? null, platform,
+        };
+      }
+      if (this.state.sleep.sleeping && record.status === 'pending') {
+        this.#appendDiary('write', '角色正在睡覺，未送出平台發文。');
+        this.save();
+        return { skipped: 'sleeping', record };
+      }
+      if (this.state.sleep.sleeping && record.status === 'sent') {
+        try {
+          this.#lifeLoop.recordPostOutcome({
+            platform,
+            title: decision.title,
+            url: decision.url ?? null,
+            status: record.status,
+            remoteId: record.remoteId ?? null,
+            at,
+          });
+        } catch { /* outcome memory must never block posting */ }
+        this.#appendDiary('write', '送出期間角色已入睡，但平台已接受發文；已標記為已送出，不會重送。');
+        this.save();
+        return { skipped: 'sleeping-after-send', sentDuringSleep: true, record };
+      }
+      if (record.status === 'pending' || record.status === 'sent') {
+        try {
+          this.#lifeLoop.recordPostOutcome({
+            platform,
+            title: decision.title,
+            url: decision.url ?? null,
+            status: record.status,
+            remoteId: record.remoteId ?? null,
+            at,
+          });
+        } catch { /* outcome memory must never block posting */ }
+      }
+      if (record.status === 'failed') {
+        this.#appendDiary('write', '平台發文失敗，未送出；不會自動重試。');
+      }
+      if (record.status === 'unknown') {
+        this.#appendDiary('write', '平台發文結果不明，已標記；不會自動重發。');
+      }
       this.save();
-      return { sleeping: true };
+      return { record };
+    } catch (error) {
+      let reason = '平台同步失敗';
+      try { reason = `平台同步失敗：${this.companion.safetyGate.assertSafeText(String(error?.message ?? '').slice(0, 160))}`; } catch { /* generic */ }
+      this.#appendDiary('write', reason);
+      return { failed: reason };
     }
-    // Re-check state after the model await: sleep may have started, another
-    // path may have posted, or the active window may have ended.
+  }
+
+  async #handleDecision(decision, at) {
     if (this.state.sleep.sleeping) return null;
-    if (this.state.proactive.lastProactiveAt !== beforeLastProactive) return null;
-    const currentNow = this.#now();
-    const recheckAt = currentNow instanceof Date && currentNow.getTime() > at.getTime()
-      ? currentNow : at;
-    if (!this.companion.schedule.isAwake(recheckAt)) return null;
-    const latestLast = this.state.proactive.lastProactiveAt
-      ? Date.parse(this.state.proactive.lastProactiveAt) : 0;
-    if (latestLast && recheckAt.getTime() - latestLast < this.#proactiveMinGapMs) return null;
-    this.#appendMessage('companion', text, `proactive-${reason}`);
-    this.state.proactive.lastProactiveAt = at.toISOString();
-    this.state.proactive.lastReason = reason;
-    if (this.companion.shareDesire.canShare(at.getTime())) {
-      this.companion.shareDesire.markShared(at.getTime());
+    if (decision.action === 'share') {
+      const text = decision.share.localChatMessage;
+      this.#appendMessage('companion', text, 'life-share');
+      this.#recordPush({
+        at, summary: decision.push.summary, channel: decision.push.channel,
+        browserNotification: this.#lifeLoop.pushSettings.browserNotification, kind: 'share',
+      });
+      this.state.lastShare = {
+        platform: decision.platform,
+        id: decision.id,
+        title: decision.title,
+        url: decision.url ?? null,
+        at: toDate(at, 'at').toISOString(),
+      };
+      return;
     }
-    this.#appendDiary(`proactive-${reason}`, text);
+    if (decision.action === 'post') {
+      if (this.state.sleep.sleeping) return null;
+      const raw = `${decision.title}${decision.url ? ` ${decision.url}` : ''}\n${decision.whyShare ?? ''}`;
+      let text = raw;
+      try { text = this.companion.safetyGate.assertSafeText(raw); } catch { /* keep generic */ }
+      this.#appendMessage('companion', text, 'life-share');
+      this.#recordPush({
+        at, summary: `分享一則${decision.platform}內容：${decision.title}`,
+        channel: this.#lifeLoop.pushSettings.channel,
+        browserNotification: this.#lifeLoop.pushSettings.browserNotification, kind: 'share',
+      });
+      await this.#syncPost(decision, at);
+    }
+  }
+
+  async tickLife({ now = this.#now(), random = null } = {}) {
+    if (this.#lifeInFlight) return null;
+    const run = this.#runTickLife({ now, random });
+    this.#lifeInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.#lifeInFlight === run) this.#lifeInFlight = null;
+    }
+  }
+
+  async #runTickLife({ now = this.#now(), random = null } = {}) {
+    const at = toDate(now, 'now');
+    const summary = { at: at.toISOString(), woke: false, items: 0, decisions: 0, organized: null };
+    const sleepingNow = () => this.state.sleep.sleeping === true;
+    const syncSleep = () => {
+      this.#lifeLoop.setSleepState({
+        sleeping: true, quotaExhausted: this.state.sleep.reason === 'quota',
+      });
+    };
+    const haltIfSleeping = () => {
+      if (!sleepingNow()) return false;
+      syncSleep();
+      this.save();
+      summary.sleeping = true;
+      return true;
+    };
+    const currentAt = () => {
+      try {
+        const candidate = toDate(this.#now(), 'now');
+        return candidate.getTime() > at.getTime() ? candidate : at;
+      } catch {
+        return at;
+      }
+    };
+    const stopOutsideWindow = (wake, current) => {
+      if (this.#lifeLoop.schedule.windowKey(current) === wake.windowKey) return false;
+      summary.stopped = 'outside-window';
+      this.save();
+      return true;
+    };
+    if (sleepingNow()) {
+      syncSleep();
+      return { ...summary, sleeping: true };
+    }
+    this.#lifeLoop.setSleepState({ sleeping: false });
+
+    // Due appointments run locally only; platform posting is never scheduled.
+    for (const appointment of this.#lifeLoop.dueAppointments(at)) {
+      if (haltIfSleeping()) return summary;
+      try {
+        if (appointment.activity === 'diary') {
+          this.#writeBedtimeDiary(at, appointment.note ?? '預約的日記時間');
+        } else {
+          const contact = this.#lifeLoop.proactiveContact({
+            trigger: 'appointment-due', at,
+            details: { activity: appointment.activity, note: appointment.note ?? '' },
+          });
+          if (contact.localMessage) {
+            this.#appendMessage('companion', contact.localMessage, 'proactive-appointment-due');
+            this.#recordPush({
+              at, summary: contact.push.summary, channel: contact.push.channel,
+              browserNotification: contact.push.browserNotification, kind: 'appointment-due',
+            });
+          }
+          this.#appendDiary('appointment', `完成預約：${appointment.activity}`);
+        }
+        this.#lifeLoop.resolveAppointment(appointment.id, 'done', { at });
+      } catch {
+        try { this.#lifeLoop.resolveAppointment(appointment.id, 'skipped', { at }); } catch { /* ignore */ }
+      }
+    }
+
+    // Long silence: core policy decides whether it is time to reach out.
+    if (haltIfSleeping()) return summary;
+    const silenceNow = currentAt();
+    if (this.state.proactive.lastUserAt) {
+      const silence = silenceNow.getTime() - Date.parse(this.state.proactive.lastUserAt);
+      const longSilenceMs = this.#lifeLoop.policy.proactive.longSilenceMs;
+      if (Number.isFinite(silence) && silence >= longSilenceMs) {
+        const contact = this.#lifeLoop.proactiveContact({
+          trigger: 'long-silence', at: silenceNow, details: { note: '好久沒看到你了，最近還好嗎？' },
+        });
+        if (contact.localMessage) {
+          this.#appendMessage('companion', contact.localMessage, 'proactive-long-silence');
+          this.#recordPush({
+            at: silenceNow, summary: contact.push.summary, channel: contact.push.channel,
+            browserNotification: contact.push.browserNotification, kind: 'long-silence',
+          });
+        }
+      }
+    }
+
+    if (haltIfSleeping()) return summary;
+    const wake = this.#lifeLoop.wake({ at, random: random ?? this.#random });
+    summary.woke = wake.woke;
+    summary.wakeReason = wake.reason ?? null;
+    if (wake.wakeAt !== undefined) summary.wakeAt = wake.wakeAt;
+    if (wake.woke) {
+      this.state.stats.wakesLife = (this.state.stats.wakesLife ?? 0) + 1;
+      if (Array.isArray(wake.actions) && wake.actions.includes('organize')) {
+        try {
+          const organized = this.#lifeLoop.organize({ at });
+          summary.organized = organized.summary;
+        } catch { summary.organized = null; }
+      }
+      const items = await this.#fetchForWake(at, sleepingNow);
+      summary.items = items.length;
+      // Re-check after the network awaits: sleep may have started, so do not
+      // browse, share, post, message or push.
+      if (haltIfSleeping()) return summary;
+      let current = currentAt();
+      if (stopOutsideWindow(wake, current)) return summary;
+      const browseAt = current;
+      const preBrowseContact = this.#lifeLoop.proactive.evaluate({
+        trigger: 'share-threshold', at: browseAt,
+      });
+      const result = this.#lifeLoop.browse(items, { at: browseAt, postIntent: wake.mayPost !== false });
+      summary.decisions = result.decisions.length;
+      for (const decision of result.decisions) {
+        if (haltIfSleeping()) return summary;
+        current = currentAt();
+        if (stopOutsideWindow(wake, current)) return summary;
+        const timeAdvanced = current.getTime() > browseAt.getTime();
+        if (decision.action === 'post') {
+          // browse() evaluates proactive sharing but not quiet hours/cooldown
+          // before an automatic post. Recheck them against the current time.
+          const allowed = timeAdvanced
+            ? this.#lifeLoop.proactive.evaluate({ trigger: 'share-threshold', at: current }).allowed
+            : preBrowseContact.allowed;
+          if (!allowed) {
+            summary.skipped = (summary.skipped ?? 0) + 1;
+            continue;
+          }
+        } else if (decision.action === 'share' && timeAdvanced) {
+          // A share decision already passed the core cooldown check at
+          // browseAt; moving forward can only relax a cooldown. Quiet hours
+          // can newly begin while an earlier await is in flight.
+          const contact = this.#lifeLoop.proactive.evaluate({ trigger: 'share-threshold', at: current });
+          if (contact.reason === 'quiet-hours') {
+            summary.skipped = (summary.skipped ?? 0) + 1;
+            continue;
+          }
+        }
+        await this.#handleDecision(decision, current);
+        if (haltIfSleeping()) return summary;
+      }
+      if (haltIfSleeping()) return summary;
+      const checkInAt = currentAt();
+      if (stopOutsideWindow(wake, checkInAt)) return summary;
+      const checkIn = this.#lifeLoop.proactiveContact({
+        trigger: 'wake-check-in', at: checkInAt, details: { note: '醒來看看，順便跟你打聲招呼。' },
+      });
+      if (checkIn.localMessage) {
+        this.#appendMessage('companion', checkIn.localMessage, 'proactive-wake-check-in');
+        this.#recordPush({
+          at: checkInAt, summary: checkIn.push.summary, channel: checkIn.push.channel,
+          browserNotification: checkIn.push.browserNotification, kind: 'wake-check-in',
+        });
+      }
+    }
+
+    if (haltIfSleeping()) return summary;
+    // Bedtime diary once per quiet-hours night (its own diary source, not a
+    // share diary written earlier in the day).
+    const bedtimeNow = currentAt();
+    const quiet = this.state.settings.life.proactive;
+    const timezone = this.state.settings.timezone;
+    const quietMinute = minuteOfDay(bedtimeNow, timezone);
+    const quietStartMinute = timeToMinutes(quiet.quietStart, 'quietStart');
+    const quietEndMinute = timeToMinutes(quiet.quietEnd, 'quietEnd');
+    if (isMinuteInRange(quietMinute, quietStartMinute, quietEndMinute)) {
+      const today = this.#lifeLoop.todayFootprint(bedtimeNow);
+      const dateKey = localDateKey(bedtimeNow, timezone);
+      const diarySourceId = today.diary?.source?.id ?? null;
+      if (!today.diary || diarySourceId !== `diary:${dateKey}`) {
+        this.#writeBedtimeDiary(bedtimeNow);
+      }
+    }
     this.save();
-    return { text, reason };
+    return summary;
+  }
+
+  async bedtime({ now = this.#now() } = {}) {
+    const at = toDate(now, 'now');
+    const result = this.#lifeLoop.bedtime({ at, quotaExhausted: this.state.sleep.reason === 'quota' });
+    this.#writeBedtimeDiary(at, '睡前日記');
+    this.save();
+    return { result, state: this.snapshot() };
+  }
+
+  windowsillDay(date = null) {
+    const day = this.#lifeLoop.windowsill.day(date);
+    const proactive = this.state.settings.life.proactive;
+    return {
+      day,
+      days: this.#lifeLoop.windowsill.days(),
+      today: this.#lifeLoop.todayFootprint(this.#now()),
+      quietHours: {
+        start: proactive.quietStart,
+        end: proactive.quietEnd,
+        timezone: this.state.settings.timezone ?? null,
+      },
+    };
+  }
+
+  scheduleAppointment({ at, activity, note = null, now = this.#now() } = {}) {
+    const entry = this.#lifeLoop.scheduleAppointment({ at, activity, note, now });
+    this.save();
+    return { message: '已排好本機預約（不排平台發文）。', appointment: entry, state: this.snapshot() };
+  }
+
+  setRecallEnabled(type, enabled) {
+    const result = this.#lifeLoop.setRecallEnabled(type, enabled);
+    this.state.settings.life.recall[type] = result;
+    this.save();
+    return { message: '記憶召回設定已更新。', recall: result, state: this.snapshot() };
   }
 
   async updateSettings(payload, { now = this.#now() } = {}) {
     if (!isPlainObject(payload)) throw new TypeError('設定格式不正確');
     const previous = JSON.parse(JSON.stringify(this.state.settings));
+    const previousPendingQuietHours = this.state.pendingQuietHours
+      ? { ...this.state.pendingQuietHours } : null;
     const previousEnvironment = { ...this.#environment };
-    const settings = { ...this.state.settings, requests: {
-      sleep: { ...this.state.settings.requests.sleep },
-      daily: { ...this.state.settings.requests.daily },
-    } };
+    const lifeSnapshot = this.#lifeLoop.snapshot();
+    const settings = JSON.parse(JSON.stringify(this.state.settings));
     if (payload.provider !== undefined) {
       if (!PROVIDERS.includes(payload.provider)) throw new TypeError('不支援的模型來源');
       settings.provider = payload.provider;
@@ -828,6 +2310,18 @@ export class LocalCompanionHost {
       if (payload.baseUrl === null || payload.baseUrl === '') settings.baseUrl = null;
       else if (typeof payload.baseUrl !== 'string') throw new TypeError('本機模型網址格式不正確');
       else settings.baseUrl = payload.baseUrl.trim();
+    }
+    if (payload.timezone !== undefined) {
+      if (payload.timezone === null || payload.timezone === '') {
+        settings.timezone = null;
+        settings.timezoneSource = null;
+      } else {
+        if (typeof payload.timezone !== 'string') throw new TypeError('時區格式不正確');
+        const normalized = normalizeTimeZone(payload.timezone);
+        if (normalized === null) throw new TypeError('請從清單選擇有效的 IANA 時區');
+        settings.timezone = normalized;
+        settings.timezoneSource = payload.timezoneSource === 'browser' ? 'browser' : 'user';
+      }
     }
     if (settings.provider !== 'local') settings.baseUrl = null;
     if (settings.provider === 'local' && settings.baseUrl) {
@@ -862,6 +2356,128 @@ export class LocalCompanionHost {
         }
       }
     }
+    if (payload.writeMode !== undefined) {
+      if (!['pending', 'auto'].includes(payload.writeMode)) {
+        throw new TypeError('寫入模式只能是 pending 或 auto');
+      }
+      settings.writeMode = payload.writeMode;
+    }
+    if (payload.proactiveFrequency !== undefined) {
+      if (!PROACTIVE_FREQUENCIES.includes(payload.proactiveFrequency)) {
+        throw new TypeError('主動聯繫頻率只能是節制、標準或積極（永遠開啟，不能關閉）');
+      }
+      settings.proactiveFrequency = payload.proactiveFrequency;
+    }
+    if (payload.life !== undefined) {
+      settings.life = normalizeLifeSettings(payload.life, settings.life);
+    }
+    const quietChanged = previous.life.proactive.quietStart !== settings.life.proactive.quietStart
+      || previous.life.proactive.quietEnd !== settings.life.proactive.quietEnd;
+    if (payload.taste !== undefined) {
+      if (!isPlainObject(payload.taste)) throw new TypeError('口味設定格式不正確');
+      for (const key of Object.keys(TASTE_DEFAULTS)) {
+        if (payload.taste[key] !== undefined) {
+          settings.taste[key] = cleanStringList(payload.taste[key], `口味設定 ${key}`);
+        }
+      }
+    }
+    if (payload.push !== undefined) {
+      if (!isPlainObject(payload.push)) throw new TypeError('推送設定格式不正確');
+      if (payload.push.browserNotification !== undefined) {
+        if (typeof payload.push.browserNotification !== 'boolean') throw new TypeError('瀏覽器通知開關格式不正確');
+        if (payload.push.browserNotification === true
+            && payload.push.userConfirmed !== true && previous.push.browserNotification !== true) {
+          throw new Error('blocked: browser system notifications require the user to enable them explicitly');
+        }
+        settings.push.browserNotification = payload.push.browserNotification;
+      }
+      if (payload.push.emailAddress !== undefined) {
+        if (payload.push.emailAddress === null || payload.push.emailAddress === '') {
+          settings.push.emailAddress = null;
+        } else if (typeof payload.push.emailAddress !== 'string'
+            || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.push.emailAddress.trim())) {
+          throw new TypeError('Email 欄位格式不正確（只保留欄位，未實作寄送）');
+        } else {
+          settings.push.emailAddress = payload.push.emailAddress.trim();
+        }
+      }
+      if (payload.push.webhookUrl !== undefined) {
+        if (payload.push.webhookUrl === null || payload.push.webhookUrl === '') {
+          settings.push.webhookUrl = null;
+        } else if (typeof payload.push.webhookUrl !== 'string') {
+          throw new TypeError('Webhook 欄位格式不正確（只保留欄位，未實作外送）');
+        } else {
+          let parsed;
+          try { parsed = new URL(payload.push.webhookUrl.trim()); } catch { throw new TypeError('Webhook 欄位不是有效網址'); }
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+            throw new TypeError('Webhook 欄位只接受不含帳密的 https 網址');
+          }
+          settings.push.webhookUrl = parsed.toString();
+        }
+      }
+      if (payload.push.email?.enabled === true || payload.push.webhook?.enabled === true) {
+        throw new Error('blocked: email and webhook delivery are not implemented; only the setting fields are kept');
+      }
+    }
+    if (payload.platforms !== undefined) {
+      if (!isPlainObject(payload.platforms)) throw new TypeError('平台設定格式不正確');
+      const next = payload.platforms;
+      if (next.xDailyBudgetUsd !== undefined) {
+        if (typeof next.xDailyBudgetUsd !== 'number' || !Number.isFinite(next.xDailyBudgetUsd)
+            || next.xDailyBudgetUsd < 0 || next.xDailyBudgetUsd > 100000) {
+          throw new TypeError('X 每日費用上限必須是 0 到 100000 之間的數字');
+        }
+        settings.platforms.xDailyBudgetUsd = next.xDailyBudgetUsd;
+      }
+      if (next.xWriteCostsUsd !== undefined) {
+        if (!isPlainObject(next.xWriteCostsUsd)) throw new TypeError('X 成本設定格式不正確');
+        const unknown = Object.keys(next.xWriteCostsUsd)
+          .filter((key) => !X_WRITE_COST_KEYS.includes(key));
+        if (unknown.length > 0) throw new TypeError(`不支援的 X 成本欄位：${unknown.join(', ')}`);
+        const merged = { ...settings.platforms.xWriteCostsUsd };
+        for (const key of X_WRITE_COST_KEYS) {
+          if (next.xWriteCostsUsd[key] === undefined) continue;
+          const value = next.xWriteCostsUsd[key];
+          if (typeof value !== 'number' || !Number.isFinite(value)
+              || value < 0.001 || value > 1000) {
+            throw new TypeError('X 成本必須是 0.001 到 1000 之間的數字');
+          }
+          merged[key] = value;
+        }
+        settings.platforms.xWriteCostsUsd = merged;
+      }
+      for (const key of ['youtubeKeywords', 'xKeywords']) {
+        if (next[key] !== undefined) settings.platforms[key] = cleanStringList(next[key], `平台設定 ${key}`, 20);
+      }
+      if (next.xTrackedAccounts !== undefined) {
+        const accounts = cleanStringList(next.xTrackedAccounts, 'X 追蹤帳號', 20);
+        if (accounts.some((account) => !/^[0-9]{1,30}$/.test(account))) {
+          throw new TypeError('X 追蹤帳號需填數字帳號 ID（每行一個）');
+        }
+        settings.platforms.xTrackedAccounts = accounts;
+      }
+      for (const key of ['facebookPageId', 'instagramAccountId', 'threadsAccountId']) {
+        if (next[key] !== undefined) {
+          if (next[key] === null || next[key] === '') settings.platforms[key] = null;
+          else if (typeof next[key] !== 'string' || !/^[0-9]{1,30}$/.test(next[key].trim())) {
+            throw new TypeError('平台帳號 ID 必須是數字');
+          } else settings.platforms[key] = next[key].trim();
+        }
+      }
+    }
+    const envWrites = [];
+    if (payload.credentials !== undefined) {
+      if (!isPlainObject(payload.credentials)) throw new TypeError('憑據欄位格式不正確');
+      const byKey = new Map(CREDENTIAL_NAMES.map(([envName, key]) => [key, envName]));
+      for (const [key, raw] of Object.entries(payload.credentials)) {
+        if (!byKey.has(key)) throw new TypeError(`不支援的憑據欄位：${key}`);
+        if (raw === null || raw === '') continue;
+        if (typeof raw !== 'string' || raw.trim() === '') throw new TypeError('憑據格式不正確');
+        const value = raw.trim();
+        if (/\s/.test(value)) throw new TypeError('憑據不能包含空白');
+        envWrites.push([byKey.get(key), value]);
+      }
+    }
     let newKey = null;
     if (payload.modelApiKey !== undefined && payload.modelApiKey !== null && payload.modelApiKey !== '') {
       if (typeof payload.modelApiKey !== 'string' || payload.modelApiKey.trim() === '') {
@@ -869,6 +2485,10 @@ export class LocalCompanionHost {
       }
       newKey = payload.modelApiKey.trim();
       if (/\s/.test(newKey)) throw new TypeError('API 金鑰不能包含空白');
+      envWrites.push(['MODEL_API_KEY', newKey]);
+    }
+    if (payload.platforms?.xDailyBudgetUsd !== undefined) {
+      envWrites.push([BUDGET_ENV_NAME, String(settings.platforms.xDailyBudgetUsd)]);
     }
     const modelChanged = previous.provider !== settings.provider
       || previous.model !== settings.model
@@ -876,17 +2496,19 @@ export class LocalCompanionHost {
       || Boolean(previous.allowCustomLocalEndpoint) !== Boolean(settings.allowCustomLocalEndpoint)
       || newKey !== null;
     this.state.settings = settings;
-    if (newKey !== null) this.#environment.MODEL_API_KEY = newKey;
+    if (quietChanged) this.state.pendingQuietHours = null;
+    for (const [envName, value] of envWrites) this.#environment[envName] = value;
     try {
-      this.companion = this.#buildCompanion();
+      this.#reloadCompanion(lifeSnapshot, { preferSettings: true });
+      if (this.#envPath && envWrites.length > 0) {
+        await writeLocalEnvironmentValuesQueued(this.#envPath, envWrites);
+      }
     } catch (error) {
       this.state.settings = previous;
+      this.state.pendingQuietHours = previousPendingQuietHours;
       this.#environment = previousEnvironment;
-      this.companion = this.#buildCompanion();
+      this.#reloadCompanion(lifeSnapshot);
       throw error;
-    }
-    if (newKey !== null && this.#envPath) {
-      writeLocalEnvironmentValue(this.#envPath, 'MODEL_API_KEY', newKey);
     }
     for (const scene of ['sleep', 'daily']) {
       this.requestTracker.setEnabled(scene, settings.requests[scene].enabled);
@@ -903,7 +2525,7 @@ export class LocalCompanionHost {
   start() {
     if (this.#proactiveIntervalMs <= 0 || this.#timer) return;
     this.#timer = this.#timers.setInterval(() => {
-      this.tickProactive().catch(() => {});
+      this.tickLife().catch(() => {});
     }, this.#proactiveIntervalMs);
     if (typeof this.#timer?.unref === 'function') this.#timer.unref();
   }
@@ -918,6 +2540,13 @@ export class LocalCompanionHost {
 
   snapshot() {
     const settings = this.state.settings;
+    const policy = this.#writePolicy();
+    const now = this.#now();
+    const credentialFlags = Object.fromEntries(CREDENTIAL_NAMES.map(([envName, key]) => [key, Boolean(this.#environment[envName])]));
+    const noticeAcknowledged = this.state.writeControl.noticeAcknowledged === true;
+    const records = this.companion.writes.list();
+    const draftView = (record) => this.#draftView(record);
+    const pushSettings = this.#lifeLoop.pushSettings;
     return {
       persona: this.persona ? {
         name: this.persona.name,
@@ -925,6 +2554,13 @@ export class LocalCompanionHost {
         timezone: this.persona.schedule?.timezone ?? null,
         activeWindows: this.persona.schedule?.activeWindows ?? [],
       } : null,
+      timezone: {
+        value: settings.timezone ?? null,
+        source: settings.timezoneSource ?? null,
+        detected: settings.timezoneSource === 'detected',
+        requiresSelection: !settings.timezone,
+        options: [...listTimeZones()],
+      },
       model: {
         provider: settings.provider,
         model: settings.model,
@@ -932,9 +2568,79 @@ export class LocalCompanionHost {
         allowCustomLocalEndpoint: Boolean(settings.allowCustomLocalEndpoint),
         hasApiKey: Boolean(this.#environment.MODEL_API_KEY),
         error: this.modelError,
-        writeEnabled: false,
-        readOnly: true,
+        writeEnabled: policy.enabled,
+        readOnly: !policy.enabled,
       },
+      write: {
+        disclosure: WRITE_DISCLOSURE,
+        policy,
+        controlState: { ...this.state.writeControl },
+        notice: {
+          firstRun: writeNoticeRequirement({ timing: 'first-run', noticeAcknowledged }),
+          settings: writeNoticeRequirement({ timing: 'settings', noticeAcknowledged }),
+          enable: writeNoticeRequirement({ timing: 'enable', noticeAcknowledged }),
+        },
+        mode: settings.writeMode,
+        pendingDrafts: records.filter((record) => record.status === 'pending').map(draftView),
+        unknownDrafts: records.filter((record) => record.status === 'unknown').map(draftView),
+        journal: records.slice(-20).map(draftView),
+      },
+      settings: {
+        writeMode: settings.writeMode,
+        proactiveFrequency: settings.proactiveFrequency,
+        timezone: settings.timezone ?? null,
+        timezoneSource: settings.timezoneSource ?? null,
+        taste: { ...settings.taste },
+        push: { ...settings.push },
+        life: JSON.parse(JSON.stringify(settings.life)),
+        platforms: {
+          ...settings.platforms,
+          youtubeKeywords: [...settings.platforms.youtubeKeywords],
+          xTrackedAccounts: [...settings.platforms.xTrackedAccounts],
+          xKeywords: [...settings.platforms.xKeywords],
+          xWriteCostsUsd: { ...settings.platforms.xWriteCostsUsd },
+        },
+      },
+      credentials: {
+        ...credentialFlags,
+        hasYoutube: Boolean(credentialFlags.youtubeApiKey || credentialFlags.youtubeAccessToken
+          || (credentialFlags.youtubeClientId && credentialFlags.youtubeClientSecret && credentialFlags.youtubeRefreshToken)),
+        hasX: Boolean(credentialFlags.xBearerToken
+          || (credentialFlags.xClientId && credentialFlags.xClientSecret && credentialFlags.xRefreshToken)),
+        hasFacebook: Boolean(credentialFlags.metaFacebookPageToken || credentialFlags.metaAccessToken),
+        hasInstagram: Boolean(credentialFlags.metaInstagramAccessToken || credentialFlags.metaAccessToken),
+        hasThreads: Boolean(credentialFlags.metaThreadsAccessToken || credentialFlags.metaAccessToken),
+      },
+      life: {
+        writeMode: settings.writeMode,
+        proactiveFrequency: settings.proactiveFrequency,
+        timezone: settings.timezone ?? null,
+        pendingQuietHours: this.state.pendingQuietHours
+          ? { ...this.state.pendingQuietHours } : null,
+        proactive: {
+          frequency: this.#lifeLoop.proactive.frequency,
+          level: this.#lifeLoop.proactive.level,
+          ignoredStreak: this.#lifeLoop.proactive.ignoredStreak,
+          lastContactAt: this.#lifeLoop.proactive.lastContactAt,
+          lastUserAt: this.#lifeLoop.proactive.lastUserAt,
+        },
+        taste: this.#lifeLoop.taste.settings,
+        push: pushSettings,
+        pushCapabilities: { localPage: true, browserNotification: true, email: false, webhook: false },
+        recallEnabled: {
+          shortTerm: this.#lifeLoop.memory.recallEnabled('shortTerm'),
+          longTerm: this.#lifeLoop.memory.recallEnabled('longTerm'),
+          diary: this.#lifeLoop.memory.recallEnabled('diary'),
+        },
+        policy: JSON.parse(JSON.stringify(this.#lifeLoop.policy)),
+        lastShare: this.state.lastShare ? { ...this.state.lastShare } : null,
+        sleeping: this.#lifeLoop.sleeping,
+      },
+      windowsill: {
+        today: this.#lifeLoop.todayFootprint(now),
+        days: this.#lifeLoop.windowsill.days(),
+      },
+      lastPush: this.state.lastPush ? { ...this.state.lastPush } : null,
       requests: {
         sleep: this.requestTracker.status('sleep'),
         daily: this.requestTracker.status('daily'),
@@ -944,7 +2650,7 @@ export class LocalCompanionHost {
       stats: { ...this.state.stats },
       diaryCount: this.state.diary.length,
       warning: this.warning,
-      now: this.#now().toISOString(),
+      now: now.toISOString(),
     };
   }
 }
@@ -1063,6 +2769,52 @@ export async function startLocalHost(options = {}) {
       if (req.method === 'POST' && url.pathname === '/api/wake') {
         const result = await host.wake();
         json(res, 200, result);
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/windowsill') {
+        const date = url.searchParams.get('date');
+        json(res, 200, host.windowsillDay(date || null));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/write-control') {
+        const body = await readJsonBody(req);
+        const result = await host.controlWrites(body.action, { confirmNotice: body.confirmNotice === true });
+        json(res, 200, result);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/confirm') {
+        const body = await readJsonBody(req);
+        json(res, 200, await host.confirmDraft(body.id));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/discard') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.discardDraft(body.id));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/resolve-unknown') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.resolveUnknownDraft(body.id, { resolution: body.resolution, remoteId: body.remoteId ?? null }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/appointments') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.scheduleAppointment({ at: body.at, activity: body.activity, note: body.note ?? null }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/memory-recall') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.setRecallEnabled(body.type, body.enabled === true));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/bedtime') {
+        json(res, 200, await host.bedtime());
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/life/tick') {
+        const body = await readJsonBody(req);
+        const summary = await host.tickLife({ now: body.now ? new Date(body.now) : undefined });
+        json(res, 200, { message: '生活閉環已檢查。', summary, state: host.snapshot() });
         return;
       }
       json(res, 404, { error: 'not found' });

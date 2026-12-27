@@ -1,3 +1,5 @@
+import { minuteOfDay, requireTimeZone } from './time.mjs';
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 function requireText(value, name) {
@@ -135,7 +137,8 @@ function requireSource(source, gate, now = new Date()) {
 export class Schedule {
   #windows;
   #skipChance;
-  constructor({ windows = [{ start: '20:00', end: '22:00' }], skipChance = 0.2 } = {}) {
+  #timezone;
+  constructor({ windows = [{ start: '20:00', end: '22:00' }], skipChance = 0.2, timezone = null } = {}) {
     if (!Array.isArray(windows) || windows.length === 0 || windows.length > 24) {
       throw new TypeError('windows must contain between 1 and 24 windows');
     }
@@ -158,14 +161,16 @@ export class Schedule {
     const chance = requireFiniteNumber(skipChance, 'skipChance');
     if (chance < 0 || chance > 1) throw new TypeError('skipChance must be between 0 and 1');
     this.#skipChance = chance;
+    this.#timezone = timezone === null || timezone === undefined ? null : requireTimeZone(timezone);
   }
 
   get windows() { return this.#windows; }
   get skipChance() { return this.#skipChance; }
+  get timezone() { return this.#timezone; }
 
   isAwake(date = new Date()) {
     requireValidDate(date, 'date');
-    const minute = date.getHours() * 60 + date.getMinutes();
+    const minute = minuteOfDay(date, this.#timezone);
     return this.#windows.some(({ startMinute, endMinute }) =>
       startMinute < endMinute
         ? minute >= startMinute && minute < endMinute

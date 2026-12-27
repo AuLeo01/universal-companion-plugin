@@ -16,9 +16,11 @@ import { WriteJournal, WriteService, writeJournalView } from './writes.mjs';
  * ledgers move to the cross-process `<stateDir>/quota.json`, and an
  * `onWake` callback additionally creates a SchedulerHost (not started until
  * the host calls `scheduler.start()`). Credentials are runtime-only and are
- * never written to the state directory. Platform writes additionally
- * require the host's explicit opt-in (config.write.enabled); the default
- * companion is read-only.
+ * never written to the state directory. Platform writes are on by default
+ * (`write.enabled: true`, mode `pending`) with a disclosure obligation and
+ * one-click disable supplied by `write-policy.mjs`; a host may still switch
+ * them off explicitly (`readOnly: true` / `allowWrite: false` /
+ * `write.enabled: false`), and the three spellings must agree.
  */
 export function createUniversalCompanion({
   config: configOverrides = {},
@@ -28,6 +30,8 @@ export function createUniversalCompanion({
   stateDir = null,
   onWake = null,
   onSchedulerError = null,
+  onXRefreshToken = null,
+  beforeWriteDispatch = null,
   schedulerTimers = {},
   random = Math.random,
   persona: personaInput = null,
@@ -40,6 +44,12 @@ export function createUniversalCompanion({
   if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation is required');
   if (typeof now !== 'function') throw new TypeError('now must be a function');
   if (onWake !== null && typeof onWake !== 'function') throw new TypeError('onWake must be a function');
+  if (onXRefreshToken !== null && typeof onXRefreshToken !== 'function') {
+    throw new TypeError('onXRefreshToken must be a function');
+  }
+  if (beforeWriteDispatch !== null && typeof beforeWriteDispatch !== 'function') {
+    throw new TypeError('beforeWriteDispatch must be a function');
+  }
   if (dnsLookup !== null && typeof dnsLookup !== 'function') {
     throw new TypeError('dnsLookup must be a function');
   }
@@ -123,22 +133,35 @@ export function createUniversalCompanion({
 
   const youtube = config.youtube.enabled
     ? new YouTubeAdapter({
-      apiKey: credentials.youtubeApiKey, fetchImpl, config, safetyGate, now, quotaStore,
+      apiKey: credentials.youtubeApiKey ?? null, fetchImpl, config, safetyGate, now, quotaStore,
       accessToken: credentials.youtubeAccessToken ?? null,
+      clientId: credentials.youtubeClientId ?? null,
+      clientSecret: credentials.youtubeClientSecret ?? null,
+      refreshToken: credentials.youtubeRefreshToken ?? null,
       circuitBreaker: circuitBreakers.youtube,
+      writeGuard: beforeWriteDispatch,
     })
     : null;
   const x = config.x.enabled
     ? new XAdapter({
-      bearerToken: credentials.xBearerToken, fetchImpl, config, safetyGate, now, quotaStore,
+      bearerToken: credentials.xBearerToken ?? null, fetchImpl, config, safetyGate, now, quotaStore,
+      clientId: credentials.xClientId ?? null,
+      clientSecret: credentials.xClientSecret ?? null,
+      refreshToken: credentials.xRefreshToken ?? null,
+      onRefreshToken: onXRefreshToken,
       circuitBreaker: circuitBreakers.x,
+      writeGuard: beforeWriteDispatch,
     })
     : null;
   const metaEnabled = config.meta.facebookPage || config.meta.instagramProfessional || config.meta.threads;
   const meta = metaEnabled
     ? new MetaAdapter({
-      accessToken: credentials.metaAccessToken, fetchImpl, config, safetyGate,
+      accessToken: credentials.metaAccessToken ?? null, fetchImpl, config, safetyGate,
+      facebookPageToken: credentials.metaFacebookPageToken ?? null,
+      instagramAccessToken: credentials.metaInstagramAccessToken ?? null,
+      threadsAccessToken: credentials.metaThreadsAccessToken ?? null,
       circuitBreaker: circuitBreakers.meta, dnsLookup,
+      writeGuard: beforeWriteDispatch,
     })
     : null;
   const model = config.model.provider
@@ -172,6 +195,7 @@ export function createUniversalCompanion({
     journal: writeJournal,
     now,
     dnsLookup,
+    beforeDispatch: beforeWriteDispatch,
   });
 
   return Object.freeze({

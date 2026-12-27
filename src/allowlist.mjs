@@ -4,6 +4,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 // would let a caller widen the allowlist at runtime.
 export const ALLOWED_HOSTS = Object.freeze([
   'www.googleapis.com',
+  'oauth2.googleapis.com',
   'api.x.com',
   'graph.facebook.com',
   'graph.instagram.com',

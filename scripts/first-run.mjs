@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
+import { WRITE_DISCLOSURE } from '../src/write-policy.mjs';
+import { detectSystemTimeZone, listTimeZones, normalizeTimeZone } from '../src/time.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const minimumNode = [22, 13, 0];
@@ -21,21 +23,57 @@ const maximumMetadataBytes = 10 * 1024 * 1024;
 const maximumBranches = 30;
 const localHostFiles = [
   'scripts/local-host.mjs',
+  'src/allowlist.mjs',
+  'src/adapters.mjs',
+  'src/circuit.mjs',
+  'src/config.mjs',
+  'src/core.mjs',
+  'src/discovery.mjs',
+  'src/factory.mjs',
   'src/host-entry.mjs',
   'src/host.mjs',
-  'src/state.mjs',
+  'src/index.mjs',
+  'src/life.mjs',
   'src/local-host.mjs',
   'src/local-host-ui.mjs',
+  'src/models.mjs',
+  'src/persona.mjs',
+  'src/quiet-hours.mjs',
+  'src/state.mjs',
+  'src/time.mjs',
+  'src/write-policy.mjs',
+  'src/writes.mjs',
   'src/host/persona.mjs',
   'src/host/requests.mjs',
 ];
 const envVariables = [
-  ['YOUTUBE_API_KEY', 'YouTube 讀取'],
-  ['YOUTUBE_ACCESS_TOKEN', 'YouTube 留言／按讚'],
-  ['X_BEARER_TOKEN', 'X（可略過；X 預設停用）'],
-  ['META_ACCESS_TOKEN', 'Meta 粉專／Instagram／Threads'],
+  ['YOUTUBE_API_KEY', 'YouTube 讀取（可略過）'],
+  ['YOUTUBE_ACCESS_TOKEN', 'YouTube OAuth 存取權杖（選填；多數情況用重新整理權杖）'],
+  ['YOUTUBE_CLIENT_ID', 'YouTube OAuth 用戶端 ID（選填）'],
+  ['YOUTUBE_CLIENT_SECRET', 'YouTube OAuth 用戶端密鑰（選填）'],
+  ['YOUTUBE_REFRESH_TOKEN', 'YouTube OAuth 重新整理權杖（選填）'],
+  ['X_BEARER_TOKEN', 'X 讀取（可略過；X 預設停用，還要在設定填每日費用上限）'],
+  ['X_CLIENT_ID', 'X OAuth 用戶端 ID（選填）'],
+  ['X_CLIENT_SECRET', 'X OAuth 用戶端密鑰（選填）'],
+  ['X_REFRESH_TOKEN', 'X OAuth 重新整理權杖（選填）'],
+  ['X_DAILY_BUDGET_USD', 'X 每日費用上限（美元；大於 0 才啟用 X，預設 0 關閉）'],
+  ['META_FACEBOOK_PAGE_TOKEN', 'Meta 粉專長期頁面權杖（選填）'],
+  ['META_INSTAGRAM_ACCESS_TOKEN', 'Meta Instagram 商業帳號權杖（選填）'],
+  ['META_THREADS_ACCESS_TOKEN', 'Meta Threads 權杖（選填）'],
+  ['META_ACCESS_TOKEN', 'Meta 通用備援權杖（選填）'],
   ['MODEL_API_KEY', '模型服務（可略過）'],
 ];
+function printWriteDisclosure() {
+  console.log(`\n【平台寫入告知】${WRITE_DISCLOSURE.title}`);
+  console.log('會發生什麼：');
+  for (const line of WRITE_DISCLOSURE.whatHappens) console.log(`  - ${line}`);
+  console.log('費用與風險：');
+  for (const line of WRITE_DISCLOSURE.costRisks) console.log(`  - ${line}`);
+  console.log('如何關閉：');
+  for (const line of WRITE_DISCLOSURE.howToTurnOff) console.log(`  - ${line}`);
+  console.log(`設定位置：${WRITE_DISCLOSURE.settingsLocation}`);
+  console.log('沒有填憑據的平台不會讀取也不會發文；X 預設關閉，填每日費用上限才啟用；Meta 個人帳號不支援。');
+}
 
 function fail(message) {
   throw new Error(message);
@@ -483,7 +521,8 @@ function runOfficialCheck(installationRoot) {
   return testCount;
 }
 function runLocalHost(cwd, { smoke = false } = {}) {
-  console.log('\n正在開啟本地宿主（本機網頁；只綁 localhost、發文關閉、不連接社群平台）……');
+  printWriteDisclosure();
+  console.log('\n正在開啟本地宿主（本機網頁；只綁 localhost；平台寫入預設開啟、草稿先等你確認，可在設定一鍵關閉；沒有憑據的平台不讀取也不發文）……');
   const args = ['scripts/local-host.mjs'];
   if (smoke) args.push('--smoke');
   const result = spawnSync(process.execPath, args, {
@@ -602,6 +641,73 @@ async function configureEnvironment(installationRoot) {
   return true;
 }
 
+async function askQuietHours() {
+  console.log('深夜不打擾（安靜時段）只會擋主動聯繫、自動平台發文（屬主動行為）與推送，不會擋你來聊天時的回覆；跨午夜也會正確處理。');
+  console.log('預設區間是 22:30 到隔天 07:30；開始與結束都可直接按 Enter 略過，略過就用預設值。');
+  console.log('之後在聊天更改只接受三種固定句型，不符句型會先回問並附範例。');
+  while (true) {
+    const startInput = (await askLine('安靜時段開始（HH:MM；Enter 用預設 22:30）：')).trim();
+    const endInput = (await askLine('安靜時段結束（HH:MM；Enter 用預設 07:30）：')).trim();
+    const start = startInput || '22:30';
+    const end = endInput || '07:30';
+    const valid = /^([01]\d|2[0-3]):[0-5]\d$/.test(start) && /^([01]\d|2[0-3]):[0-5]\d$/.test(end);
+    if (valid && start !== end) {
+      if (!startInput && !endInput) {
+        console.log('已使用預設安靜時段：22:30 到隔天 07:30。');
+      } else {
+        console.log(`已設定安靜時段：${start} 到 ${end}（可跨午夜）。`);
+      }
+      return { start, end };
+    }
+    console.log('時間格式不正確，請用例如 22:30 與 07:30，且開始與結束不能相同。');
+  }
+}
+
+async function askTimeZone() {
+  const detected = detectSystemTimeZone();
+  if (detected) {
+    console.log(`已自動抓取系統時區：${detected}。直接按 Enter 使用；要改可輸入 IANA 時區名稱（輸入 list 顯示清單）。`);
+  } else {
+    console.log('抓不到系統時區，不會自行猜。請輸入 IANA 時區名稱（輸入 list 顯示清單）；也可按 Enter 略過，稍後在設定畫面的下拉清單選擇。');
+  }
+  while (true) {
+    const answer = (await askLine(detected
+      ? `時區（Enter 使用自動抓取的 ${detected}）：`
+      : '時區（Enter 略過，稍後在設定畫面選）：')).trim();
+    if (!answer) return detected || null;
+    if (answer.toLowerCase() === 'list') {
+      console.log(listTimeZones().join('\n'));
+      continue;
+    }
+    const normalized = normalizeTimeZone(answer);
+    if (normalized) return normalized;
+    console.log('時區名稱不在 IANA 清單中，請重新輸入（輸入 list 顯示清單）。');
+  }
+}
+
+export async function configureHostSettings(installationRoot) {
+  console.log('\n【深夜不打擾與時區】安裝、聊天與設定畫面共用同一份設定，以最後一次修改為準。');
+  const quietHours = await askQuietHours();
+  const timezone = await askTimeZone();
+  const seed = {
+    version: 1,
+    quietHours,
+    timezone,
+  };
+  try {
+    await writeFile(join(installationRoot, 'host-settings.json'),
+      `${JSON.stringify(seed, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    console.log('已寫入安裝時設定（host-settings.json）；本地宿主首次啟動會讀取並套用。');
+  } catch (error) {
+    if (error?.code === 'EEXIST') {
+      console.log('已存在 host-settings.json，保留原設定，不覆寫。');
+    } else {
+      console.log(`未能寫入安裝時設定：${error.message}；稍後仍可在設定畫面修改。`);
+    }
+  }
+  return seed;
+}
+
 async function configurePersona(installationRoot) {
   if (!(await askLine('要現在建立 persona 人設檔嗎？（y/N）：')).toLowerCase().startsWith('y')) {
     console.log('已略過 persona 設定；範例位於 docs/persona/example.json。');
@@ -671,7 +777,7 @@ async function writeInstallResult(installationRoot, snapshot, testCount) {
     `Installer package SHA256SUMS: local integrity check only; it does not authenticate source origin.`,
     'Each run resolves the official branch head whose Git tree matches this installer package and pins that commit/tree; when no official branch head matches, the installer stops instead of installing main. Every file matched its Git tree blob SHA.',
     'The GitHub API/HTTPS response is not a separate publisher signature or independent review.',
-    'Local host: open this installed folder and double-click the same START_HERE launcher; it serves a loopback-only settings/chat page and posting stays disabled.',
+    'Local host: open this installed folder and double-click the same START_HERE launcher; it serves a loopback-only settings/chat page. Platform writes default to ON in pending mode (drafts wait for your confirmation) with a visible disclosure; you can turn them off with one click at any time, and re-enabling requires confirming the disclosure again.',
     '',
   ].join('\n');
   await writeFile(join(installationRoot, 'INSTALL-RESULT.txt'), content, { flag: 'wx' });
@@ -689,11 +795,12 @@ export async function main({
   documentsDir = null,
 } = {}) {
   console.log('Universal Companion Plugin｜新手安裝與官方來源自我檢查');
-  console.log('此安裝包包含插件核心與內建本地宿主（本機網頁）；可用本機模型或雲端免費額度聊天，發文維持關閉。');
+  console.log('此安裝包包含插件核心與內建本地宿主（本機網頁）；可用本機模型或雲端免費額度聊天。');
+  printWriteDisclosure();
   assertNodeVersion();
   console.log(`目前 Node.js：${process.versions.node}`);
   if (existsSync(join(root, 'INSTALL-RESULT.txt'))) {
-    console.log('\n偵測到這是已安裝的資料夾；接下來開啟本地宿主（本機網頁；只綁 localhost、發文關閉）。');
+    console.log('\n偵測到這是已安裝的資料夾；接下來開啟本地宿主（本機網頁；只綁 localhost；平台寫入預設開啟，可在設定一鍵關閉）。');
     console.log('若你要重新安裝，請重新下載維護者提供的安裝包，不要在已安裝資料夾內重複安裝。');
     const integrity = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], {
       cwd: root,
@@ -745,17 +852,19 @@ export async function main({
 
     console.log('\n第 2 步：設定皆可略過；它們不參與剛才的測試。');
     if (!process.stdin.isTTY || process.env.CI === '1' || process.env.UCP_SETUP_NONINTERACTIVE === '1') {
-      console.log('目前沒有互動式終端機，已略過金鑰與 persona 問答。');
+      console.log('目前沒有互動式終端機，已略過金鑰、安靜時段／時區與 persona 問答。');
     } else {
       await configureEnvironment(installationRoot);
+      await configureHostSettings(installationRoot);
       await configurePersona(installationRoot);
     }
 
     console.log('\n安裝與官方測試完成。');
     console.log(`安裝位置：${installationRoot}`);
     console.log('下一步：先開啟本地宿主（本機網頁）確認插件核心可以載入，並設定模型後在私人通道聊天。');
-    console.log('本地宿主只綁 localhost、發文維持關閉；它不讀取也不發文到社群平台。本專案仍沒有完整社群介面，也沒有官方相容宿主清單。');
+    console.log('本地宿主只綁 localhost；平台寫入預設開啟（預設 pending：草稿先等你確認），可在設定畫面一鍵關閉並持久保存。沒有憑據的平台不讀取也不發文；X 預設關閉，填每日費用上限才啟用；Meta 只支援管理／授權的粉專、IG 商業帳號與 Threads，個人帳號不支援。');
     console.log('本地宿主會讀取 .env 與 persona.local.json；金鑰只留在這台電腦的記憶體，不寫進狀態檔。');
+    console.log('安靜時段與時區可在安裝問答、聊天或設定畫面修改，三處共用同一份設定；聊天更改只接受三種固定句型，不符句型會先回問並附範例；預設安靜時段 22:30–07:30，時區預設自動抓取作業系統／瀏覽器時區，抓不到時請從設定畫面的下拉清單選。');
     console.log('persona 範例：docs/persona/example.json；空白模板：docs/persona/template.json。');
     console.log('本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。安裝器只安裝 Git tree 與這個安裝包完全相同的官方分支版本；找不到相符分支時會停止，不會改裝官方 main。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。');
     const interactive = process.stdin.isTTY && process.env.CI !== '1' && process.env.UCP_SETUP_NONINTERACTIVE !== '1';

@@ -1,16 +1,21 @@
+import { requireTimeZone } from './time.mjs';
 export const DEFAULT_CONFIG = Object.freeze({
-  // Writes are opt-in: readOnly/allowWrite/write.enabled must agree.
-  // The default is read-only; a host explicitly enabling writes chooses
-  // 'pending' (host confirms each draft) or 'auto' (dispatch on submit).
-  readOnly: true,
-  allowWrite: false,
+  // Platform writes are on by default: readOnly/allowWrite/write.enabled
+  // must agree. The default mode is 'pending' (drafts wait for the host
+  // to confirm each one); a host may choose 'auto' (dispatch on submit).
+  // A host that turns writes off explicitly (all three spellings false)
+  // still validates; the write-policy module supplies the disclosure and
+  // the persisted one-click disable contract.
+  readOnly: false,
+  allowWrite: true,
   telemetry: false,
-  write: Object.freeze({ enabled: false, mode: 'pending' }),
+  write: Object.freeze({ enabled: true, mode: 'pending' }),
   circuitBreaker: Object.freeze({ failureThreshold: 3, cooldownMs: 900_000 }),
   discovery: Object.freeze({ minScore: 0.5 }),
   schedule: Object.freeze({
     windows: Object.freeze([Object.freeze({ start: '20:00', end: '22:00' })]),
     skipChance: 0.2,
+    timezone: null,
   }),
   network: Object.freeze({ timeoutMs: 10_000, maxResponseBytes: 1_048_576 }),
   youtube: Object.freeze({
@@ -24,10 +29,14 @@ export const DEFAULT_CONFIG = Object.freeze({
     dailyBudgetUsd: 0,
     ownedReadsOnly: true,
     ownUserId: null,
-    // Estimated per-write USD costs charged against the daily budget.
-    // Estimates only (not measured against a real account); hosts should
-    // set them to their plan's published write pricing.
-    writeCostsUsd: Object.freeze({ post: 0.01, reply: 0.01, like: 0.01 }),
+    // Estimated per-write USD costs charged against the daily budget,
+    // following X's published pay-per-use pricing (checked 2026-12-27):
+    // post/reply $0.015, post/reply containing a URL $0.200, like $0.015.
+    // Estimates only (not measured against a real account); hosts can
+    // override them in config.
+    writeCostsUsd: Object.freeze({
+      post: 0.015, reply: 0.015, like: 0.015, postWithUrl: 0.2, replyWithUrl: 0.2,
+    }),
   }),
   meta: Object.freeze({
     facebookPage: true,
@@ -103,7 +112,8 @@ export function validateConfig(config = DEFAULT_CONFIG) {
     'config');
   if (config.telemetry !== false) throw new Error('boundary: telemetry must remain false');
   // Sections added in 0.2.0 may be omitted by 0.1.0-shaped configs; they
-  // default to writes disabled / default breaker / default discovery.
+  // default to the write switch from allowWrite, default breaker, and
+  // default discovery.
   const writeInput = config.write === undefined
     ? { enabled: config.allowWrite === true, mode: 'pending' }
     : requireObject(config.write, 'write');
@@ -113,10 +123,10 @@ export function validateConfig(config = DEFAULT_CONFIG) {
     throw new TypeError("write.mode must be 'pending' or 'auto'");
   }
   const write = { enabled: writeEnabled, mode: writeInput.mode };
-  // One opt-in, three spellings, no disagreement: a config that enables
+  // One switch, three spellings, no disagreement: a config that enables
   // writes in one place and denies them in another is rejected outright.
   if (config.allowWrite !== writeEnabled) {
-    throw new Error('boundary: allowWrite must match write.enabled (explicit write opt-in)');
+    throw new Error('boundary: allowWrite must match write.enabled (write switch must agree)');
   }
   if (config.readOnly !== !writeEnabled) {
     throw new Error('boundary: readOnly must be the inverse of write.enabled');
@@ -140,7 +150,7 @@ export function validateConfig(config = DEFAULT_CONFIG) {
   };
 
   const scheduleInput = requireObject(config.schedule, 'schedule');
-  rejectUnknownKeys(scheduleInput, ['windows', 'skipChance'], 'schedule');
+  rejectUnknownKeys(scheduleInput, ['windows', 'skipChance', 'timezone'], 'schedule');
   if (!Array.isArray(scheduleInput.windows)
       || scheduleInput.windows.length === 0 || scheduleInput.windows.length > 24) {
     throw new TypeError('schedule.windows must contain between 1 and 24 windows');
@@ -158,6 +168,8 @@ export function validateConfig(config = DEFAULT_CONFIG) {
     return { start, end };
   });
   const skipChance = requireNumber(scheduleInput.skipChance, 'schedule.skipChance', { min: 0, max: 1 });
+  const timezone = scheduleInput.timezone === undefined || scheduleInput.timezone === null
+    ? null : requireTimeZone(scheduleInput.timezone);
 
   const networkInput = requireObject(config.network, 'network');
   rejectUnknownKeys(networkInput, ['timeoutMs', 'maxResponseBytes'], 'network');
@@ -199,11 +211,16 @@ export function validateConfig(config = DEFAULT_CONFIG) {
   const writeCostsInput = xInput.writeCostsUsd === undefined
     ? { ...DEFAULT_CONFIG.x.writeCostsUsd }
     : requireObject(xInput.writeCostsUsd, 'x.writeCostsUsd');
-  rejectUnknownKeys(writeCostsInput, ['post', 'reply', 'like'], 'x.writeCostsUsd');
+  rejectUnknownKeys(writeCostsInput,
+    ['post', 'reply', 'like', 'postWithUrl', 'replyWithUrl'], 'x.writeCostsUsd');
+  const writeCostDefaults = DEFAULT_CONFIG.x.writeCostsUsd;
+  const writeCostsMerged = { ...writeCostDefaults, ...writeCostsInput };
   const writeCostsUsd = {
-    post: requireNumber(writeCostsInput.post, 'x.writeCostsUsd.post', { min: 0, max: 1_000 }),
-    reply: requireNumber(writeCostsInput.reply, 'x.writeCostsUsd.reply', { min: 0, max: 1_000 }),
-    like: requireNumber(writeCostsInput.like, 'x.writeCostsUsd.like', { min: 0, max: 1_000 }),
+    post: requireNumber(writeCostsMerged.post, 'x.writeCostsUsd.post', { min: 0.001, max: 1_000 }),
+    reply: requireNumber(writeCostsMerged.reply, 'x.writeCostsUsd.reply', { min: 0.001, max: 1_000 }),
+    like: requireNumber(writeCostsMerged.like, 'x.writeCostsUsd.like', { min: 0.001, max: 1_000 }),
+    postWithUrl: requireNumber(writeCostsMerged.postWithUrl, 'x.writeCostsUsd.postWithUrl', { min: 0.001, max: 1_000 }),
+    replyWithUrl: requireNumber(writeCostsMerged.replyWithUrl, 'x.writeCostsUsd.replyWithUrl', { min: 0.001, max: 1_000 }),
   };
   const x = {
     enabled: xEnabled,
@@ -259,7 +276,7 @@ export function validateConfig(config = DEFAULT_CONFIG) {
     write,
     circuitBreaker,
     discovery,
-    schedule: { windows, skipChance },
+    schedule: { windows, skipChance, timezone },
     network,
     youtube,
     x,
@@ -275,8 +292,9 @@ export function mergeConfig(overrides = {}) {
     if (value === undefined) return {};
     return requireObject(value, name);
   };
-  // Write opt-in may be spelled as allowWrite, readOnly, or write.enabled;
-  // mergeConfig rejects disagreement among provided spellings, then syncs.
+  // The write switch may be spelled as allowWrite, readOnly, or
+  // write.enabled; mergeConfig rejects disagreement among provided
+  // spellings, then syncs. Omitting all three keeps the default (on).
   const writeOverrides = section('write');
   for (const key of ['allowWrite', 'readOnly']) {
     if (overrides[key] !== undefined && typeof overrides[key] !== 'boolean') {
@@ -295,7 +313,7 @@ export function mergeConfig(overrides = {}) {
   if (typeof writeOverrides.enabled === 'boolean') provided.push(writeOverrides.enabled);
   if (provided.some((value) => value !== provided[0])) {
     throw new Error(
-      'boundary: readOnly, allowWrite, and write.enabled must agree (explicit write opt-in)');
+      'boundary: readOnly, allowWrite, and write.enabled must agree (write switch must agree)');
   }
   const writeEnabled = provided.length > 0 ? provided[0] : DEFAULT_CONFIG.write.enabled;
   const xOverrides = section('x');

@@ -166,3 +166,35 @@ test('host ask-for-a-treat module is pure logic without Node HTTP/fs/os imports'
   );
   assert.doesNotMatch(requestsSource, /^\s*import\s/m);
 });
+
+test('life-loop and write-policy modules are pure core logic exported from the core entry', () => {
+  for (const name of ['life.mjs', 'write-policy.mjs']) {
+    const source = readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
+    const code = stripComments(source);
+    assert.doesNotMatch(code, /node:(?:http|https|http2|net|tls|dgram|fs|os|child_process)/,
+      `${name} must not import network, filesystem, or OS modules`);
+    assert.doesNotMatch(code, /\bfetch\s*\(/, `${name} must not perform network requests`);
+    assert.doesNotMatch(code, /https?:\/\//, `${name} must not embed remote URLs`);
+    const graph = collectImportGraph(resolve(srcDir, name));
+    for (const builtin of ['node:http', 'node:https', 'node:http2', 'node:net', 'node:tls',
+      'node:dgram', 'node:fs', 'node:os', 'node:child_process']) {
+      assert.equal(graph.builtins.has(builtin), false, `${name} import graph must not include ${builtin}`);
+    }
+    assert.equal(graph.bare.size, 0, `${name} import graph has bare imports: ${[...graph.bare].join(', ')}`);
+  }
+  assert.equal(typeof coreApi.LifeLoop, 'function');
+  assert.equal(typeof coreApi.LifeMemory, 'function');
+  assert.equal(typeof coreApi.WindowsillBook, 'function');
+  assert.equal(typeof coreApi.ProactivePolicy, 'function');
+  assert.equal(typeof coreApi.LifeSchedule, 'function');
+  assert.equal(typeof coreApi.TasteProfile, 'function');
+  assert.equal(typeof coreApi.buildFetchPlan, 'function');
+  assert.equal(typeof coreApi.defaultPushSettings, 'function');
+  assert.equal(coreApi.SHARE_POLICY.threshold, 60);
+  assert.equal(coreApi.PROACTIVE_DEFAULTS.hasOffSwitch, false);
+  assert.equal(coreApi.WRITE_POLICY.defaultEnabled, true);
+  assert.equal(coreApi.WRITE_POLICY.defaultMode, 'pending');
+  assert.equal(typeof coreApi.resolveWritePolicy, 'function');
+  assert.equal(typeof coreApi.checkWritePreconditions, 'function');
+  assert.equal(typeof coreApi.applyWriteControlAction, 'function');
+});

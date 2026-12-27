@@ -15,6 +15,8 @@ export * from './circuit.mjs';
 export * from './persona.mjs';
 export * from './discovery.mjs';
 export * from './writes.mjs';
+export * from './write-policy.mjs';
+export * from './life.mjs';
 // Host-facing modules (the local host, host persona validation, and the two
 // ask-for-a-treat scenes) are intentionally not re-exported here. The core
 // factory uses the core-dependable state module (./state.mjs) internally for

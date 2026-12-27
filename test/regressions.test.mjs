@@ -323,6 +323,9 @@ test('stream chunks are validated and binary views are accepted', async () => {
 
 test('factory outbound share cannot substitute its safety gate', () => {
   const companion = createUniversalCompanion({
+    config: {
+      readOnly: true, allowWrite: false, write: { enabled: false, mode: 'pending' },
+    },
     credentials: { youtubeApiKey: 'youtube-factory-key', metaAccessToken: 'meta-factory-token' },
     fetchImpl: okFetch,
   });

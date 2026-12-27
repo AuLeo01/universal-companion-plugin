@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
-import { MetaAdapter, XAdapter, YouTubeAdapter } from '../src/adapters.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MetaAdapter, XAdapter, YouTubeAdapter, clearXOAuthSessionsForTests,
+  xOAuthSessionEntryCountForTests, xTextContainsUrl,
+} from '../src/adapters.mjs';
+import { X_URL_TLDS, X_URL_EXTRA_TLDS } from '../src/x-url-tlds.mjs';
 import { assertAllowedUrl, fetchJson } from '../src/allowlist.mjs';
+import { FileQuotaStore } from '../src/state.mjs';
 import { createModelProvider } from '../src/models.mjs';
 import { DEFAULT_CONFIG, mergeConfig, validateConfig } from '../src/config.mjs';
 import { SafetyGate } from '../src/core.mjs';
@@ -164,7 +172,12 @@ test('model provider enforces provider/host pairing and local endpoint authoriza
 
 test('config, safety gate, adapters, memory, diary, and outbound share are chained by factory', async () => {
   const companion = createUniversalCompanion({
-    config: { x: { enabled: false } },
+    config: {
+      x: { enabled: false },
+      readOnly: true,
+      allowWrite: false,
+      write: { enabled: false, mode: 'pending' },
+    },
     credentials: { youtubeApiKey: 'yt-key', metaAccessToken: 'meta-token' },
     fetchImpl: okFetch,
   });
@@ -190,15 +203,45 @@ test('default config preserves safety boundaries', () => {
   assert.equal(Object.isFrozen(snapshot), true);
   assert.equal(Object.isFrozen(snapshot.x), true);
   assert.equal(Object.isFrozen(snapshot.schedule.windows), true);
-  assert.throws(() => validateConfig({ ...DEFAULT_CONFIG, allowWrite: true }), /allowWrite/);
-  // Write opt-in must agree across readOnly/allowWrite/write.enabled.
+  // Writes are on by default with the pending mode, and the three
+  // spellings must agree.
+  assert.equal(DEFAULT_CONFIG.readOnly, false);
+  assert.equal(DEFAULT_CONFIG.allowWrite, true);
+  assert.equal(DEFAULT_CONFIG.write.enabled, true);
+  assert.equal(DEFAULT_CONFIG.write.mode, 'pending');
+  assert.equal(mergeConfig({}).write.enabled, true);
   assert.equal(mergeConfig({ write: { enabled: true } }).readOnly, false);
   assert.equal(mergeConfig({ allowWrite: true }).write.enabled, true);
+  // Explicitly switching writes off still validates.
+  const off = mergeConfig({ allowWrite: false });
+  assert.equal(off.readOnly, true);
+  assert.equal(off.write.enabled, false);
+  assert.equal(validateConfig(off).write.enabled, false);
+  // Contradictory spellings are refused.
+  assert.throws(() => validateConfig({ ...DEFAULT_CONFIG, allowWrite: false }), /allowWrite/);
+  assert.throws(() => validateConfig({ ...DEFAULT_CONFIG, readOnly: true }), /readOnly must be the inverse/);
   assert.throws(() => validateConfig({
     ...DEFAULT_CONFIG, readOnly: false, allowWrite: true,
     write: { enabled: false, mode: 'pending' },
   }), /allowWrite/);
   assert.throws(() => mergeConfig({ network: { timeoutMs: 0 } }), /timeoutMs/);
+});
+
+test('L4 X write costs must be at least 0.001 in core config validation', () => {
+  for (const key of ['post', 'reply', 'like', 'postWithUrl', 'replyWithUrl']) {
+    for (const bad of [0, -0.01, 0.0005, 1000.01]) {
+      const config = {
+        ...DEFAULT_CONFIG,
+        x: { ...DEFAULT_CONFIG.x, writeCostsUsd: { ...DEFAULT_CONFIG.x.writeCostsUsd, [key]: bad } },
+      };
+      assert.throws(() => validateConfig(config), new RegExp(`x\\.writeCostsUsd\\.${key}`));
+    }
+    const lowest = {
+      ...DEFAULT_CONFIG,
+      x: { ...DEFAULT_CONFIG.x, writeCostsUsd: { ...DEFAULT_CONFIG.x.writeCostsUsd, [key]: 0.001 } },
+    };
+    assert.equal(validateConfig(lowest).x.writeCostsUsd[key], 0.001);
+  }
 });
 
 test('in-process YouTube quota date regression never resets and spend is refused', async () => {
@@ -246,4 +289,980 @@ test('in-process X quota date regression never reopens an older budget', async (
   assert.equal(x.spentUsd, 0);
   await x.getOwnPosts('123', 1);
   assert.equal(x.spentUsd, 0.005);
+});
+function jsonResponse(body, status = 200) {
+  const text = JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(Buffer.byteLength(text)) : null) },
+    async text() { return text; },
+  };
+}
+test('stage-2 official token hosts are allowlisted and other hosts stay blocked', () => {
+  assert.equal(assertAllowedUrl('https://oauth2.googleapis.com/token').hostname, 'oauth2.googleapis.com');
+  assert.equal(assertAllowedUrl('https://api.x.com/2/oauth2/token').hostname, 'api.x.com');
+  assert.equal(assertAllowedUrl('https://graph.instagram.com/refresh_access_token').hostname, 'graph.instagram.com');
+  assert.equal(assertAllowedUrl('https://graph.threads.net/refresh_access_token').hostname, 'graph.threads.net');
+  assert.throws(() => assertAllowedUrl('https://oauth2.googleapis.com.evil.example/token'), /not allowlisted/);
+  assert.throws(() => assertAllowedUrl('http://oauth2.googleapis.com/token'), /not allowlisted/);
+});
+test('YouTube OAuth refreshes in memory and reads channel, subscriptions, activities, and caption-limited context', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    calls.push({
+      url: String(url), host: parsed.hostname, path: parsed.pathname, query: parsed.searchParams,
+      method: options.method ?? 'GET', headers: options.headers ?? {}, body: options.body ?? null,
+    });
+    if (parsed.hostname === 'oauth2.googleapis.com') {
+      return jsonResponse({ access_token: 'unit-yt-access', expires_in: 3600 });
+    }
+    if (parsed.pathname.endsWith('/channels')) return jsonResponse({ items: [{ id: 'UC-unit-one' }] });
+    if (parsed.pathname.endsWith('/subscriptions')) return jsonResponse({ items: [{ id: 'sub-1' }] });
+    if (parsed.pathname.endsWith('/activities')) return jsonResponse({ items: [{ snippet: { title: '新影片' } }] });
+    if (parsed.pathname.endsWith('/videos')) {
+      return jsonResponse({ items: [{ id: 'vid-1', snippet: { title: '標題', description: '簡介' } }] });
+    }
+    if (parsed.pathname.endsWith('/commentThreads')) {
+      return jsonResponse({ items: [{ id: 'c-1', snippet: { topLevelComment: { snippet: { textDisplay: '留言' } } } }] });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const now = () => new Date('2026-12-27T02:00:00.000Z');
+  const youtube = new YouTubeAdapter({
+    clientId: 'unit-client-one', clientSecret: 'unit-secret-one', refreshToken: 'unit-refresh',
+    fetchImpl, config: mergeConfig({ youtube: { dailyUnitLimit: 100, dailySearchLimit: 10 } }),
+    safetyGate: gate(), now,
+  });
+  assert.match(JSON.stringify(await youtube.getMyChannel()), /UC-unit-one/);
+  assert.match(JSON.stringify(await youtube.listSubscriptions(25)), /sub-1/);
+  assert.match(JSON.stringify(await youtube.getSubscriptionVideos(10)), /新影片/);
+  const context = await youtube.readVideoContext('vid-1', 10);
+  assert.equal(context.captionsObtained, false);
+  assert.equal(context.limitedReason, 'captions-unavailable');
+  assert.match(context.notice, /字幕未取得/);
+  assert.equal(context.video.items[0].snippet.title, '標題');
+  assert.equal(context.comments.items[0].id, 'c-1');
+  assert.throws(() => youtube.downloadCaptions(), /does not download captions/);
+  const tokenCalls = calls.filter((call) => call.host === 'oauth2.googleapis.com');
+  assert.equal(tokenCalls.length, 1);
+  assert.equal(tokenCalls[0].method, 'POST');
+  assert.match(tokenCalls[0].body, /grant_type=refresh_token/);
+  assert.match(tokenCalls[0].body, /refresh_token=unit-refresh/);
+  for (const call of calls.filter((entry) => entry.host === 'www.googleapis.com')) {
+    assert.equal(call.headers.authorization, 'Bearer unit-yt-access');
+    assert.equal(call.query.get('key'), null);
+  }
+  const activities = calls.find((call) => call.path.endsWith('/activities'));
+  assert.equal(activities.query.get('home'), 'true');
+  assert.equal(activities.query.get('mine'), null);
+  assert.doesNotMatch(JSON.stringify(youtube), /unit-refresh/);
+  assert.doesNotMatch(inspect(youtube), /unit-yt-access/);
+});
+test('X OAuth refreshes once and reads following, tracked timeline, and keyword search within the budget', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    calls.push({
+      url: String(url), host: parsed.hostname, path: parsed.pathname, query: parsed.searchParams,
+      method: options.method ?? 'GET', headers: options.headers ?? {}, body: options.body ?? null,
+    });
+    if (parsed.pathname === '/2/oauth2/token') {
+      return jsonResponse({
+        access_token: 'u-acc-a', expires_in: 7200, refresh_token: 'u-ref-a',
+      });
+    }
+    if (parsed.pathname.endsWith('/following')) return jsonResponse({ data: [{ id: '9001', username: 'tracked' }] });
+    if (parsed.pathname.endsWith('/tweets') && parsed.pathname.includes('/users/')) {
+      return jsonResponse({ data: [{ id: '55', text: '追蹤帳號貼文' }] });
+    }
+    if (parsed.pathname === '/2/tweets/search/recent') {
+      return jsonResponse({ data: [{ id: '66', text: '關鍵字貼文' }] });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const now = () => new Date('2026-12-27T02:00:00.000Z');
+  const config = mergeConfig({
+    x: { enabled: true, dailyBudgetUsd: 5, ownedReadsOnly: true, ownUserId: null },
+  });
+  let rotated = null;
+  const x = new XAdapter({
+    clientId: 'u-client-1', clientSecret: 'u-sec-1', refreshToken: 'u-ref-0',
+    onRefreshToken: (token) => { rotated = token; },
+    fetchImpl, config, safetyGate: gate(), now,
+  });
+  const following = await x.getFollowing('123', 10);
+  const timeline = await x.getUserTimeline('456', 10);
+  const search = await x.searchRecent('panda', 10);
+  assert.equal(following.data[0].id, '9001');
+  assert.equal(timeline.data[0].id, '55');
+  assert.equal(search.data[0].id, '66');
+  assert.ok(Math.abs(x.spentUsd - 0.2) < 1e-9);
+  const tokenCalls = calls.filter((call) => call.path === '/2/oauth2/token');
+  assert.equal(tokenCalls.length, 1);
+  assert.equal(rotated, 'u-ref-a');
+  assert.equal(calls[0].host, 'api.x.com');
+  assert.equal(tokenCalls[0].method, 'POST');
+  assert.match(tokenCalls[0].headers.authorization, /^Basic /);
+  assert.match(tokenCalls[0].body, /grant_type=refresh_token/);
+  for (const call of calls.filter((entry) => entry.path !== '/2/oauth2/token')) {
+    assert.equal(call.headers.authorization, 'Bearer u-acc-a');
+  }
+  assert.equal(calls.find((call) => call.path.endsWith('/following')).query.get('max_results'), '10');
+  assert.equal(calls.find((call) => call.path === '/2/tweets/search/recent').query.get('query'), 'panda');
+  assert.doesNotMatch(JSON.stringify(x), /u-ref-/);
+  assert.doesNotMatch(inspect(x), /u-acc-/);
+  const disabled = new XAdapter({
+    bearerToken: 'u-bear-1', fetchImpl: okFetch, config: mergeConfig(), safetyGate: gate(),
+  });
+  await assert.rejects(() => disabled.searchRecent('panda', 10), /disabled by default/);
+});
+test('X OAuth refresh is single-flight per credential and keeps rotated refresh tokens in memory', async () => {
+  let nowMs = new Date('2026-12-27T02:00:00.000Z').getTime();
+  const tokenCalls = [];
+  const reads = [];
+  let releaseFirst;
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === '/2/oauth2/token') {
+      tokenCalls.push({ body: String(options.body ?? ''), headers: options.headers ?? {} });
+      if (tokenCalls.length === 1) {
+        await new Promise((resolve) => { releaseFirst = resolve; });
+        return jsonResponse({
+          access_token: 'u-acc-1', expires_in: 7200, refresh_token: 'u-ref-r1',
+        });
+      }
+      return jsonResponse({
+        access_token: 'u-acc-2', expires_in: 7200, refresh_token: 'u-ref-r2',
+      });
+    }
+    reads.push({ path: parsed.pathname, auth: options.headers?.authorization });
+    return jsonResponse({ data: [{ id: '9001' }] });
+  };
+  const rotated = [];
+  const x = new XAdapter({
+    clientId: 'u-client-1', clientSecret: 'u-sec-1', refreshToken: 'u-ref-i',
+    onRefreshToken: (token) => rotated.push(token),
+    fetchImpl, config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } }),
+    safetyGate: gate(), now: () => new Date(nowMs),
+  });
+  const first = x.getFollowing('123', 10);
+  const second = x.searchRecent('panda', 10);
+  for (let i = 0; i < 20 && typeof releaseFirst !== 'function'; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(tokenCalls.length, 1);
+  assert.equal(typeof releaseFirst, 'function');
+  releaseFirst();
+  await Promise.all([first, second]);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(rotated, ['u-ref-r1']);
+  assert.deepEqual(reads.map((entry) => entry.auth), [
+    'Bearer u-acc-1', 'Bearer u-acc-1',
+  ]);
+  nowMs += 8_000_000;
+  await x.getFollowing('123', 10);
+  assert.equal(tokenCalls.length, 2);
+  assert.match(tokenCalls[1].body, /refresh_token=u-ref-r1/);
+  assert.deepEqual(rotated, ['u-ref-r1', 'u-ref-r2']);
+  assert.equal(reads[2].auth, 'Bearer u-acc-2');
+  assert.doesNotMatch(JSON.stringify(x), /u-ref-/);
+  assert.doesNotMatch(JSON.stringify(x), /u-acc-/);
+});
+test('X write estimates charge URL posts and replies at the higher rate and stay configurable', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), method: options.method, body: options.body });
+    return jsonResponse({ data: { id: '77' } });
+  };
+  const x = new XAdapter({
+    bearerToken: 'unit-x-write', fetchImpl,
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await x.postTweet('panda hello');
+  assert.ok(Math.abs(x.spentUsd - 0.015) < 1e-9);
+  await x.postTweet('panda https://example.com/a');
+  assert.ok(Math.abs(x.spentUsd - 0.215) < 1e-9);
+  await x.replyTweet('reply hello', '123');
+  assert.ok(Math.abs(x.spentUsd - 0.230) < 1e-9);
+  await x.replyTweet('reply www.example.com', '123');
+  assert.ok(Math.abs(x.spentUsd - 0.430) < 1e-9);
+  assert.equal(calls.length, 4);
+  assert.match(calls[1].body, /https:\/\/example\.com/);
+  const custom = new XAdapter({
+    bearerToken: 'u-write-1', fetchImpl,
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5, writeCostsUsd: { postWithUrl: 0.5 } } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await custom.postTweet('see http://example.org/x');
+  assert.ok(Math.abs(custom.spentUsd - 0.5) < 1e-9);
+  assert.equal(DEFAULT_CONFIG.x.writeCostsUsd.post, 0.015);
+  assert.equal(DEFAULT_CONFIG.x.writeCostsUsd.postWithUrl, 0.2);
+});
+test('YouTube listComments bounds maxResults to the official 1-100 range', async () => {
+  const queries = [];
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    queries.push(parsed.searchParams.get('maxResults'));
+    return jsonResponse({ items: [] });
+  };
+  const youtube = new YouTubeAdapter({
+    apiKey: 'youtube-test-key', fetchImpl, config: mergeConfig(), safetyGate: gate(),
+  });
+  await youtube.listComments('video-1');
+  await youtube.listComments('video-1', 1000);
+  await youtube.listComments('video-1', 0);
+  assert.deepEqual(queries, ['20', '100', '1']);
+});
+test('Meta uses per-surface tokens, reads page posts, IG media, Threads posts, and refreshes long-lived tokens', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    calls.push({
+      url: String(url), host: parsed.hostname, path: parsed.pathname, query: parsed.searchParams,
+      method: options.method ?? 'GET', headers: options.headers ?? {},
+    });
+    if (parsed.pathname === '/refresh_access_token') {
+      const grant = parsed.searchParams.get('grant_type');
+      if (grant === 'ig_refresh_token') return jsonResponse({ access_token: 'unit-ig-new', expires_in: 5184000 });
+      if (grant === 'th_refresh_token') return jsonResponse({ access_token: 'unit-th-new', expires_in: 5184000 });
+    }
+    if (parsed.host === 'graph.facebook.com') return jsonResponse({ data: [{ id: 'p-1', message: '粉專貼文' }] });
+    if (parsed.host === 'graph.instagram.com') return jsonResponse({ data: [{ id: 'i-1', caption: 'IG 貼文' }] });
+    if (parsed.host === 'graph.threads.net') return jsonResponse({ data: [{ id: 't-1', text: 'Threads 貼文' }] });
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const config = mergeConfig();
+  const onlyFacebook = new MetaAdapter({
+    facebookPageToken: 'unit-fb-token', fetchImpl, config, safetyGate: gate(),
+  });
+  const posts = await onlyFacebook.getFacebookPagePosts('12345', 10);
+  assert.equal(posts.data[0].id, 'p-1');
+  await assert.rejects(() => onlyFacebook.getInstagramMedia('23456', 10), /no instagramProfessional credential/);
+  assert.equal(calls[0].headers.authorization, 'Bearer unit-fb-token');
+  assert.match(calls[0].url, /graph\.facebook\.com\/v25\.0\/12345\/posts/);
+  assert.equal(calls[0].query.get('limit'), '10');
+  const meta = new MetaAdapter({
+    facebookPageToken: 'unit-fb-token', instagramAccessToken: 'unit-ig-token', threadsAccessToken: 'unit-th-token',
+    fetchImpl, config, safetyGate: gate(),
+  });
+  assert.equal((await meta.getInstagramMedia('23456', 10)).data[0].id, 'i-1');
+  assert.equal((await meta.getThreadsPosts('34567', 10)).data[0].id, 't-1');
+  const igRefresh = await meta.refreshInstagramToken();
+  assert.equal(igRefresh.refreshed, true);
+  assert.equal(igRefresh.expiresIn, 5184000);
+  const threadRefresh = await meta.refreshThreadsToken();
+  assert.equal(threadRefresh.refreshed, true);
+  await meta.getInstagramMedia('23456', 10);
+  await meta.getThreadsPosts('34567', 10);
+  const igCalls = calls.filter((call) => call.host === 'graph.instagram.com' && call.path.includes('/media'));
+  assert.equal(igCalls.at(-1).headers.authorization, 'Bearer unit-ig-new');
+  const thCalls = calls.filter((call) => call.host === 'graph.threads.net' && call.path.includes('/threads'));
+  assert.equal(thCalls.at(-1).headers.authorization, 'Bearer unit-th-new');
+  assert.equal(calls.find((call) => call.query.get('grant_type') === 'ig_refresh_token').query.get('access_token'), 'unit-ig-token');
+  assert.equal(calls.find((call) => call.query.get('grant_type') === 'th_refresh_token').query.get('access_token'), 'unit-th-token');
+  assert.throws(() => meta.getPersonalThreadsProfile(), /personal timelines are not supported/);
+  assert.throws(() => meta.getPersonalFacebookTimeline(), /outside this plugin boundary/);
+  assert.throws(() => meta.getPersonalInstagramAccount(), /Business or Creator/);
+  assert.doesNotMatch(JSON.stringify(meta), /unit-ig-token|unit-th-token|unit-fb-token/);
+  assert.doesNotMatch(inspect(meta), /unit-ig-token|unit-th-token|unit-fb-token/);
+});
+test('R1 X bare domains count as URLs for costs and a $0.10 budget refuses them before dispatch', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), method: options.method, body: options.body });
+    return jsonResponse({ data: { id: 'r1-post' } });
+  };
+  const x = new XAdapter({
+    bearerToken: 'unit-r1-bearer', fetchImpl,
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await x.postTweet('panda example.com/pay');
+  assert.ok(Math.abs(x.spentUsd - 0.2) < 1e-9);
+  await x.replyTweet('reply to t.co/abc', '123');
+  assert.ok(Math.abs(x.spentUsd - 0.4) < 1e-9);
+  await x.postTweet('Node.js 3.14 版本1.2 Hello. World');
+  assert.ok(Math.abs(x.spentUsd - 0.415) < 1e-9);
+  assert.equal(calls.length, 3);
+  let tightCalls = 0;
+  const tight = new XAdapter({
+    bearerToken: 'unit-r1-tight', fetchImpl: async () => { tightCalls += 1; return jsonResponse({ data: { id: 'no' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.1 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await assert.rejects(() => tight.postTweet('see example.com/pay'), /daily budget would be exceeded/);
+  assert.equal(tightCalls, 0);
+});
+test('N1 X OAuth refresh is process-wide single-flight across adapters and follows rotated token aliases', async () => {
+  const tokenCalls = [];
+  const reads = [];
+  let release;
+  const gatePromise = new Promise((resolve) => { release = resolve; });
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === '/2/oauth2/token') {
+      tokenCalls.push({ body: String(options.body ?? '') });
+      if (tokenCalls.length === 1) return gatePromise;
+      return jsonResponse({ access_token: 'n1-acc', expires_in: 7200, refresh_token: 'n1-ref-new' });
+    }
+    reads.push(options.headers?.authorization ?? null);
+    return jsonResponse({ data: [{ id: 'n1-read' }] });
+  };
+  const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } });
+  const rotated = [];
+  const x1 = new XAdapter({
+    clientId: 'n1-client-a', clientSecret: 'n1-secret-a', refreshToken: 'n1-ref-a',
+    onRefreshToken: (token) => rotated.push(token),
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  const first = x1.getFollowing('123', 10);
+  for (let i = 0; i < 20 && tokenCalls.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const x2 = new XAdapter({
+    clientId: 'n1-client-a', clientSecret: 'n1-secret-a', refreshToken: 'n1-ref-a',
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  const second = x2.searchRecent('panda', 10);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(tokenCalls.length, 1);
+  release(jsonResponse({ access_token: 'n1-acc', expires_in: 7200, refresh_token: 'n1-ref-new' }));
+  await Promise.all([first, second]);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(rotated, ['n1-ref-new']);
+  assert.deepEqual(reads, ['Bearer n1-acc', 'Bearer n1-acc']);
+  const x3 = new XAdapter({
+    clientId: 'n1-client-a', clientSecret: 'n1-secret-a', refreshToken: 'n1-ref-a',
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await x3.getFollowing('123', 10);
+  const x4 = new XAdapter({
+    clientId: 'n1-client-a', clientSecret: 'n1-secret-a', refreshToken: 'n1-ref-new',
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await x4.getFollowing('123', 10);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(reads.slice(-2), ['Bearer n1-acc', 'Bearer n1-acc']);
+});
+test('N1 X refresh persistence failure surfaces a clear error and keeps the rotated token in process memory', async () => {
+  const tokenCalls = [];
+  const reads = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === '/2/oauth2/token') {
+      tokenCalls.push(String(options.body ?? ''));
+      return jsonResponse({ access_token: 'n1b-acc', expires_in: 7200, refresh_token: 'n1b-ref-new' });
+    }
+    reads.push(options.headers?.authorization ?? null);
+    return jsonResponse({ data: [{ id: 'n1b-read' }] });
+  };
+  const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } });
+  const x = new XAdapter({
+    clientId: 'n1-client-b', clientSecret: 'n1-secret-b', refreshToken: 'n1-ref-b',
+    onRefreshToken: async () => { throw new Error('disk full'); },
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await assert.rejects(() => x.getFollowing('123', 10), /persistence failed: disk full/);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(reads, []);
+  // Without a persistence callback, later calls must say the rotated token is
+  // still not persisted instead of silently reusing the access token.
+  const next = new XAdapter({
+    clientId: 'n1-client-b', clientSecret: 'n1-secret-b', refreshToken: 'n1b-ref-new',
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await assert.rejects(() => next.getFollowing('123', 10), /persistence is pending: disk full/);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(reads, []);
+  // A host that can persist now retries the callback before reusing the token.
+  const persisted = [];
+  const retrying = new XAdapter({
+    clientId: 'n1-client-b', clientSecret: 'n1-secret-b', refreshToken: 'n1b-ref-new',
+    onRefreshToken: async (token) => { persisted.push(token); },
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await retrying.getFollowing('123', 10);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(persisted, ['n1b-ref-new']);
+  assert.deepEqual(reads, ['Bearer n1b-acc']);
+  // Once persisted, a new adapter with the same rotated token proceeds.
+  const after = new XAdapter({
+    clientId: 'n1-client-b', clientSecret: 'n1-secret-b', refreshToken: 'n1b-ref-new',
+    fetchImpl, config, safetyGate: gate(), now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await after.getFollowing('123', 10);
+  assert.equal(tokenCalls.length, 1);
+  assert.deepEqual(reads, ['Bearer n1b-acc', 'Bearer n1b-acc']);
+});
+
+test('Z1 embedded IANA TLD list covers zip, mov, and technology without false positives', async () => {
+  assert.equal(X_URL_TLDS.length, 1435);
+  assert.equal(new Set(X_URL_TLDS).size, 1435);
+  assert.ok(X_URL_TLDS.every((tld) => /^[a-z0-9-]+$/.test(tld)));
+  for (const tld of ['zip', 'mov', 'technology', 'com', 'ai']) {
+    assert.ok(X_URL_TLDS.includes(tld), tld);
+  }
+  for (const text of [
+    'see example.zip', 'see example.mov', 'see example.technology',
+    'example.com/pay', 't.co/abc',
+  ]) {
+    assert.equal(xTextContainsUrl(text), true, text);
+  }
+  for (const text of [
+    'Node.js 3.14 版本1.2 Hello. World', 'Node.js', '3.14', '版本1.2', 'Hello. World',
+  ]) {
+    assert.equal(xTextContainsUrl(text), false, text);
+  }
+  // Conservative tradeoff: a dotted word whose suffix is a real TLD is
+  // treated as a domain, even when the author meant ordinary prose.
+  assert.equal(xTextContainsUrl('Hello.World'), true);
+
+  let calls = 0;
+  const tight = new XAdapter({
+    bearerToken: 'unit-z1-tight',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'no' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.1 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  for (const text of ['see example.zip', 'see example.mov', 'see example.technology']) {
+    await assert.rejects(() => tight.postTweet(text), /daily budget would be exceeded/);
+  }
+  assert.equal(calls, 0);
+  assert.equal(tight.spentUsd, 0);
+
+  const exact = new XAdapter({
+    bearerToken: 'unit-z1-exact',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'ok' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.2 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await exact.postTweet('see example.zip');
+  assert.ok(Math.abs(exact.spentUsd - 0.2) < 1e-9);
+  await assert.rejects(() => exact.postTweet('see example.mov'), /daily budget would be exceeded/);
+  assert.equal(calls, 1);
+});
+
+test('Z1 Unicode IDN TLDs count as URLs for cost and a $0.10 budget refuses them', async () => {
+  const idnTexts = [
+    'see example.公司', 'see example.台灣', 'see example.中國', 'see example.香港',
+    'see example.新加坡', 'see example.みんな', 'example.公司/pay',
+    'example。公司', 'example．公司', 'example｡公司', 'example﹒公司',
+    '看 example.公司 的付款頁',
+  ];
+  for (const text of idnTexts) assert.equal(xTextContainsUrl(text), true, text);
+  for (const text of [
+    '今天。明天', '今天，明天。', '今天。Hello', '版本1.2', '3.14', 'Node.js', 'Hello. World',
+  ]) {
+    assert.equal(xTextContainsUrl(text), false, text);
+  }
+  assert.equal(xTextContainsUrl('Hello.World'), true);
+
+  let calls = 0;
+  const tight = new XAdapter({
+    bearerToken: 'z1-idn-tight',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'no' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.1 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  for (const text of idnTexts.slice(0, 7)) {
+    await assert.rejects(() => tight.postTweet(text), /daily budget would be exceeded/);
+  }
+  assert.equal(calls, 0);
+  assert.equal(tight.spentUsd, 0);
+
+  const exact = new XAdapter({
+    bearerToken: 'z1-idn-exact',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'ok' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.2 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await exact.postTweet('see example.公司');
+  assert.ok(Math.abs(exact.spentUsd - 0.2) < 1e-9);
+  await assert.rejects(() => exact.postTweet('see example.台灣'), /daily budget would be exceeded/);
+  assert.equal(calls, 1);
+});
+
+test('Z1 combining marks and conservative label characters count as URLs', async () => {
+  const combiningAndEdgeTexts = [
+    'see cafe\u0301.com', 'see e\u0301.公司', 'see a\u0301.台灣', 'e\u0301.公司/pay',
+    'e\u0301。公司', 'see foo_bar.com', '-example.com', 'example.com-', 'example.com_',
+    'example_.com', 'example-.com', 'example.-com', 'example._com', '_example.com',
+    'example.com-foo', 'example.com_foo', 'ｅｘａｍｐｌｅ．ｃｏｍ', '看example.公司',
+  ];
+  for (const text of combiningAndEdgeTexts) {
+    assert.equal(xTextContainsUrl(text), true, text);
+  }
+  for (const text of [
+    '今天。明天', '今天。Hello', '版本1.2', '3.14', 'Node.js', 'Hello. World', 'foo_bar',
+  ]) {
+    assert.equal(xTextContainsUrl(text), false, text);
+  }
+  assert.equal(xTextContainsUrl('Hello.World'), true);
+
+  let calls = 0;
+  const tight = new XAdapter({
+    bearerToken: 'z1-mark-tight',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'no' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.1 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  for (const text of [
+    'see cafe\u0301.com', 'see e\u0301.公司', 'see a\u0301.台灣', 'e\u0301.公司/pay',
+  ]) {
+    await assert.rejects(() => tight.postTweet(text), /daily budget would be exceeded/);
+  }
+  assert.equal(calls, 0);
+  assert.equal(tight.spentUsd, 0);
+
+  const exact = new XAdapter({
+    bearerToken: 'z1-mark-exact',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'ok' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.2 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await exact.postTweet('see cafe\u0301.com');
+  assert.ok(Math.abs(exact.spentUsd - 0.2) < 1e-9);
+  await assert.rejects(() => exact.postTweet('see e\u0301.公司'), /daily budget would be exceeded/);
+  assert.equal(calls, 1);
+});
+
+test('Z1 IDN TLD edges, fullwidth punctuation, and xn-- TLDs count as URLs', async () => {
+  const edgeTexts = [
+    'example._公司', 'example.-公司', 'example._台灣', 'example.-台灣',
+    'example._公司/pay', 'example.-公司/pay', 'example。_公司', 'example。_公司」',
+    'example。_公司,', 'example.公司_', 'example.公司-', 'example.公司\u0301',
+    '例子。公司_', '例子。公司-', '例子。公司\u0301', '例子。_公司', '例子。_台灣',
+    '例子。_公司/pay', '例子。公司_/pay', '「例子。公司_」', '例子。公司。',
+    '例子。公司」', '例子。公司，', '例子。公司！',
+    'ｅｘａｍｐｌｅ．_ｃｏｍ', '看example._公司 的付款頁', 'example.公司。',
+    'example.公司!', 'example.公司?', 'example.公司,', 'example.公司」',
+    'example.公司．', 'example.公司｡',
+    'example.未知頂域', 'example.xn--not-in-iana', 'ｅｘａｍｐｌｅ．未知頂域',
+  ];
+  for (const text of edgeTexts) {
+    assert.equal(xTextContainsUrl(text), true, text);
+  }
+  for (const text of [
+    '今天。明天', '今天。Hello', '今天，明天。', '版本1.2', '3.14', 'Node.js',
+    'Hello. World', 'foo_bar',
+  ]) {
+    assert.equal(xTextContainsUrl(text), false, text);
+  }
+  assert.equal(xTextContainsUrl('Hello.World'), true);
+
+  let calls = 0;
+  const tight = new XAdapter({
+    bearerToken: 'z1-edge-tight',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'no' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.1 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  for (const text of [
+    'example._公司', 'example.-公司', 'example._台灣', 'example.-台灣',
+    'example._公司/pay', 'example.-公司/pay', 'example。_公司',
+    '例子。公司_', '例子。公司-', '例子。公司\u0301',
+  ]) {
+    await assert.rejects(() => tight.postTweet(text), /daily budget would be exceeded/);
+  }
+  assert.equal(calls, 0);
+  assert.equal(tight.spentUsd, 0);
+
+  const exact = new XAdapter({
+    bearerToken: 'z1-edge-exact',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'ok' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.2 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await exact.postTweet('example._公司');
+  assert.ok(Math.abs(exact.spentUsd - 0.2) < 1e-9);
+  await assert.rejects(() => exact.postTweet('example.-公司'), /daily budget would be exceeded/);
+  assert.equal(calls, 1);
+});
+
+test('Z1 valid TLD prefixes, long domains, and supplemental TLDs count as URLs', async () => {
+  assert.equal(X_URL_EXTRA_TLDS.length, 141);
+  assert.equal(new Set(X_URL_EXTRA_TLDS).size, 141);
+  assert.ok(X_URL_EXTRA_TLDS.every((tld) => /^[a-z0-9-]+$/.test(tld)));
+  for (const tld of ['onion', 'an', 'tp', 'um', 'bl']) {
+    assert.ok(X_URL_EXTRA_TLDS.includes(tld), tld);
+  }
+  const longDomain = `${'a.'.repeat(126)}com`;
+  assert.equal(longDomain.length, 255);
+  const veryLongDomain = `${'a.'.repeat(2000)}com`;
+  const prefixAndLongTexts = [
+    'example.com.zzzz', 'example.com。zzzz', 'sub.example.com.zzzz',
+    'example.com.zzzz/pay', 'sub.example.com。zzzz/pay',
+    longDomain, veryLongDomain,
+    'example.onion', 'example.an', 'example.tp', 'example.um', 'example.bl',
+    'example.abarth', 'example.xn--55qx5d_zzzz',
+    '看example.com.zzzz 的付款頁', '「sub.example.com。zzzz」',
+  ];
+  for (const text of prefixAndLongTexts) {
+    assert.equal(xTextContainsUrl(text), true, text);
+  }
+  for (const text of [
+    '今天。明天', '今天。Hello', '今天，明天。', '版本1.2', '3.14', 'Node.js',
+    'Hello. World', 'foo_bar',
+  ]) {
+    assert.equal(xTextContainsUrl(text), false, text);
+  }
+  assert.equal(xTextContainsUrl('Hello.World'), true);
+  // Documented conservative false positives: hyphen/underscore segments and
+  // fullwidth-dot numeric sentences are treated as domains on purpose.
+  for (const text of [
+    'Node.js-com', 'Hello.bar-baz', 'example.foo-bar', 'example.co-m',
+    '版本1。中文', '第1。章', '2026。年', 'example.com-zzzz',
+  ]) {
+    assert.equal(xTextContainsUrl(text), true, text);
+  }
+
+  let calls = 0;
+  const tight = new XAdapter({
+    bearerToken: 'z1-prefix-tight',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'no' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.1 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  for (const text of [
+    'example.com.zzzz', 'example.com。zzzz', 'sub.example.com.zzzz',
+    'example.com.zzzz/pay', longDomain, 'example.onion', 'example.an',
+    'example.tp', 'example.um', 'example.xn--55qx5d_zzzz',
+  ]) {
+    await assert.rejects(() => tight.postTweet(text), /daily budget would be exceeded/);
+  }
+  assert.equal(calls, 0);
+  assert.equal(tight.spentUsd, 0);
+
+  const exact = new XAdapter({
+    bearerToken: 'z1-prefix-exact',
+    fetchImpl: async () => { calls += 1; return jsonResponse({ data: { id: 'ok' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.2 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await exact.postTweet('example.com.zzzz');
+  assert.ok(Math.abs(exact.spentUsd - 0.2) < 1e-9);
+  await assert.rejects(() => exact.postTweet(longDomain), /daily budget would be exceeded/);
+  assert.equal(calls, 1);
+});
+
+test('Z2 adapters refuse writes before HTTP when the host guard says no, without spending quota', async () => {
+  let fetches = 0;
+  let guardCalls = 0;
+  const x = new XAdapter({
+    bearerToken: 'unit-z2-x',
+    fetchImpl: async () => { fetches += 1; return jsonResponse({ data: { id: 'z2' } }); },
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    writeGuard: () => { guardCalls += 1; return false; },
+  });
+  await assert.rejects(
+    () => x.postTweet('guard test'),
+    (error) => error.kind === 'pre-dispatch-hold' && /host guard/.test(error.message));
+  assert.equal(fetches, 0);
+  assert.equal(guardCalls, 1);
+  assert.equal(x.spentUsd, 0);
+  assert.equal(x.reservedUsd, 0);
+
+  // OAuth refresh happens before the guard; the guard still runs before the
+  // tweet request leaves the process and the reservation is cancelled.
+  let tokenCalls = 0;
+  let tweets = 0;
+  let oauthGuards = 0;
+  const oauthFetch = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === '/2/oauth2/token') {
+      tokenCalls += 1;
+      return jsonResponse({
+        access_token: 'unit-z2-acc', expires_in: 7200, refresh_token: 'unit-z2-ref-2',
+      });
+    }
+    tweets += 1;
+    return jsonResponse({ data: { id: 'z2-oauth' } });
+  };
+  const oauth = new XAdapter({
+    clientId: 'z2-guard-client', clientSecret: 'z2-guard-secret', refreshToken: 'z2-guard-ref',
+    fetchImpl: oauthFetch,
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    writeGuard: () => { oauthGuards += 1; return false; },
+    now: () => new Date('2026-12-27T02:00:00.000Z'),
+  });
+  await assert.rejects(() => oauth.postTweet('guard after refresh'), /host guard/);
+  assert.equal(tokenCalls, 1);
+  assert.equal(tweets, 0);
+  assert.equal(oauthGuards, 1);
+  assert.equal(oauth.spentUsd, 0);
+  assert.equal(oauth.reservedUsd, 0);
+
+  let ytFetches = 0;
+  const youtube = new YouTubeAdapter({
+    apiKey: 'unit-z2-yt-key', accessToken: 'unit-z2-yt',
+    fetchImpl: async () => { ytFetches += 1; return jsonResponse({ id: 'comment-1' }); },
+    config: mergeConfig({ youtube: { dailyUnitLimit: 100 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    writeGuard: () => false,
+  });
+  await assert.rejects(() => youtube.commentOnVideo('vid-1', 'guard comment'), /host guard/);
+  assert.equal(ytFetches, 0);
+  assert.equal(youtube.unitsUsed, 0);
+
+  let metaFetches = 0;
+  const meta = new MetaAdapter({
+    accessToken: 'unit-z2-meta',
+    fetchImpl: async () => { metaFetches += 1; return jsonResponse({ id: 'meta-1' }); },
+    config: mergeConfig(),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+    writeGuard: () => false,
+  });
+  await assert.rejects(() => meta.postFacebookPage('12345', 'guard meta'), /host guard/);
+  assert.equal(metaFetches, 0);
+});
+
+test('Z3 X OAuth budget fingerprint stays stable across token rotation and restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-z3-'));
+  clearXOAuthSessionsForTests();
+  try {
+    const now = () => new Date('2026-12-27T02:00:00.000Z');
+    let tokenCalls = 0;
+    let tweets = 0;
+    const fetchImpl = async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/2/oauth2/token') {
+        tokenCalls += 1;
+        return jsonResponse({
+          access_token: `z3-acc-${tokenCalls}`, expires_in: 7200,
+          refresh_token: `z3-ref-${tokenCalls + 1}`,
+        });
+      }
+      tweets += 1;
+      return jsonResponse({ data: { id: `z3-tweet-${tweets}` } });
+    };
+    const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 0.2 } });
+    const safetyGate = new SafetyGate({ allowWrite: true });
+    const x1 = new XAdapter({
+      clientId: 'z3-client-a', clientSecret: 'z3-secret-a', refreshToken: 'z3-ref-1',
+      fetchImpl, config, safetyGate, now,
+      quotaStore: new FileQuotaStore({ directory: dir, now }),
+    });
+    await x1.postTweet('see example.zip');
+    assert.ok(Math.abs(x1.spentUsd - 0.2) < 1e-9);
+    assert.equal(tokenCalls, 1);
+    assert.equal(tweets, 1);
+
+    // Rotated refresh token plus a fresh adapter/FileQuotaStore instance
+    // (host restart) must keep the same daily ledger and budget.
+    const x2 = new XAdapter({
+      clientId: 'z3-client-a', clientSecret: 'z3-secret-a', refreshToken: 'z3-ref-2',
+      fetchImpl, config, safetyGate, now,
+      quotaStore: new FileQuotaStore({ directory: dir, now }),
+    });
+    await assert.rejects(() => x2.postTweet('see example.mov'), /daily budget would be exceeded/);
+    assert.equal(tweets, 1);
+    assert.ok(Math.abs(x2.spentUsd - 0.2) < 1e-9);
+
+    // Even with no process-wide OAuth session left, the stable client
+    // fingerprint still maps to the same persisted budget.
+    clearXOAuthSessionsForTests();
+    const x3 = new XAdapter({
+      clientId: 'z3-client-a', clientSecret: 'z3-secret-a', refreshToken: 'z3-ref-2',
+      fetchImpl, config, safetyGate, now,
+      quotaStore: new FileQuotaStore({ directory: dir, now }),
+    });
+    await assert.rejects(() => x3.postTweet('see example.technology'), /daily budget would be exceeded/);
+    assert.equal(tweets, 1);
+    assert.ok(Math.abs(x3.spentUsd - 0.2) < 1e-9);
+  } finally {
+    clearXOAuthSessionsForTests();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('L2 in-flight refresh sessions are protected from LRU eviction until refresh finishes', async () => {
+  clearXOAuthSessionsForTests();
+  try {
+    let release;
+    const pendingToken = new Promise((resolve) => { release = resolve; });
+    let tokenCalls = 0;
+    let reads = 0;
+    const fetchImpl = async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/2/oauth2/token') {
+        tokenCalls += 1;
+        if (tokenCalls === 1) return pendingToken;
+        return jsonResponse({
+          access_token: 'l2p-acc', expires_in: 7200, refresh_token: 'l2p-ref-rotated',
+        });
+      }
+      reads += 1;
+      return jsonResponse({ data: [] });
+    };
+    const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } });
+    const now = () => new Date('2026-12-27T02:00:00.000Z');
+    const active = new XAdapter({
+      clientId: 'l2p-client', clientSecret: 'l2p-secret', refreshToken: 'l2p-ref',
+      fetchImpl, config, safetyGate: gate(), now,
+    });
+    const pending = active.getFollowing('123', 10);
+    for (let i = 0; i < 20 && tokenCalls === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.equal(tokenCalls, 1);
+    for (let i = 0; i < 32; i += 1) {
+      new XAdapter({
+        clientId: `l2p-other-${i}`, clientSecret: `l2p-secret-${i}`, refreshToken: `l2p-ref-${i}`,
+        fetchImpl, config, safetyGate: gate(), now,
+      });
+    }
+    // The in-flight session is skipped, so an older unprotected session is
+    // evicted instead and the protected entry survives.
+    assert.equal(xOAuthSessionEntryCountForTests(), 32);
+    release(jsonResponse({
+      access_token: 'l2p-acc', expires_in: 7200, refresh_token: 'l2p-ref-rotated',
+    }));
+    await pending;
+    assert.equal(reads, 1);
+    assert.equal(xOAuthSessionEntryCountForTests(), 32);
+    // A new adapter with the rotated token reuses the surviving session and
+    // does not spend the single-use refresh token again.
+    const again = new XAdapter({
+      clientId: 'l2p-client', clientSecret: 'l2p-secret', refreshToken: 'l2p-ref-rotated',
+      fetchImpl, config, safetyGate: gate(), now,
+    });
+    await again.getFollowing('123', 10);
+    assert.equal(tokenCalls, 1);
+    assert.equal(reads, 2);
+  } finally {
+    clearXOAuthSessionsForTests();
+  }
+});
+
+test('L2 sessions awaiting token persistence are protected from LRU eviction until persisted', async () => {
+  clearXOAuthSessionsForTests();
+  try {
+    let tokenCalls = 0;
+    const fetchImpl = async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/2/oauth2/token') {
+        tokenCalls += 1;
+        return jsonResponse({
+          access_token: 'l2e-acc', expires_in: 7200, refresh_token: 'l2e-ref-rotated',
+        });
+      }
+      return jsonResponse({ data: [] });
+    };
+    const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } });
+    const now = () => new Date('2026-12-27T02:00:00.000Z');
+    const failing = new XAdapter({
+      clientId: 'l2e-client', clientSecret: 'l2e-secret', refreshToken: 'l2e-ref',
+      onRefreshToken: async () => { throw new Error('disk full'); },
+      fetchImpl, config, safetyGate: gate(), now,
+    });
+    await assert.rejects(() => failing.getFollowing('123', 10), /persistence failed: disk full/);
+    assert.equal(tokenCalls, 1);
+    for (let i = 0; i < 32; i += 1) {
+      new XAdapter({
+        clientId: `l2e-other-${i}`, clientSecret: `l2e-secret-${i}`, refreshToken: `l2e-ref-${i}`,
+        fetchImpl, config, safetyGate: gate(), now,
+      });
+    }
+    assert.equal(xOAuthSessionEntryCountForTests(), 32);
+    const persisted = [];
+    const retrying = new XAdapter({
+      clientId: 'l2e-client', clientSecret: 'l2e-secret', refreshToken: 'l2e-ref-rotated',
+      onRefreshToken: async (token) => { persisted.push(token); },
+      fetchImpl, config, safetyGate: gate(), now,
+    });
+    await retrying.getFollowing('123', 10);
+    assert.equal(tokenCalls, 1);
+    assert.deepEqual(persisted, ['l2e-ref-rotated']);
+    assert.equal(xOAuthSessionEntryCountForTests(), 32);
+  } finally {
+    clearXOAuthSessionsForTests();
+  }
+});
+
+test('L2 when every session has a refresh in flight the map may exceed 32 temporarily and shrinks after', async () => {
+  clearXOAuthSessionsForTests();
+  try {
+    const resolvers = [];
+    let tokenCalls = 0;
+    const fetchImpl = async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/2/oauth2/token') {
+        tokenCalls += 1;
+        return new Promise((resolve) => { resolvers.push(resolve); });
+      }
+      return jsonResponse({ data: [] });
+    };
+    const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } });
+    const now = () => new Date('2026-12-27T02:00:00.000Z');
+    const pending = [];
+    for (let i = 0; i < 33; i += 1) {
+      const adapter = new XAdapter({
+        clientId: `l2all-${i}`, clientSecret: `l2all-secret-${i}`, refreshToken: `l2all-ref-${i}`,
+        fetchImpl, config, safetyGate: gate(), now,
+      });
+      pending.push(adapter.getFollowing('123', 10));
+      for (let tick = 0; tick < 20 && tokenCalls !== i + 1; tick += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      assert.equal(tokenCalls, i + 1);
+    }
+    assert.equal(xOAuthSessionEntryCountForTests(), 33);
+    for (let i = 0; i < 33; i += 1) {
+      resolvers[i](jsonResponse({
+        access_token: `l2all-acc-${i}`, expires_in: 7200, refresh_token: `l2all-rot-${i}`,
+      }));
+    }
+    await Promise.all(pending);
+    assert.equal(xOAuthSessionEntryCountForTests(), 32);
+  } finally {
+    clearXOAuthSessionsForTests();
+  }
+});
+
+test('L2 X OAuth sessions and rotated-token aliases are bounded', async () => {
+  clearXOAuthSessionsForTests();
+  try {
+    let token = 'l2-ref-0';
+    let tokenCalls = 0;
+    const fetchImpl = async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/2/oauth2/token') {
+        tokenCalls += 1;
+        return jsonResponse({
+          access_token: `l2-acc-${tokenCalls}`, expires_in: 0,
+          refresh_token: `l2-ref-${tokenCalls}`,
+        });
+      }
+      return jsonResponse({ data: [] });
+    };
+    const config = mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } });
+    const now = () => new Date('2026-12-27T02:00:00.000Z');
+    for (let i = 0; i < 12; i += 1) {
+      const adapter = new XAdapter({
+        clientId: 'l2-client', clientSecret: 'l2-secret', refreshToken: token,
+        fetchImpl, config, safetyGate: gate(), now,
+      });
+      await adapter.getFollowing('123', 10);
+      token = `l2-ref-${tokenCalls}`;
+    }
+    assert.equal(tokenCalls, 12);
+    const aliasEntries = xOAuthSessionEntryCountForTests();
+    assert.ok(aliasEntries > 0 && aliasEntries <= 8, `alias entries: ${aliasEntries}`);
+
+    clearXOAuthSessionsForTests();
+    for (let i = 0; i < 40; i += 1) {
+      new XAdapter({
+        clientId: `l2-client-${i}`, clientSecret: `l2-secret-${i}`, refreshToken: `l2-ref-${i}`,
+        fetchImpl, config, safetyGate: gate(), now,
+      });
+    }
+    assert.equal(xOAuthSessionEntryCountForTests(), 32);
+  } finally {
+    clearXOAuthSessionsForTests();
+  }
 });

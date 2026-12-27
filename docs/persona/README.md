@@ -18,7 +18,7 @@ through the host layer (`validatePersonaHost()` / `validateHostPersona()` in
 | --- | --- |
 | `name` | Display name (required). |
 | `personality.traits[]` / `personality.description` | Character traits and a short description. |
-| `schedule.timezone` | IANA timezone, e.g. `Asia/Taipei`. |
+| `schedule.timezone` | IANA timezone, e.g. `Asia/Taipei`. Persona metadata: the bundled local host uses its own shared time-zone setting (`settings.timezone`, auto-detected or chosen in the settings dropdown) for quiet hours, wake windows, proactive contact, diary, and windowsill dates; the installer also asks for that shared setting separately. |
 | `schedule.activeWindows[]` / `quietWindows[]` | `HH:MM` windows (overnight allowed). |
 | `speakingStyle.tone` / `catchphrases[]` | Voice guidance for generated text. |
 | `speakingStyle.emojiUse` | `never` / `sparingly` / `often`. |
@@ -75,6 +75,172 @@ lookalikes such as Cyrillic U+0430 for `a`, Cyrillic U+0455 for `s`, or
 Greek U+03B1 for `a` remain a known limitation and are not blocked. The
 sleep farewell line is separate from both pools and does not change the
 graceful-sleep behavior.
+
+## Life-loop core
+
+`src/life.mjs` (exported by `src/index.mjs`) is pure logic: it imports only
+`src/core.mjs`, has no `node:http` / `node:fs` / `node:os` dependency, makes
+no network requests, and draws no screen. The host calls it on a timer,
+performs fetches and rendering, and reports results back as facts. All
+defaults live in exported, frozen constants (`LIFE_DEFAULTS` and the
+individual policy objects); `LifeLoop` accepts policy overrides and the
+bundled host exposes them in settings:
+
+- **Wake schedule (`LifeSchedule`, `WAKE_POLICY`):** windows 09:00–11:30
+  and 19:00–22:00, at most 1 wake per window and 2 per day, never within
+  10 minutes of the top of the hour. At each window start the loop makes
+  and persists a whole-window skip decision (`skipChance`, default 20%);
+  if not skipped it picks a non-top-of-hour time inside the window
+  (`pickWakeTime`) and reports `scheduled` until then. Wake actions are
+  `browse` and `organize`; the bedtime action is `diary`. `evaluateWake()`
+  returns `wake` plus a reason code (`sleeping`, `outside-window`,
+  `window-limit`, `daily-limit`, `top-of-hour`, `skipped`,
+  `quota-exhausted-sleeping`, or `wake`); `wake()` also returns
+  `scheduled` with `wakeAt` while waiting for the chosen time. `LifeSchedule`
+  takes an optional IANA `timezone`; when omitted, wake windows and day keys
+  use the host's local time. The bundled local host passes its configured
+  user time zone (auto-detected from the OS/browser or chosen in the settings
+  dropdown) and a change takes effect immediately.
+- **Content decisions (`LifeLoop.decideContent` / `browse`):** returns
+  `record`, `share`, `post`, or `silence` with a reason code. Share
+  threshold is 60/100; items below 30 are only recorded silently;
+  permanent dedupe for seen/shared/interacted/disliked items; a topic
+  shared once cools down for 7 days; share-desire blocking and taste
+  mismatches are reported with their own reasons. Posting respects
+  `WRITE_LIMITS` (2 per platform per day, 3 total per day, default mode
+  `pending`) and only returns a decision — the host still runs the write
+  policy and preconditions. When the model quota is exhausted the
+  companion sleeps; a wake returns `quota-exhausted-sleeping` and
+  `decideContent` records at most, never shares or posts. The topic
+  cooldown is checked before posting; successful shares and pending/sent
+  post outcomes are written to short-term memory and diary via
+  `recordPostOutcome()` (unknown/failed outcomes are not recorded as sent).
+- **Taste profile (`TasteProfile`, `TASTE_POLICY`):** settings cover liked
+  and disliked keywords/accounts and topic scores; `scoreItem()` returns
+  `filtered` / `reason` / `score` / `matches` / `matchedTopics`;
+  `recordResponse()` applies `like` / `dislike` / `ignore` mood and topic
+  deltas and returns the updated profile.
+- **Share and proactive contact (`ProactivePolicy`, `PROACTIVE_DEFAULTS`):**
+  three frequency levels — `restraint` (default: 1 per day, 12h minimum
+  interval, 24h cooldown), `standard` (3 / 4h / 6h), `active` (6 / 90m /
+  2h). Quiet hours default to 22:30–07:30, 24h without a reply counts as
+  ignored and doubles the minimum interval (2x, capped at 4x; the cooldown
+  is unchanged), and 24h of silence triggers a long-silence check-in. The
+  long-silence check-in still counts toward the daily cap, minimum interval,
+  and cooldown. Proactive contact is always on and has **no off switch**
+  (`hasOffSwitch: false`); the host chooses the frequency level and may
+  override quiet hours, daily cap, minimum interval, cooldown, long-silence
+  threshold, and ignore threshold. Quiet hours are a user setting, not a
+  constant: the installer Q&A, chat, and the local host settings page share
+  one value (last change wins), with the settings page and installer Q&A forms
+  unchanged. Chat accepts only three fixed, whole-message patterns:
+  `安靜時段改成 <time> 到 <time>`, `以後<time>後不要吵我`, and
+  `深夜不要打擾我，<time> 到 <time>` (24-hour times or 上午/下午/晚上 plus
+  point hours; pattern 2 changes only the start and keeps the current end).
+  A matching request is written directly to settings without first proposing
+  a candidate, and the reply confirms the new interval and how to change it;
+  if the interval is already current, it says no change is needed. A candidate
+  is valid only for the immediately following message: only an exact `可以`,
+  `好`, or `確定` (allowing only surrounding spaces and a sentence-ending `。`, `！`, or `!`; question marks and ellipses are not agreement) counts
+  as agreement, and the candidate is written only after the user agrees. Every
+  other reply clears the candidate immediately and writes nothing, including
+  variants such as `好吧`, `好啊`, `好喔`, `好的`, `嗯`, `對`, `沒問題`,
+  `可以喔`, `同意`, `OK`, and `好的，謝謝`, vague replies such as `晚一點`,
+  `再晚一點`, or `早一點`, and refusals such as `不要`, `太早了，不要`,
+  `先不要，謝謝`, `不要改太多`, `不要改時間`, `不要改了吧`, `不改`, `先不改`, `暫時不改`, `先別改`, `先不用`, `不要改動`, `不要改設定`, `這個設定不要改`, `我不要改這個設定`, `算了`, `算了吧`, and `太早了呢`.
+  A refusal replies that quiet hours stay at the current interval, while other
+  non-agreement replies ask the user to reply `可以` or restate a fixed pattern.
+  Ordinary chat that is not a change request gets a normal reply and also
+  clears the candidate. A candidate never crosses messages, restarts, or
+  proactive messages (ordinary chat, a message blocked by the safety gate, a message sent while the companion is asleep, a host restart, or an interleaved proactive message clears it); when a new fixed pattern arrives while a
+  candidate exists, the new pattern is written directly and the old candidate
+  is not kept; changing quiet hours on the settings page also clears the
+  candidate. A message with a quiet-hours clue or a time-change clue (negation, vague wording, multiple ranges, extra content, or unrelated schedules; polite short phrases such as `請勿打擾`, `勿打擾`, and `不要打擾` (including trailing particles such as `不要打擾我了`, `別吵我啦`, and `不要吵我好不好`); day-shift or broader period words when they appear with a quiet-hours or time-change clue; and vague changes) gets a clarifying question with the three pattern examples, writes nothing, and clears the old candidate; a sentence that merely mentions a time range without a quiet-hours or change clue, and completely unrelated chat, get a normal reply. Quiet hours only block proactive contact, automatic platform posts
+  (a proactive action), and push notifications, never replies to the user, and
+  overnight ranges such as 22:30–07:30 are handled correctly. Deep-night
+  priority: when quiet hours overlap a wake window, the window keeps only the
+  remaining part (clipped), with no postponement and no make-up wake; a fully
+  covered wake window is cancelled for that day; if quiet hours begin in the
+  middle of a wake window and a wake plan already exists, that plan is marked for
+  rescheduling; after quiet hours end there is no immediate wake, and a future
+  time is picked inside the remaining part of the same window after checking the
+  window and daily wake caps (skipping the window if no usable time remains or a
+  cap is reached); if no plan existed yet, the window still rolls skipChance
+  normally at quiet end before picking a time; after deep night ends there is
+  no immediate proactive contact, while cooldowns and daily caps still count
+  as usual; for a wake window that crosses midnight, per-window wake counts are accumulated across days under the window's start date (not reset at midnight), while the daily cap still counts by calendar day. `ProactivePolicy` accepts
+  an optional IANA `timezone`; when omitted it uses the host's local time.
+- **Memory (`LifeMemory`, `MEMORY_POLICY`):** short-term entries expire
+  after 14 days and recall up to 5; long-term entries do not expire, keep
+  at most 200 (oldest evicted) and recall up to 8; diary entries expire
+  after 90 days and recall up to 3 (all retention and recall values are
+  host-overridable). Each type has its own recall switch (all on by
+  default; the local host exposes the switches). Explicit like/dislike
+  statements are summarized into long-term preferences with dedupe and a
+  cap. Sources must be one of youtube / x / facebook / instagram / threads,
+  or local with no URL.
+- **Windowsill footprint (`WindowsillBook`):** per-day record of seen
+  items, thoughts, appointments, and diary entries, queryable by day
+  (`day(dateKey)` / `days()`), with appointments that can be resolved and
+  diary entries kept alongside memory.
+- **Appointments (`APPOINTMENT_POLICY`):** up to 3 pending, minimum 30
+  minutes apart, activities `browse` / `organize` / `diary` / `chat`;
+  appointments never post to platforms.
+- **Push settings (`PUSH_POLICY`):** local page is the default channel;
+  browser notifications are available only after the user confirms
+  (`userConfirmed: true`); turning browser notifications off falls back to
+  the local page. Email and webhook fields exist for future configuration
+  only — they are not implemented and cannot be enabled here.
+- **Fetch plan (`buildFetchPlan`, `FETCH_LIMITS`):** YouTube 2 keywords ×
+  10 results, 10 subscription videos, 3 comments per video, at most 3
+  videos read for comments per wake, 10,000 daily units / 100 searches;
+  X 10 tracked accounts / 10 keyword items, off by default and requiring a
+  positive daily budget; Meta 10 per platform, personal accounts
+  unsupported; at most 30 items per platform per wake. The host executes
+  the fetch; the core supplies limits and reasons, and the host may
+  override these limits (the local host exposes YouTube daily units
+  1–10000 and daily searches 1–100). `wakeLog` and `wakePlans` keep only
+  the most recent 14 local days and are pruned on restore, wake, and
+  snapshot.
+
+## Local host integration
+
+The bundled local host persists the `LifeLoop` snapshot in its own host
+state (including `wakePlans`), ticks on a timer, and only acts inside the
+core wake windows. At each window start it persists the whole-window skip
+decision; otherwise it wakes at the chosen non-top-of-hour time and runs
+`browse` and `organize` (preference summary, memory prune, and a 21:00
+diary appointment when appropriate). It fetches platform items within
+`buildFetchPlan` limits, actually reads bounded YouTube comments
+(`commentsPerVideoMax` / `maxVideosWithComments`, stopping on quota/429),
+passes items to core `browse` / `decideContent`, records what was seen on
+the windowsill (with per-entry source), shares at the core threshold in
+local chat with link and reason, and reports interactions and outcomes
+back to the core. Chat prompts include core `recall()` across enabled
+memory types; chat feedback on the last share updates taste, mood, and
+long-term preferences. Successful shares and pending/sent posts are written
+to memory and diary. It writes the bedtime diary, executes due local-only
+  appointments (or marks them skipped), and keeps quota-exhausted sleep from
+  waking, fetching, posting, or initiating contact. The windowsill page reads
+  only `WindowsillBook` / `todayFootprint` results. Push summaries go to the
+  local page by default; browser notifications require an explicit opt-in,
+  and Email/Webhook fields are marked not implemented and cannot be enabled.
+  Deep-night priority clips overlapping wake windows to the remaining part,
+  cancels a window fully covered by quiet hours, and does not start a
+  proactive contact immediately after deep night ends; cooldowns and daily
+  caps still count as usual.
+Platform writes recheck the sleep/stop guard immediately before the HTTP
+write (for X, after the OAuth refresh await and before `fetch`); a held
+write stays `pending` without sending or spending budget/quota, and a
+`sent` result discovered after the host entered sleep is reported as sent
+during sleep; the sent record and diary entry are kept and marked as sent
+during sleep, it is not recorded as a manual user action, and it is not
+re-sent.
+YouTube discoveries are recorded on the windowsill but are not auto-posted
+by this host; X/Meta writes follow the core write policy and default to
+pending drafts. Settings expose the configurable life policies, and the
+platform guides include official links. See `docs/host/state-contract.md`
+and `docs/write/platform-writes.md`.
 
 ## Validation rules
 
@@ -134,3 +300,110 @@ graceful-sleep behavior.
 字元取代英文字母的繞過仍是已知限制。
 兩場景各自記錄觸發與冷卻、可各自關閉；
 被拒絕或忽略後只冷卻該場景 7 天。睡眠道別與優雅降級行為不受影響。
+
+## 生活閉環核心
+
+`src/life.mjs`（由 `src/index.mjs` 匯出）是純邏輯：只 import
+`src/core.mjs`，不依賴 `node:http`／`node:fs`／`node:os`，不發網路請求、
+不畫畫面。宿主定時呼叫它、負責抓取與呈現，並把結果當事實回報。預設
+數值集中在匯出且凍結的常數（`LIFE_DEFAULTS` 與各政策物件）；`LifeLoop`
+接受政策覆寫，本地宿主設定頁也可調：
+
+- **作息與醒來（`LifeSchedule`、`WAKE_POLICY`）：**時段 09:00–11:30 與
+  19:00–22:00，每時段最多醒 1 次、每日最多 2 次，避開整點前後 10 分鐘。
+  每個時間窗開始先做並保存整窗跳過決定（`skipChance`，預設 20%）；沒
+  跳過就在窗內挑非整點時間（`pickWakeTime`），等待期間回 `scheduled`。
+  醒來動作是 `browse` 與 `organize`；睡前動作是 `diary`。`LifeSchedule`
+  接受選填的 IANA `timezone`；未指定時作息窗與日期鍵用宿主本機時間；
+  本地宿主傳入使用者設定的時區（自動抓取作業系統／瀏覽器時區，或從設定
+  畫面下拉清單更改），改後立即生效。
+  `evaluateWake()` 回傳是否醒來與原因碼（`sleeping`、
+  `outside-window`、`window-limit`、`daily-limit`、`top-of-hour`、
+  `skipped`、`quota-exhausted-sleeping` 或 `wake`）；`wake()` 另會在
+  等待選定時間時回 `scheduled` 與 `wakeAt`。
+- **看內容決策（`LifeLoop.decideContent`／`browse`）：**回傳 `record`、
+  `share`、`post` 或 `silence` 與原因碼。分享門檻 60/100；低於 30 分
+  只默默記錄；看過／分享過／互動過／不喜歡的內容永久去重；同一主題
+  分享後冷卻 7 天；分享欲不足與口味不合各有原因碼。發文遵守
+  `WRITE_LIMITS`（每平台每日 2 篇、全平台每日 3 篇，預設模式
+  `pending`），且只回傳決策——宿主仍須執行寫入政策與前置檢查。模型
+  額度耗盡時角色睡眠；這時醒來會回 `quota-exhausted-sleeping`，
+  `decideContent` 最多只記錄，不分享也不發文。
+- **口味設定（`TasteProfile`、`TASTE_POLICY`）：**可設喜歡／不喜歡的
+  關鍵字與帳號、主題分數；`scoreItem()` 回傳 `filtered`／`reason`／
+  `score`／`matches`／`matchedTopics`；`recordResponse()` 依 `like`／
+  `dislike`／`ignore` 調整心情與主題分數。
+- **分享與主動聯繫（`ProactivePolicy`、`PROACTIVE_DEFAULTS`）：**三級
+  頻率——`restraint`（預設：每日 1 次、最短間隔 12 小時、冷卻 24 小時）、
+  `standard`（3 次／4 小時／6 小時）、`active`（6 次／90 分鐘／2 小時）。
+  安靜時段預設 22:30–07:30；超過 24 小時沒回覆視為忽略，最短間隔加倍
+  （2 倍、上限 4 倍；冷卻不變）；沉默 24 小時觸發久未聯繫關心，但這也
+  計入每日上限、最小間隔與冷卻。主動聯繫永遠開啟、**沒有關閉選項**
+  （`hasOffSwitch: false`）；宿主可選頻率級別，也可覆寫安靜時段、每日
+  上限、最小間隔、冷卻、久未互動門檻與忽略門檻。安靜時段是使用者設定，不是寫死的常數：安裝問答、聊天與本地宿主設定畫面共用同一份值（以最後一次修改為準），設定畫面與安裝問答的填寫方式不變；聊天只接受三種錨定整句的固定句型（`安靜時段改成 <時間> 到 <時間>`、`以後<時間>後不要吵我`、`深夜不要打擾我，<時間> 到 <時間>`；時間可用 24 小時制或上午／下午／晚上加點數，句型 2 只改開始並維持目前結束）。符合句型時直接寫入，不先提候選，並回覆新區間與更改方式；新區間與目前相同時回覆已經是該區間、不用改。候選只對緊接下一句有效：只有緊接的下一句是「可以」「好」或「確定」（只容許前後空白與句尾的「。」「！」「!」，問號與省略號不算同意）才算同意，使用者同意才寫入候選；其他任何回覆（包括「好吧」「好啊」「好喔」「好的」「嗯」「對」「沒問題」「可以喔」「同意」「OK」「好的，謝謝」等變體、模糊說法與否定短回覆）都會立即清除候選、不寫入；拒絕時回覆安靜時段維持目前區間，其他非同意回覆會清除候選並回問，請使用者回「可以」或重說固定句型；未認出更改意圖的一般聊天照一般回覆，也會清除候選。候選不跨句、不跨重開、不跨主動訊息，被安全閘門擋下的訊息與睡眠中送出的訊息也會清除候選；候選存在時收到新的固定句型，直接以新句型寫入，不保留舊候選；在設定畫面改安靜時段也會清除候選。帶有安靜時段線索或更改時間線索的訊息（含否定、模糊、多區間、其他內容或無關排程；禮貌短句、搭配安靜時段或更改線索的日移詞或時段詞、模糊更改）會回問並附三種句型範例，不寫入並清舊候選；單純提到時間範圍而沒有安靜時段或更改線索的句子（例如「8:00到10:00要開會」「明天8:00到10:00要開會」）與完全無關的聊天照一般回覆。安靜時段只擋主動聯繫、自動平台發文（屬主動行為）與推送，不擋回覆使用者；跨午夜（例如 22:30–07:30）正確處理。深夜優先：安靜時段與作息窗重疊時只保留剩餘部分（裁切），不順延、不補發；中途遇安靜時段時，若該窗已有喚醒計畫就標記待重排，安靜結束後在同窗剩餘時間挑未來時間（重排前檢查每窗與每日上限；無可用時間或達上限就跳過）；若尚無計畫則照一般流程擲整窗跳過機率；蓋滿整個醒來窗則取消當天該窗；深夜結束不連續主動聯繫，冷卻與每日上限照常計算。`ProactivePolicy` 接受選填的 IANA `timezone`，未指定時用宿主本機時間。
+- **記憶升級（`LifeMemory`、`MEMORY_POLICY`）：**短期記憶預設 14 天到期、
+  每次最多召回 5 條；長期記憶不到期、最多保留 200 條（滿了淘汰最舊）、
+  召回 8 條；日記 90 天到期、召回 3 條（上述保留與召回值皆可由宿主
+  覆寫）。每種類型各有召回開關（預設全開，本地宿主設定頁可切換）。
+  明確說喜歡／不喜歡會被規則式歸納成長期偏好（去重、有上限）；
+  來源只接受 youtube／x／facebook／instagram／threads，或無網址的 local。
+- **窗台足跡（`WindowsillBook`）：**按天記錄看過的內容、想法、預約與
+  日記，可用 `day(dateKey)`／`days()` 查詢；預約可結案，日記與記憶
+  並存。
+- **預約（`APPOINTMENT_POLICY`）：**待辦最多 3 個、間隔至少 30 分鐘，
+  活動為 `browse`／`organize`／`diary`／`chat`；預約不會發到平台。
+- **推送方式（`PUSH_POLICY`）：**預設走本機頁面；瀏覽器通知須使用者
+  確認（`userConfirmed: true`）才可用，關掉瀏覽器通知會退回本機頁面。
+  Email 與 Webhook 只留設定欄位，未實作、也不能在此啟用。
+- **抓取計畫（`buildFetchPlan`、`FETCH_LIMITS`）：**YouTube 2 個關鍵字
+  × 10 筆、訂閱影片 10 筆、每支影片留言上限 3 則、每次醒來最多讀 3 支
+  影片的留言、每日 10,000 units／100 次搜尋；X 追蹤 10 個帳號／關鍵字
+  10 筆，預設關閉且要填正數每日預算；Meta 每平台 10 筆，不支援個人
+  帳號；每平台每次醒來最多 30 筆。抓取由宿主執行，核心提供上限與原因；
+  這些上限可由宿主覆寫。
+
+本地宿主把 `LifeLoop` 快照存在自己的宿主狀態（含 `wakePlans`），計時器
+只在核心醒來時段內動作：每個時間窗先做並保存整窗跳過決定，否則在窗內
+挑非整點時間醒來，執行 `browse` 與 `organize`（歸納偏好、清理記憶、
+必要時排睡前日記預約）；依 `buildFetchPlan` 上限抓取平台內容，YouTube
+留言實際讀取受每支影片與每輪影片數上限限制，遇配額或 429 停止。聊天
+提示會帶入核心 `recall()`（依三型召回開關與上限）；使用者對分享的回應
+（喜歡／不喜歡／忽略）會交核心更新口味、心情與長期偏好。看過的內容記到
+窗台（每條顯示來源），分享成功與發文待確認／已送出會寫入記憶與日記；
+睡眠期間不醒、不抓、不主動發文、不主動留言；抓取途中入睡會停止後續平台／
+關鍵字／留言／帳號請求，醒來後時間已超出時段或進入安靜時段也不動作。
+作息窗、醒來時間、日記與窗台日期都依設定的時區計算，睡前日記以設定的
+安靜時段作為夜間界線；設定畫面可改安靜時段與時區下拉清單，聊天也能改
+安靜時段（只認三種固定句型；符合時直接寫入並回覆新區間與更改方式；候選只對緊接下一句的「可以」「好」或「確定」有效，使用者同意才寫入，其他回覆、重開或主動訊息都會清除候選）。
+深夜優先會把與安靜時段重疊的作息窗裁切到剩餘部分、蓋滿整個醒來窗時取消
+當天該窗、深夜結束不連續主動聯繫，冷卻與每日上限照常計算。
+平台寫入前（含 X OAuth refresh 完成後、實際 HTTP 送出前）也會重檢睡眠／
+停止守門，拒絕時維持 `pending`、不送出、不扣 X 預算或 YouTube 配額；
+若送出結果為已送出後才發現角色已入睡，會如實標示送出期間入睡
+（`sentDuringSleep`／`sleeping-after-send`），保留已送出紀錄與日記、
+不記為使用者手動觸發、不重送。
+`wakeLog`／`wakePlans` 只保留最近 14 個本機日，restore、wake、snapshot
+時清理；只有明確喜歡／不喜歡的回應會更新口味，無關聊天不動 `lastShare`。
+窗台頁面只讀 `WindowsillBook`／
+`todayFootprint` 結果。推送預設只到本機頁面；瀏覽器通知要明確開啟，
+Email／Webhook 只留欄位並標未實作、不能啟用。生活閉環在 YouTube 的
+發現只記窗台、不自動發文；X／Meta 寫入依核心政策，預設是待確認草稿；
+設定頁可調作息、分享門檻、主動政策、抓取（含 YouTube 每日單位／搜尋
+上限）、X 五項寫入成本（每項 0.001–1000 美元）、記憶、預約、寫入上限
+與召回開關；X 含連結成本以內嵌完整 IANA TLD 清單（1435 筆）另加 141 筆
+twitter-text 會辨識的補充 TLD（含 `.onion`、`.an`、`.tp`、`.um`、`.bl`）
+並先經逐 label IDNA 正規化判斷（含 `example.公司` 等 IDN 頂級網域、
+分解形式組合字元、全形句點與前後 `_`／`-` 邊緣字元，以及 `xn--` 頂級
+網域；任何以點分隔且結尾是有效 TLD 的前綴都算，所以
+`example.com.zzzz` 也算；長網域不因超過 253 字元跳過；`今天。明天`
+不誤判；連字號／底線片段如 `Node.js-com`、`Hello.bar-baz`、
+`example.co-m` 與全形句點數字句 `版本1。中文`、`第1。章`、`2026。年`
+屬刻意保守誤判），
+OAuth 每日預算以 clientId 穩定指紋計算（輪替／重啟不重置；`bdd123b` 舊
+指紋的舊狀態升級會一次性重置當日花費），`xOAuthSessions` 整個對照表最多
+32 個鍵（含 alias，每 session 最多 8 個 alias），有進行中或待持久化工作的
+session 會暫時跳過淘汰（可能暫時超過 32，完成後再淘汰）；若宿主 callback
+持續失敗，這些持久化失敗的 session 會一直受保護，大量不同憑據可能讓對照表
+長期超過 32 個鍵；
+平台指南含官方連結。詳見 `docs/host/state-contract.md` 與
+`docs/write/platform-writes.md`。

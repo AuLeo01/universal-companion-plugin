@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUniversalCompanion } from '../src/factory.mjs';
+import { DEFAULT_CONFIG } from '../src/config.mjs';
 import { WriteJournal, classifyWriteError } from '../src/writes.mjs';
 import { SafetyGate } from '../src/core.mjs';
 
@@ -27,10 +28,24 @@ function companion({ fetchImpl, config = {}, credentials = {}, ...rest } = {}) {
   });
 }
 
-test('writes refuse without host opt-in; dry-run preview still works', async () => {
+test('writes are on by default in pending mode; explicit off still refuses and preview works', async () => {
   let calls = 0;
   const fetchImpl = async () => { calls += 1; return jsonResponse({ id: '1' }); };
+  const defaultCompanion = createUniversalCompanion({
+    credentials: { youtubeApiKey: 'yt-key', metaAccessToken: 'meta-token' },
+    fetchImpl,
+  });
+  const defaultPreview = defaultCompanion.writes.preview(
+    { platform: 'facebook', action: 'post', accountId: '123', text: 'hello' });
+  assert.equal(defaultPreview.dryRun, true);
+  assert.equal(defaultPreview.writeEnabled, true);
+  assert.equal(defaultPreview.wouldDispatch, true);
+  assert.equal(defaultCompanion.config.write.mode, 'pending');
+
   const readOnly = createUniversalCompanion({
+    config: {
+      readOnly: true, allowWrite: false, write: { enabled: false, mode: 'pending' },
+    },
     credentials: { youtubeApiKey: 'yt-key', metaAccessToken: 'meta-token' },
     fetchImpl,
   });
@@ -47,6 +62,45 @@ test('writes refuse without host opt-in; dry-run preview still works', async () 
   assert.equal(readOnly.writeJournal.size, 0);
 });
 
+test('X write preview prices URL posts and replies higher and follows configurable write costs', () => {
+  assert.deepEqual(DEFAULT_CONFIG.x.writeCostsUsd, {
+    post: 0.015, reply: 0.015, like: 0.015, postWithUrl: 0.2, replyWithUrl: 0.2,
+  });
+  const c = companion({
+    fetchImpl: async () => { throw new Error('preview must not fetch'); },
+    config: { x: { enabled: true, dailyBudgetUsd: 5, ownedReadsOnly: false } },
+    credentials: { xBearerToken: 'x-preview-token' },
+  });
+  const estimate = (draft) => c.writes.preview(draft).estimate;
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'hello panda' }).amount, 0.015);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'see https://example.com/a' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'see example.com/pay' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'see example.公司' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'see example.公司/pay' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'see cafe\u0301.com' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'example._公司' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: '例子。公司_' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: '今天。明天' }).amount, 0.015);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'see t.co/abc' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'post', text: 'Node.js 3.14 版本1.2 Hello. World' }).amount, 0.015);
+  assert.equal(estimate({ platform: 'x', action: 'reply', targetId: '123', text: 'reply' }).amount, 0.015);
+  assert.equal(estimate({ platform: 'x', action: 'reply', targetId: '123', text: 'see www.example.com' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'reply', targetId: '123', text: 'see example.com/pay' }).amount, 0.2);
+  assert.equal(estimate({ platform: 'x', action: 'like', targetId: '123' }).amount, 0.015);
+  const custom = companion({
+    fetchImpl: async () => { throw new Error('preview must not fetch'); },
+    config: {
+      x: {
+        enabled: true, dailyBudgetUsd: 5, ownedReadsOnly: false,
+        writeCostsUsd: { postWithUrl: 0.35, replyWithUrl: 0.45 },
+      },
+    },
+    credentials: { xBearerToken: 'x-preview-token' },
+  });
+  assert.equal(custom.writes.preview({ platform: 'x', action: 'post', text: 'http://example.org/x' }).estimate.amount, 0.35);
+  assert.equal(custom.writes.preview({ platform: 'x', action: 'reply', targetId: '123', text: 'http://example.org/x' }).estimate.amount, 0.45);
+  assert.equal(custom.writes.preview({ platform: 'x', action: 'post', text: 'plain' }).estimate.amount, 0.015);
+});
 test('pending draft waits for host confirmation, then sends and verifies', async () => {
   const seen = [];
   const fetchImpl = async (url, options) => {
@@ -273,12 +327,14 @@ test('B1: contradictory write opt-in spellings are rejected, consistent ones pas
   assert.equal(mergeConfig({
     readOnly: false, allowWrite: true, write: { enabled: true, mode: 'auto' },
   }).write.mode, 'auto');
-  assert.equal(mergeConfig({}).write.enabled, false);
+  assert.equal(mergeConfig({}).write.enabled, true);
+  assert.equal(mergeConfig({ allowWrite: false }).write.enabled, false);
 });
 
 test('B2: response-stage errors classify unknown, local refusals failed', async () => {
   assert.equal(classifyWriteError({ kind: 'invalid-response' }), 'unknown');
   assert.equal(classifyWriteError({ kind: 'local-refusal' }), 'failed');
+  assert.equal(classifyWriteError({ kind: 'pre-dispatch-hold' }), 'pending');
 
   const oversized = companion({
     fetchImpl: async () => ({
@@ -478,4 +534,72 @@ test('instagram imageUrl refuses IPv4-mapped IPv6 private hosts', async () => {
     imageUrl: 'https://[::ffff:8.8.8.8]/pic.jpg',
   });
   assert.equal(record.status, 'pending');
+});
+test('R2 host pre-dispatch guard holds a draft as pending and sends nothing when refused', async () => {
+  let calls = 0;
+  let allowed = false;
+  const c = companion({
+    fetchImpl: async () => { calls += 1; return jsonResponse({ id: 'guard-1' }); },
+    config: { write: { enabled: true, mode: 'pending' } },
+    beforeWriteDispatch: () => {
+      if (!allowed) throw new Error('blocked: companion is sleeping');
+    },
+  });
+  const draft = await c.writes.submit(
+    { platform: 'facebook', action: 'post', accountId: '123', text: 'guard test' });
+  assert.equal(draft.status, 'pending');
+  const held = await c.writes.confirm(draft.id);
+  assert.equal(held.status, 'pending');
+  assert.match(held.error, /sleeping/);
+  assert.equal(calls, 0);
+  allowed = true;
+  const sent = await c.writes.confirm(draft.id);
+  assert.equal(sent.status, 'sent');
+  assert.equal(calls, 1);
+});
+test('R2 a refusal after the asynchronous image URL check keeps the draft pending', async () => {
+  let calls = 0;
+  let lookups = 0;
+  let sleeping = false;
+  const c = companion({
+    fetchImpl: async () => { calls += 1; return jsonResponse({ id: 'ig-1' }); },
+    config: { write: { enabled: true, mode: 'pending' } },
+    dnsLookup: async () => {
+      lookups += 1;
+      if (lookups >= 2) sleeping = true;
+      return [{ address: '93.184.216.34', family: 4 }];
+    },
+    beforeWriteDispatch: () => {
+      if (sleeping) throw new Error('blocked: companion is sleeping');
+    },
+  });
+  const draft = await c.writes.submit({
+    platform: 'instagram', action: 'post', accountId: '666',
+    text: 'caption', imageUrl: 'https://example.com/pic.jpg',
+  });
+  assert.equal(draft.status, 'pending');
+  const held = await c.writes.confirm(draft.id);
+  assert.equal(held.status, 'pending');
+  assert.match(held.error, /sleeping/);
+  assert.equal(calls, 0);
+});
+
+test('Z2 factory passes the host guard into X dispatch and a late refusal keeps the draft pending', async () => {
+  let fetches = 0;
+  let guardCalls = 0;
+  const c = companion({
+    fetchImpl: async () => { fetches += 1; return jsonResponse({ data: { id: 'z2-factory' } }); },
+    credentials: { xBearerToken: 'unit-z2-factory' },
+    config: { x: { enabled: true, dailyBudgetUsd: 5 }, write: { enabled: true, mode: 'pending' } },
+    beforeWriteDispatch: () => { guardCalls += 1; return guardCalls === 1; },
+  });
+  const draft = await c.writes.submit({ platform: 'x', action: 'post', text: 'late guard' });
+  assert.equal(draft.status, 'pending');
+  const held = await c.writes.confirm(draft.id);
+  assert.equal(held.status, 'pending');
+  assert.match(held.error, /host guard/);
+  assert.equal(fetches, 0);
+  assert.equal(c.x.spentUsd, 0);
+  assert.equal(c.x.reservedUsd, 0);
+  assert.equal(guardCalls, 2);
 });

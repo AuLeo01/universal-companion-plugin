@@ -22,7 +22,23 @@ host's responsibility and are not inspected.
 
 Credentials are never written to any of these files. Quota ledgers are keyed
 by the SHA-256 fingerprint of `kind + "\0" + credential`, computed by the
-adapters; the credential itself stays in host memory.
+adapters; the credential itself stays in host memory. YouTube uses
+`youtube` plus the API key or OAuth refresh token; X with a bearer token
+uses `x` plus the bearer token; X OAuth uses `x-oauth-quota` plus the
+OAuth client id, so rotating the single-use refresh token or restarting
+the host keeps the same daily spend and budget ledger. The earlier
+`bdd123b` build used `x` plus the refresh token and was never pushed; a
+local test state created by that build therefore resets that day's X OAuth
+spend once when first loaded by the current build, because the old ledger
+key is not read. X refresh sessions in memory: the map holds at most 32
+keys in total (aliases included), and each session keeps at most 8 token
+aliases. Sessions with `refreshInFlight`, `pendingPersistToken`, or
+`persistenceError` are skipped by LRU eviction and may temporarily exceed
+the cap until that work finishes; eviction runs again when a refresh or
+persistence completes. If the host persistence callback keeps failing,
+those sessions stay protected and are not evicted, so many distinct failing
+credentials can keep the map above 32 keys; this intentional tradeoff avoids
+losing a single-use refresh token.
 
 ## Envelope
 
@@ -163,6 +179,25 @@ Rules:
   released back into the budget.
 - Settled past days are pruned; days with outstanding reservations are kept.
 
+### Custom `quotaStore` interface
+
+A host may pass a `quotaStore` instead of using the in-process ledgers.
+The bundled implementation is `FileQuotaStore` (`src/state.mjs`); a custom
+store must provide these six methods with the same shapes and semantics:
+
+| Method | Purpose |
+| --- | --- |
+| `youtubeSpend(fingerprint, dateKey, { units, searchCalls, dailyUnitLimit, dailySearchLimit })` | Atomically check the daily limits and add usage; throws a local refusal when a limit would be exceeded. |
+| `youtubeSnapshot(fingerprint, dateKey)` | Read `{ dateKey, unitsUsed, searchCallsUsed }` without resetting on a regressed date. |
+| `xReserve(fingerprint, dateKey, { costMicroUsd, budgetMicroUsd })` | Atomically check the daily budget and return an opaque reservation id. |
+| `xSettle(fingerprint, reservationId)` | Settle a reservation as spent on its own UTC day (even on request failure/timeout); returns `false` for an unknown id. |
+| `xCancel(fingerprint, reservationId)` | Release an unsettled reservation without charging the day; returns `false` for an unknown id. Used only when a host write guard refuses dispatch after reservation but before any HTTP request is sent. |
+| `xSnapshot(fingerprint, dateKey)` | Read `{ spentMicroUsd, reservedMicroUsd }` for the day. |
+
+`FileQuotaStore` implements all six plus `quarantine()`. `xCancel` never
+adds spend; it only removes the reservation so the budget is available
+again after a pre-dispatch refusal.
+
 ## Concurrency
 
 - Every quota operation is a locked read-modify-write: acquire `quota.lock`
@@ -224,7 +259,7 @@ own data under `stateDir` in two separate subdirectories:
 
 | Path | Written by | Contents |
 | --- | --- | --- |
-| `stateDir/host/state.json` | Local host | Settings, chat messages, local diary, sleep/wake state, request-scene records, proactive-message timestamps, stats |
+| `stateDir/host/state.json` | Local host | Settings (write mode, proactive frequency, taste, push, platform IDs), chat messages, local diary, sleep/wake state, request-scene records, proactive-message timestamps, write-control state, LifeLoop snapshot, last push, pending Meta context, stats |
 | `stateDir/core/state.json` | Companion core (`StateStore`) | Core companion state as described above |
 | `stateDir/core/quota.json`, `quota.lock` | Companion core | Quota ledgers and lock, when a quota-bearing platform is enabled |
 
@@ -238,16 +273,107 @@ own data under `stateDir` in two separate subdirectories:
   the core store.
 - **Host payload (envelope `kind: "companion-state"`, `schemaVersion: 1`,
   inner `schema: 1`):** `settings` (`provider`, `model`, `baseUrl`,
-  `allowCustomLocalEndpoint`, `requests.sleep.enabled`,
-  `requests.daily.enabled`), `messages` (last 200: `id`, `role`
+  `allowCustomLocalEndpoint`, `timezone` (IANA zone name or `null`),
+  `timezoneSource` (`detected`/`installer`/`browser`/`user` or `null`),
+  `requests.sleep.enabled`,
+  `requests.daily.enabled`, `writeMode` (`pending`/`auto`),
+  `proactiveFrequency` (`restraint`/`standard`/`active`), `life` (validated
+  configurable life policies: `wake` windows/counts/skipChance/avoid,
+  `share` threshold/recordThreshold/topicCooldownDays, `proactive` quiet
+  hours/dailyLimit/minInterval/cooldown/longSilence/ignoreAfter, `fetch`
+  perPlatformPerWakeMax plus YouTube keyword/result/subscription/comment
+  limits and X/Meta limits, `memory` retention/recall, `appointments`
+  maxPending/minInterval, `writes` daily platform/total post limits, and
+  `recall` switches), `taste` (`likedKeywords`, `dislikedKeywords`,
+  `likedAccounts`, `dislikedAccounts`), `push` (`browserNotification`,
+  `emailAddress`, `webhookUrl`), `platforms` (`xDailyBudgetUsd`,
+  `xWriteCostsUsd` (`post`, `reply`, `like`, `postWithUrl`, `replyWithUrl`,
+  each 0.001–1000 USD; older state values outside that range fall back to the
+  defaults on load), `youtubeKeywords`, `xTrackedAccounts`, `xKeywords`,
+  `facebookPageId`, `instagramAccountId`, `threadsAccountId`)), `messages` (last 200: `id`, `role`
   `user`/`companion`/`system`, `text`, `kind`, `at`), `diary` (last 300:
   `at`, `kind`, `text`), `sleep` (`sleeping`, `since`, `reason`,
   `farewell`, `requestLine`, `lastProbeAt`), `requests` (one entry per
   scene, `sleep` and `daily`, each with `enabled`, `lastTriggeredAt`,
   `pendingAt`, `cooldownUntil`, `lastOutcome`, `lastLine`, `triggers`,
   and up to 20 `history` entries), `proactive` (`lastUserAt`,
-  `lastProactiveAt`, `lastReason`), `stats` (`chats`, `modelFailures`,
-  `sleeps`, `wakes`), and `nextMessageId`.
+  `lastProactiveAt`, `lastReason`), `writeControl` (the core control
+  state: `version`, `writesDisabledByUser`, `noticeAcknowledged`,
+  `disabledAt`, `updatedAt`), `lifeLoop` (the core `LifeLoop.snapshot()`
+  payload; `null` before the first build; includes `version`, `mood`,
+  `shareDesire`, `taste`, `memory`, `windowsill`, `proactive`,
+  `pushSettings`, `writeMode`, `wakeLog`, `wakePlans` (persisted whole-window
+  skip decisions, selected wake times, and interrupted plans awaiting
+  rescheduling; entries older than 14 local days are pruned on restore, wake,
+  and snapshot), `seen`, `shared`, `interacted`,
+  `topicSharedAt`, `postCounts`, and `sleeping`), `lastShare` (last local
+  share `platform`/`id`/`title`/`url`/`at` or `null`, used for chat
+  feedback), `lastPush` (last push summary or `null`), `pendingMeta`
+  (host-only map of pending Meta publish context), `stats` (`chats`,
+  `modelFailures`, `sleeps`, `wakes`, `wakesLife`), `pendingQuietHours`
+  (`{ start, end, askedAt }` in memory only for a quiet-hours candidate from
+  chat; valid only for the immediately following message, cleared by any other
+  reply, a restart, or an interleaved proactive message, never written to the
+  state file, and `null` when absent), and `nextMessageId`.
+- **Quiet hours and time zone:** `settings.life.proactive.quietStart` /
+  `quietEnd` (defaults `22:30` / `07:30`, may cross midnight) are the same
+  shared setting changed by the installer Q&A, chat, and the settings page
+  (last change wins); the settings page and installer Q&A forms are unchanged.
+  Chat accepts only three fixed sentence
+  patterns anchored to the whole message (allowing leading/trailing spaces and
+  trailing punctuation): `安靜時段改成 <time> 到 <time>`,
+  `以後<time>後不要吵我`, and `深夜不要打擾我，<time> 到 <time>`. A time is
+  either a 24-hour `HH:MM` or `上午`/`下午`/`晚上` plus a point hour and
+  optional minutes (`晚上十一點`, `晚上11點`, `上午七點半`); pattern 2 has one
+  time and changes only the start while keeping the current end; patterns 1 and
+  3 are full ranges, with the comma and `深夜不要打擾我` first in pattern 3. A
+  matching request writes directly to settings without first proposing a
+  candidate and replies with the new interval and how to change it; if the
+  interval is already current, it says no change is needed. A candidate is
+  valid only for the immediately following message: only an exact `可以`, `好`,
+  or `確定` (allowing only surrounding spaces and a sentence-ending `。`, `！`, or `!`; question marks and ellipses are not agreement) counts as
+  agreement, and the candidate is written only after the user agrees. Every
+  other reply clears the candidate immediately and writes nothing, including
+  variants such as `好吧`, `好啊`, `好喔`, `好的`, `嗯`, `對`, `沒問題`,
+  `可以喔`, `同意`, `OK`, and `好的，謝謝`, vague replies such as `晚一點`,
+  `再晚一點`, or `早一點`, and refusals such as `不要`, `太早了，不要`,
+  `先不要，謝謝`, `不要改太多`, `不要改時間`, `不要改了吧`, `不改`, `先不改`, `暫時不改`, `先別改`, `先不用`, `不要改動`, `不要改設定`, `這個設定不要改`, `我不要改這個設定`, `算了`, `算了吧`, and `太早了呢`.
+  A refusal replies that quiet hours stay at the current interval, while other
+  non-agreement replies ask the user to reply `可以` or restate a fixed pattern.
+  Ordinary chat that is not a change request gets a normal reply and also
+  clears the candidate. A candidate never crosses messages, restarts, or
+  proactive messages (ordinary chat, a message blocked by the safety gate, a message sent while the companion is asleep, a host restart, or an interleaved proactive message clears it); when a new fixed pattern arrives while a
+  candidate exists, the new pattern is written directly and the old candidate
+  is not kept. Any other message is not a change request: a message with a quiet-hours clue or a time-change clue (including negation, vague wording, multiple ranges, extra content, or unrelated schedules; polite short phrases such as `請勿打擾`, `勿打擾`, and `不要打擾` (including trailing particles such as `不要打擾我了`, `別吵我啦`, and `不要吵我好不好`); day-shift or broader period words when they appear with a quiet-hours or time-change clue; and vague changes) returns clarification with all three pattern examples (`not-fixed-phrase`), writes nothing, and clears any pending candidate; a sentence that merely mentions a time range without a quiet-hours or change clue, and a completely unrelated chat message, return `none` and get a normal reply. Changing quiet hours on the
+  settings page also clears any candidate. Quiet hours only block
+  proactive contact, automatic platform posts (a proactive action), and push
+  notifications, never replies to the user. Deep-night priority is enforced in
+  the core `LifeSchedule` / `LifeLoop`: when quiet hours overlap a wake window,
+  the window keeps only the remaining part (clipped), with no postponement and
+  no make-up wake; when quiet hours cover an entire wake window, that window is
+  cancelled for the day; if quiet hours begin in the middle of a wake window
+  and a wake plan already exists, that plan is marked for rescheduling; after
+  quiet hours end there is no immediate wake, and a future time is picked inside
+  the remaining part of the same window after checking the window and daily wake
+  caps (skipping the window if no usable time remains or a cap is reached); if no
+  plan existed yet, the window still rolls skipChance normally at quiet end before
+  picking a time; after deep night ends there is no immediate proactive
+  contact, while cooldowns and daily caps still count as usual.
+  `settings.timezone` is an IANA zone name (or `null` when no zone could be
+  detected or chosen) validated with `Intl`; invalid names are rejected.
+  `settings.timezoneSource` records where it came from (`detected` from the
+  operating system, `installer` from `host-settings.json`, `browser` reported
+  by the page when the host cannot detect one, or `user` chosen in the
+  dropdown). Quiet hours, wake windows, wake times, day keys, proactive
+  contact, diary dates, and windowsill dates all use this zone; changing it
+  takes effect immediately. When `settings.timezone` is `null`, time checks
+  fall back to the host's local time and the page shows a selection prompt.
+  On first start, if there is no host state file yet, the host reads an
+  optional `host-settings.json` in the installation folder
+  (`{ version: 1, quietHours: { start, end }, timezone }`, written by the
+  installer with `0600` and never overwritten when present) and uses it as
+  defaults (`timezoneSource: "installer"`); an existing state file is never
+  replaced by the seed.
 - **Two scenes stay separate:** the `sleep` and `daily` request records
   have their own trigger counts, pending markers, history, and
   `cooldownUntil` timestamps. Turning one scene off changes only that
@@ -256,23 +382,55 @@ own data under `stateDir` in two separate subdirectories:
   (renamed aside, never deleted) and continues from defaults. The core
   file follows the core rules above; a corrupt core file is refused or
   quarantined by the same explicit store API.
-- **Secrets:** API keys are never written to either state file. A key
-  entered on the local page is written only to the local `.env`
-  (`0600` on POSIX) and kept in memory; the state file stores only
-  whether a key exists (`hasApiKey` is computed at runtime, not
-  persisted). The per-run browser session token lives only in memory and
-  is never written to disk or printed by the CLI.
-- **Posting:** the local host builds the companion with all platform
-  reads/writes disabled; no write journal or platform credential is used
-  for posting from this host.
+- **Secrets:** API keys and platform credentials (`YOUTUBE_*`, `X_*`,
+  `META_*`) are never written to either state file. Values entered on the
+  local page are written only to the local `.env` (`0600` on POSIX) and
+  kept in memory; the state file stores no credential values. The page
+  snapshot exposes only boolean flags computed at runtime (`hasApiKey`,
+  `hasYoutube`, `hasX`, `hasFacebook`, `hasInstagram`, `hasThreads`),
+  never the values. YouTube and Meta refreshed access tokens stay in memory
+  only. X refresh tokens are single-use: refreshes are process-wide
+  single-flight per credential, rotated tokens alias the old and new keys
+  to the same session, and a rotated refresh token is atomically written
+  back to the local `.env` (`0600`, temp file + rename) by the host
+  callback without logging, printing, or entering state/page snapshots;
+  if persistence fails the adapter throws an explicit error while keeping
+  the rotated token in memory. The per-run
+  browser session token lives only in memory and is never written to disk
+  or printed by the CLI.
+- **Posting:** the local host builds the companion through the core write
+  policy (`resolveWritePolicy` + config overrides), so writes default to
+  on in `pending` mode; one-click disable is persisted in `writeControl`
+  and survives restarts, and re-enabling requires `noticeAcknowledged`.
+  The core disclosure is shown on first run, in settings, and at re-enable.
+  Writes require a matching credential via `checkWritePreconditions`.
+  Life-loop discoveries on YouTube are recorded on the windowsill but are
+  not auto-posted by this host; YouTube comment reads are bounded by
+  `commentsPerVideoMax` / `maxVideosWithComments` (default 3 videos × 3
+  comments) and stop on quota/429. X and Meta create pending drafts (or
+  dispatch in `auto` mode within the core daily platform/total limits),
+  Instagram skips media without an image URL, and `unknown` outcomes are
+  never auto-resent. Successful shares and pending/sent post outcomes are
+  written to core memory and diary; chat feedback on `lastShare` updates
+  taste, mood, and preferences, and chat prompts include core `recall()`.
+  Platform reads are fetched by the host on the core wake schedule and
+  bounded by the core fetch plan; the host does not recompute the core's
+  share/decision rules. One-click disable clears `noticeAcknowledged`, and
+  the host rejects `confirmDraft` while the companion is asleep.
 
 ## Host boundary and future porting
 
 - **What stays in the core:** schedule, mood, share desire, memory, diary,
-  quota ledgers/state, persona body validation, safety checks, and platform
-  write rules. The core may expose state facts (for example model-failure
-  classification or a share-desire interaction update) but does not decide
-  ask-for-a-treat behavior.
+  quota ledgers/state, persona body validation, safety checks, platform
+  write rules, the write policy (`src/write-policy.mjs`), and the pure
+  life-loop module (`src/life.mjs`: wake windows, browsing decisions, taste
+  profile, share threshold/cooldown, windowsill footprint, always-on
+  proactive contact policy, memory promotion, appointments, push settings,
+  fetch plan, and snapshot/restore). The core may expose state facts (for
+  example model-failure classification or a share-desire interaction update)
+  but does not decide ask-for-a-treat behavior. The core does not touch the
+  network or the screen: the host shows the disclosure, offers one-click
+  disable, persists the write control state, and calls fetch on schedule.
 - **What lives in the host:** presentation/interaction state — sleep state
   (`sleep`), ask-for-a-treat request records (`requests`), local chat
   messages, local diary, proactive-message timestamps, and settings — plus
@@ -287,11 +445,15 @@ own data under `stateDir` in two separate subdirectories:
   (`src/local-host.mjs`, `src/local-host-ui.mjs`) uses Node HTTP and
   reads/writes its own state file.
 - **Reporting events back to the core:** the host owns sleep/request
-  presentation state, but if a future life loop needs to remember
-  interactions, sleep, or refusals, the host should report those events to
-  the core as facts (for example a share-desire interaction update or an
-  explicit fact API) instead of letting the request module change core
-  behavior. This split does not change the existing state file format.
+  presentation state, and reports interactions, sleep, or refusals to the
+  core's life-loop module as facts (for example `LifeLoop.noteUserResponse`,
+  `noteUserInteraction`, or `setSleepState`) instead of letting the request
+  module change core behavior. The host persists the write control state
+  described by `src/write-policy.mjs` (`defaultWriteControlState()`,
+  `validateWriteControlState()`): one-click disable sets
+  `writesDisabledByUser` and `disabledAt` and survives restarts; re-enabling
+  requires `noticeAcknowledged`. This split does not change the existing
+  core state file format.
 
 ---
 
@@ -317,6 +479,10 @@ own data under `stateDir` in two separate subdirectories:
   自動重發。熔斷狀態落盤，重啟不清除冷卻；半開探測不跨重啟續跑。
   `writes`／`circuitBreakers`／`discovery` 為 0.2.0 在 schema v1 內新增
   欄位，0.1.0 舊檔缺欄位時以空紀錄／熔斷關閉／無歷史載入。
+- **自訂 quotaStore 介面**：宿主可傳入自訂 `quotaStore`；必須提供
+  `youtubeSpend`、`youtubeSnapshot`、`xReserve`、`xSettle`、`xCancel`、
+  `xSnapshot` 六個方法，語意與內建 `FileQuotaStore` 相同；`xCancel` 只釋放
+  未結算的預留、不計入當日花費，用於宿主守門在送出前拒絕時取消預留。
 - **配額語意**：YouTube 以美西日期重置，只有嚴格更新的日期才重置，
   日期倒退不重置新帳本、倒退日期的花費直接拒絕；帳本形狀與數值
   每次載入都驗證（非負整數、真實日期），畸形或負值視為損壞。
@@ -347,10 +513,16 @@ own data under `stateDir` in two separate subdirectories:
 `src/host.mjs` 只是相容 re-export。內建本地宿主把資料放在 `stateDir` 下
 兩個分開的子資料夾：
 
-- `stateDir/host/state.json`：宿主自己的設定、聊天訊息（最多保留 200 則）、
-  本地日記（最多 300 則）、睡眠／喚醒狀態、兩場景撒嬌紀錄、主動留言時間、
-  統計與下一個訊息編號；信封同樣是 `companion-state`、`schemaVersion: 1`，
-  內層 `schema: 1`。
+- `stateDir/host/state.json`：宿主自己的設定（寫入模式、主動頻率、
+  時區 `settings.timezone` 與來源 `settings.timezoneSource`、
+  `settings.life` 可調生活設定、口味、推送、平台 ID 與追蹤清單）、
+  聊天訊息（最多保留 200 則）、本地日記（最多 300 則）、睡眠／喚醒狀態、
+  兩場景撒嬌紀錄、主動留言時間、寫入控制狀態（`writeControl`）、生活閉環
+  快照（`lifeLoop`，含 `wakePlans`）、上次分享（`lastShare`）、最後推送
+  （`lastPush`）、待處理 Meta 發文上下文（`pendingMeta`）、記憶體中的安靜時段候選（`pendingQuietHours`；只對緊接下一句有效，
+  其他回覆、重開或主動訊息即清除，不寫入狀態檔）、統計
+  （含 `wakesLife`）與下一個訊息編號；信封同樣是 `companion-state`、
+  `schemaVersion: 1`，內層 `schema: 1`。
 - `stateDir/core/state.json`（以及需要時的 `quota.json`／`quota.lock`）：
   陪伴核心狀態，規則同本文件前述核心狀態契約。
 
@@ -361,17 +533,86 @@ macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
 信封與拒絕符號連結。宿主載入自己的檔案時遇損壞會明確隔離（改名不刪除）
 並以預設值繼續；核心檔則依核心規則拒絕或由明確 API 隔離。
 
+安靜時段（`settings.life.proactive.quietStart`／`quietEnd`，預設 22:30／07:30，
+可跨午夜）是安裝問答、聊天與設定畫面共用同一份設定，以最後一次修改為準；
+設定畫面與安裝問答的填寫方式不變。聊天只接受三種錨定整句的
+固定句型（容許前後空白與句尾標點）：`安靜時段改成 <時間> 到 <時間>`、
+`以後<時間>後不要吵我`、`深夜不要打擾我，<時間> 到 <時間>`。時間可用 24 小時制
+`HH:MM` 或「上午／下午／晚上＋點數」加選填分鐘（如 `晚上十一點`、`晚上11點`、
+`上午七點半`）；句型 2 只有一個時間，只改開始並維持目前結束時間；句型 1、3 是
+完整區間，句型 3 的逗號與「深夜不要打擾我」在前。符合句型時直接寫入，不先提候選，
+並回覆新區間與更改方式；新區間與目前相同時回覆已經是該區間、不用改。候選只對緊接
+下一句有效：只有緊接的下一句是「可以」「好」或「確定」（只容許前後空白與句尾的「。」「！」「!」，問號與省略號不算同意）
+才算同意，使用者同意才寫入候選；其他任何回覆都會立即清除候選、不寫入，包括
+「好吧」「好啊」「好喔」「好的」「嗯」「對」「沒問題」「可以喔」「同意」「OK」
+「好的，謝謝」等變體、模糊說法（如「晚一點」「再晚一點」「早一點」）與否定（包含
+「不要」「太早了，不要」「先不要，謝謝」「不要改太多」「不要改時間」「不要改了吧」
+「不改」「先不改」「暫時不改」「先別改」「先不用」「不要改動」「不要改設定」
+「這個設定不要改」「我不要改這個設定」「算了」「算了吧」「太早了呢」等整句短回覆）。
+拒絕時回覆安靜時段維持目前區間；其他非同意回覆（含變體與模糊說法）會清除候選並回問，
+請使用者回「可以」或重說固定句型；未認出更改意圖的一般聊天照一般聊天回覆，也會清除
+候選。候選不跨句、不跨重開、不跨主動訊息：一般聊天、被安全閘門擋下的訊息、睡眠中送出的訊息、重開宿主或穿插主動訊息都會清除
+候選；候選存在時收到新的固定句型，直接以新句型寫入，不保留舊候選。其他訊息都不是更改請求：帶有安靜時段線索或更改時間線索的訊息（含否定、模糊、多區間、其他內容、無關排程；禮貌的「請勿打擾」「勿打擾」「不要打擾」等短句，含句尾語氣詞，例如「不要打擾我了」「別吵我啦」「不要吵我好不好」；搭配安靜時段或更改線索的日移詞或時段詞；以及模糊更改）回 `not-fixed-phrase` 澄清並附三種固定句型範例，不寫入，且清除舊候選；單純提到時間範圍而沒有安靜時段或更改線索的句子（例如「8:00到10:00要開會」「明天8:00到10:00要開會」）與「不要打擾他」這類一般聊天不算線索，回 `none`、照一般聊天回覆。在設定
+畫面改安靜時段也會清除候選。安靜時段只擋主動聯繫、自動平台發文（屬主動行為）
+與推送，不擋回覆使用者。深夜優先由核心 `LifeSchedule`／`LifeLoop` 落實：安靜
+時段與作息窗重疊時，作息窗只保留剩餘部分（裁切），不順延、不補發；作息窗
+中途遇到安靜時段時，若該窗已有喚醒計畫，會標記為待重排，安靜結束後不立即
+補醒，而是在同窗剩餘時間重新挑一個未來時間（重排前先檢查每窗與每日上限；沒有可用時間或已達上限就跳過該窗）；若當時尚無喚醒計畫，安靜結束後照一般流程先擲整窗跳過機率，再挑時間；
+蓋滿整個醒來窗時該窗直接取消（當天不醒）；深夜結束不連續主動聯繫，冷卻與
+每日上限照常計算；跨午夜的作息窗，每窗喚醒次數以作息窗開始日期跨日累計（不會因換日重置），每日上限仍按日曆日計算。時區
+（`settings.timezone`）只接受以 `Intl` 驗證的 IANA 名稱（無效值拒絕），
+`null` 表示尚未偵測或選定；`settings.timezoneSource` 記錄來源
+（`detected` 作業系統自動抓取、`installer` 來自安裝時的 `host-settings.json`、
+`browser` 由網頁回報瀏覽器時區、`user` 由使用者在設定畫面下拉清單選擇）。
+安靜時段、作息窗、醒來時間、日期鍵、主動聯繫、日記與窗台日期都依此時區
+計算，改後立即生效；時區為 `null` 時沿用宿主本機時間，網頁會提示從清單
+選擇。首次啟動且尚無宿主狀態檔時，宿主會讀取安裝資料夾選填的
+`host-settings.json`（`{ version: 1, quietHours: { start, end }, timezone }`，
+安裝器以 `0600` 寫入且已存在不覆寫）作為預設值（`timezoneSource:
+"installer"`）；已有狀態檔時不會被安裝時設定覆寫。
 兩場景（`sleep` 與 `daily`）各自記錄啟用開關、觸發次數、待回覆狀態、
-歷史與冷卻時間，互不共用。API 金鑰不寫入任何狀態檔：在網頁輸入的金鑰只寫入
-本機 `.env`（POSIX 權限 `0600`）並留在記憶體，狀態檔只由執行時計算是否已設定金鑰；
+歷史與冷卻時間，互不共用。API 金鑰與平台憑據不寫入任何狀態檔：在網頁輸入的值
+只寫入本機 `.env`（POSIX 權限 `0600`）並留在記憶體；狀態檔不存憑據值，網頁
+快照只回傳執行時計算的布林旗標（`hasApiKey`、`hasYoutube`、`hasX`、
+`hasFacebook`、`hasInstagram`、`hasThreads`）。YouTube／Meta 更新後的
+存取權杖只留在記憶體；X refresh token 為一次性，同一憑據同時只刷新一次
+（single-flight），同一程序內同一憑據共用 refresh session，輪替後的
+舊、新 token 都指向同一 session；新 token 由宿主 callback 以 `0600`
+原子寫回本機 `.env`，不記日誌、不輸出、不進狀態或網頁快照；宿主持久化
+失敗時會明確報錯，記憶體仍保留新 token。X OAuth 每日預算以
+`x-oauth-quota` 加 clientId 為穩定指紋（`bdd123b` 曾用 `x` 加 refresh
+token 的舊指紋且從未推送；沿用該版本本機舊狀態升級時，當日 X OAuth 花費
+會一次性重置）。`xOAuthSessions` 整個對照表最多 32 個鍵（含 alias，每個
+session 最多 8 個 alias）；有進行中 refresh、待持久化 token 或持久化失敗
+待重試的 session 會暫時跳過淘汰，可能暫時超過 32，完成後再淘汰。若宿主
+callback 持續失敗，這些持久化失敗的 session 會一直受保護而不被淘汰，極端
+情況下大量不同憑據會讓對照表長期超過 32 個鍵；這是為了避免遺失一次性
+refresh token 的刻意取捨。`wakeLog`／`wakePlans` 只保留
+最近 14 個本機日（含今天），在 restore、wake、snapshot 時清理。
 每次啟動產生的瀏覽器工作階段 token 只存在記憶體，不落盤也不由 CLI 印出。
-本地宿主建立陪伴物件時關閉所有平台讀寫，發文維持關閉。
+本地宿主已依核心寫入政策建立陪伴物件（預設寫入開啟、`pending` 草稿模式），
+並在宿主狀態保存 `writeControl`：一鍵關閉會設 `writesDisabledByUser` 與
+`disabledAt` 並清除已讀告知，跨重啟保留；重新啟用前要再次確認告知
+（`noticeAcknowledged`）。首次啟動、設定頁與啟用處都會顯示核心告知；沒有
+憑據的平台經核心 `checkWritePreconditions` 拒絕寫入。生活閉環在 YouTube 的
+發現只記窗台不自動發文；YouTube 留言實際讀取受每支影片與每輪影片數上限
+（預設 3 支 × 3 則）限制，遇配額或 429 停止。X／Meta 建立待確認草稿（或依
+`auto` 模式在核心每日上限內送出），Instagram 沒有圖片網址時略過，`unknown`
+結果永不自動重發。分享成功與發文待確認／已送出會寫入核心記憶與日記；
+聊天提示帶入核心 `recall()`，對 `lastShare` 的回應會更新口味、心情與偏好；
+睡眠期間 `confirmDraft` 會拒絕送出；若送出結果為已送出後才發現已入睡，
+會如實標示 `sentDuringSleep`（保留已送出紀錄與日記、不記為使用者手動觸發、
+不重送）。平台讀取由宿主依核心喚醒時段與抓取
+計畫上限執行，分享與決策仍由核心 `LifeLoop` 判斷。
 
 ### 宿主邊界與未來移植
 
 - **核心保留：**排程、心情、分享欲、記憶、日記、配額狀態、人設本體
-  驗證、安全檢查與平台寫入規則。核心可提供狀態事實（例如模型失敗分類、
-  分享欲的互動更新），但不決定撒嬌行為。
+  驗證、安全檢查、平台寫入規則、寫入政策（`src/write-policy.mjs`）與
+  純邏輯生活閉環模組（`src/life.mjs`：作息與醒來、看內容決策、口味設定、
+  分享門檻與冷卻、窗台足跡、永遠開啟的主動聯繫政策、記憶升級、預約、
+  推送設定、抓取計畫與 snapshot／restore）。核心可提供狀態事實（例如
+  模型失敗分類、分享欲的互動更新），但不決定撒嬌行為。
 - **宿主保留：**呈現與互動狀態，例如睡眠狀態（`sleep`）、撒嬌紀錄
   （`requests`）、本機聊天訊息、本地日記、主動留言時間與設定，以及宿主層
   `persona.host` 驗證（`src/host/persona.mjs`，含 `sleepFarewell` 與自訂
@@ -381,10 +622,11 @@ macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
   其他宿主可直接重用；核心可依賴的狀態模組 `src/state.mjs` 會使用 Node
   檔案系統模組做可選落盤，本地網頁宿主（`src/local-host.mjs`、
   `src/local-host-ui.mjs`）則使用 Node HTTP 並讀寫自己的狀態檔。
-- **把事件當事實回報核心：**睡眠與撒嬌的呈現狀態由宿主保存；若未來
-  生活迴圈需要記住互動、睡眠或拒絕事件，宿主應把這些事件當成事實回報
-  核心（例如分享欲互動更新或明確的事實 API），而不是讓撒嬌模組改變核心
-  行為。本次分層拆分不改變既有狀態檔格式。
+- **把事件當事實回報核心：**睡眠與撒嬌的呈現狀態由宿主保存；宿主應把
+  互動、睡眠或拒絕事件當成事實回報核心的生活閉環模組（例如
+  `LifeLoop.noteUserResponse`、`noteUserInteraction`、`setSleepState`），
+  而不是讓撒嬌模組改變核心行為。宿主也須依 `src/write-policy.mjs` 的
+  控制狀態契約保存一鍵關閉狀態；本次分層拆分不改變既有核心狀態檔格式。
 
 本機端點網址（`baseUrl`）儲存前會驗證並正規化：只接受 loopback 的 canonical
 `http(s)` URL，拒絕反斜線、空白、控制字元、帳號密碼、查詢參數與 `#` 片段；

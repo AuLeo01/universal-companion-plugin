@@ -26,10 +26,22 @@ test('source has no telemetry or China-platform endpoints and no runtime depende
   assert.equal(packageJson.dependencies, undefined);
 
   const sourceFiles = await filesUnder(join(projectRoot, 'src'));
-  const source = (await Promise.all(sourceFiles.map((file) => readFile(file, 'utf8')))).join('\n');
+  // The embedded IANA TLD snapshot legitimately contains delegated TLDs such
+  // as .analytics and .weibo; it is data, not an endpoint or telemetry hook.
+  // Scan it separately below and keep the banned-word scan for code files.
+  const tldFile = join(projectRoot, 'src', 'x-url-tlds.mjs');
+  const source = (await Promise.all(
+    sourceFiles.filter((file) => file !== tldFile).map((file) => readFile(file, 'utf8')))).join('\n');
   assert.doesNotMatch(source, /bilibili|douyin|xiaohongshu|weibo|analytics|sentry/i);
   assert.doesNotMatch(source, /telemetry\s*:\s*true/i);
-  assert.doesNotMatch(source, /https?:\/\/(?!\$\{|www\.googleapis\.com|api\.x\.com|graph\.facebook\.com|graph\.instagram\.com|graph\.threads\.net|api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|127\.0\.0\.1|localhost)/);
+  assert.doesNotMatch(source, /https?:\/\/(?!\$\{|www\.googleapis\.com|api\.x\.com|graph\.facebook\.com|graph\.instagram\.com|graph\.threads\.net|oauth2\.googleapis\.com|www\.youtube\.com|x\.com|www\.facebook\.com|www\.instagram\.com|www\.threads\.net|api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|127\.0\.0\.1|localhost|developers\.google\.com|console\.cloud\.google\.com|support\.google\.com|console\.x\.com|docs\.x\.com|developers\.facebook\.com)/);
+  const tldSource = await readFile(tldFile, 'utf8');
+  assert.match(tldSource, /^\/\/ Complete IANA delegated top-level domain list/);
+  assert.match(tldSource, /export const X_URL_TLDS = Object\.freeze\(\[/);
+  assert.doesNotMatch(
+    tldSource.replace('https://data.iana.org/TLD/tlds-alpha-by-domain.txt', ''),
+    /https?:\/\//,
+  );
 });
 
 test('CI actions are pinned to full commit SHAs', async () => {
@@ -120,6 +132,13 @@ test('beginner guide labels text mockups and explains the local demo host honest
   assert.match(guide, /沒有內建完整社群介面/);
   assert.match(guide, /沒有官方相容宿主清單/);
   assert.match(guide, /發文：關閉（預設）/);
+  assert.match(guide, /平台寫入預設開啟/);
+  assert.match(guide, /一鍵關閉/);
+  assert.match(guide, /生活閉環/);
+  assert.match(guide, /窗台足跡/);
+  assert.match(guide, /X 預設關閉/);
+  assert.match(guide, /個人(?:（Facebook／Instagram ）)?帳號不支援/);
+  assert.match(guide, /未實作/);
   assert.match(guide, /金鑰就是密碼/);
   assert.match(guide, /完整性檢查不能證明來源/);
   assert.match(guide, /不適合/);
@@ -137,8 +156,13 @@ test('beginner guide labels text mockups and explains the local demo host honest
   assert.match(guide, /PR（Pull Request）/);
   assert.match(guide, /SHA-1[^\n]*指紋/);
   assert.match(guide, /Git blob SHA[^\n]*指紋/);
-  assert.match(guide, /三平台 CI[^\n]*結果尚未確認/);
-  assert.match(guide, /不代表已通過/);
+  assert.match(guide, /上一個階段推送到 `review\/installer` 的 `7d64260`/);
+  assert.match(guide, /run 51999821836/);
+  assert.match(guide, /目前遠端 `review\/installer` 的 HEAD 已是 `55f12c7`/);
+  assert.match(guide, /`a320f5c`[^\n]*本輪驗收邊界調整仍在本機、尚未推送，也尚未跑 CI/);
+  assert.match(guide, /`ea7bd98`（run 52080697775）三平台（Ubuntu、Windows、macOS）全部通過/);
+  assert.match(guide, /c3a34ea[^\n]*52079693668[^\n]*Windows 因[^\n]*POSIX 檔案模式斷言失敗/);
+  assert.match(guide, /ea7bd98[^\n]*修正後通過/);
   assert.match(guide, /即使 CI 通過也不等於實機雙擊驗證/);
   assert.match(guide, /Windows、macOS 的安裝流程/);
 });
@@ -210,7 +234,8 @@ test('first-run on an installed folder verifies integrity and opens the demo hos
     assert.match(output, /偵測到這是已安裝的資料夾/);
     assert.match(output, /本地宿主（本機網頁）/);
     assert.match(output, /只綁 127\.0\.0\.1/);
-    assert.match(output, /發文：關閉（預設）/);
+    assert.match(output, /平台寫入告知/);
+    assert.match(output, /平台寫入：開啟（預設模式 pending/);
     assert.match(output, /本地宿主測試啟動成功/);
     assert.doesNotMatch(output, /正在向官方 GitHub API 解析/);
   } finally {
@@ -436,7 +461,9 @@ test('fresh install resolves the matching branch snapshot and installs the local
     const hostOutput = `${hostCheck.stdout ?? ''}\n${hostCheck.stderr ?? ''}`;
     assert.equal(hostCheck.status, 0, hostOutput);
     assert.match(hostOutput, /本地宿主（本機網頁）/);
-    assert.match(hostOutput, /發文：關閉（預設）/);
+    assert.match(hostOutput, /平台寫入：開啟（預設模式 pending/);
+    assert.match(hostOutput, /生活閉環/);
+    assert.match(hostOutput, /窗台足跡/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(sandbox, { recursive: true, force: true });

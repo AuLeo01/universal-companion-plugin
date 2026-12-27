@@ -77,3 +77,23 @@ test('safety gate is read-only by default and blocks platform credentials and pa
   assert.throws(() => gate.assertSafeText('token: abcdefghijklmnop'), /possible secret/);
   assert.throws(() => gate.prepareOutbound({ text: 'hello' }), /writes are disabled/);
 });
+
+test('schedule can evaluate its windows in an explicit IANA timezone', () => {
+  const schedule = new Schedule({
+    windows: [{ start: '09:00', end: '11:00' }],
+    skipChance: 0.5,
+    timezone: 'Asia/Taipei',
+  });
+  assert.equal(schedule.timezone, 'Asia/Taipei');
+  assert.equal(schedule.isAwake(new Date('2026-01-01T01:30:00.000Z')), true); // 09:30 Taipei
+  assert.equal(schedule.isAwake(new Date('2026-01-01T09:30:00.000Z')), false); // 17:30 Taipei
+  const overnight = new Schedule({
+    windows: [{ start: '23:00', end: '01:00' }],
+    skipChance: 0.5,
+    timezone: 'Asia/Taipei',
+  });
+  assert.equal(overnight.isAwake(new Date('2026-01-01T16:30:00.000Z')), true); // 00:30 Taipei
+  assert.equal(overnight.isAwake(new Date('2026-01-01T15:30:00.000Z')), true); // 23:30 Taipei
+  assert.equal(overnight.isAwake(new Date('2026-01-01T17:30:00.000Z')), false); // 01:30 Taipei, end is exclusive
+  assert.throws(() => new Schedule({ timezone: 'Mars/Olympus' }), /IANA timezone/);
+});

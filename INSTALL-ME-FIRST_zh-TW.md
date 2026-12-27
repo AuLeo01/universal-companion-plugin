@@ -2,7 +2,7 @@
 
 這份指南寫給第一次安裝、沒有用過終端機（打文字命令的視窗，也叫命令列）的人。你不需要 GitHub（一個公開存放與分享程式碼的網站）經驗，也不需要自己打命令；只要會雙擊檔案、回答幾個可以略過的問題，就能完成安裝與測試，接著用內建的「本地宿主（本機網頁）」設定模型並和陪伴角色私下聊天。
 
-> **先說清楚：**這個安裝包會下載官方插件核心（插件是替主程式加功能的附加元件；核心是真正做事的引擎，本身沒有畫面）、檢查檔案、執行官方測試，最後可以打開內建的**本地宿主（本機網頁）**。本地表示只在你的電腦上；宿主程式是把插件核心載入、提供操作畫面的程式。本地宿主會在你這台電腦的瀏覽器裡開一個設定與聊天頁面，只綁 localhost（只有這台電腦連得上），可以接自己電腦上的免費模型或雲端服務的免費額度。它**不是**完整社群 App（應用程式），發文維持關閉；真正的社群平台讀取或發文，仍然需要另一個支援這個插件的宿主程式。本指南第 6 步會說明它能做什麼、還不能做什麼。安裝包也保留了唯讀的「本地示範宿主」用來確認核心能載入。
+> **先說清楚：**這個安裝包會下載官方插件核心（插件是替主程式加功能的附加元件；核心是真正做事的引擎，本身沒有畫面）、檢查檔案、執行官方測試，最後可以打開內建的**本地宿主（本機網頁）**。本地表示只在你的電腦上；宿主程式是把插件核心載入、提供操作畫面的程式。本地宿主會在你這台電腦的瀏覽器裡開一個設定與聊天頁面，只綁 localhost（只有這台電腦連得上），可以接自己電腦上的免費模型或雲端服務的免費額度。它**不是**完整社群 App（應用程式）；平台寫入預設開啟（`pending` 草稿，先等你確認）並清楚告知，可一鍵關閉（重開仍保留）；沒有填平台憑據就不會讀取或寫入，X 預設關閉、Meta 個人帳號不支援。本指南第 7 步會說明它能做什麼、還不能做什麼。安裝包也保留了唯讀的「本地示範宿主」用來確認核心能載入。
 
 > 文中標示「文字示意（非真機截圖）」的區塊，是依實際程式輸出整理的文字畫面，不是 Windows 或 macOS 真機（實際電腦）的螢幕截圖；版本識別碼（像版本編號）、檔名與測試數字會依當下版本略有不同。
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | 插件核心（附加元件核心） | 真正做記憶、作息、安全檢查與平台連線的「引擎」。它本身沒有畫面，不能單獨打開。 |
 | 宿主程式 | 把插件核心載入進來、提供畫面與操作按鈕的程式。沒有宿主，核心就像沒有插電的電器。 |
-| 本地宿主（本機網頁） | 安裝包內建的宿主程式（`scripts/local-host.mjs`）。它只在你這台電腦開一個網頁，讓你設定模型、和角色聊天；不會連到社群平台，也不會發文。 |
+| 本地宿主（本機網頁） | 安裝包內建的宿主程式（`scripts/local-host.mjs`）。它只在你這台電腦開一個網頁，讓你設定模型、和角色聊天、看窗台足跡；會顯示平台寫入告知與一鍵關閉，填了平台憑據才透過官方 API 讀取，發文預設是待確認草稿。 |
 | localhost／loopback | 指「這台電腦自己」。只綁 localhost 表示只有這台電腦連得到，同一個 Wi-Fi 的其他手機或電腦連不進來。 |
 | Node.js | 執行程式需要的基礎環境，像電腦上的「電力插座」。本安裝包需要 22.13.0 或更新版本。 |
 | PATH | 電腦尋找可執行檔的「搜尋路徑」清單；安裝 Node.js 時會自動更新。 |
@@ -47,7 +47,7 @@
 
 **目前不適合你，如果你：**
 
-- 想下載後直接像 LINE、Discord 一樣有完整社群 App、手機版，或按一個按鈕就自動發文。本地宿主是設定與聊天網頁，發文預設也是關閉的。
+- 想下載後直接像 LINE、Discord 一樣有完整社群 App、手機版，或按一個按鈕就自動發文。本地宿主是設定、聊天與生活閉環網頁，不是完整社群 App；平台寫入預設 `pending` 草稿要你確認，且要有對應憑據。
 - 不想安裝或設定任何模型，也不想碰本機網頁或開發者文件，只想「裝完就能用社群功能」。
 - 不確定要從哪裡取得安裝包，或有人傳給你來源不明的「破解版、免安裝版、代裝宿主」。請先停下來確認來源。
 
@@ -97,7 +97,7 @@
 ```text
 ============================================================
 Universal Companion Plugin｜新手安裝與官方來源自我檢查
-此安裝包包含插件核心與內建本地宿主（本機網頁）；可用本機模型或雲端免費額度聊天，發文維持關閉。
+此安裝包包含插件核心與內建本地宿主（本機網頁）；可用本機模型或雲端免費額度聊天，平台寫入預設開啟但先停在待確認草稿，並可一鍵關閉。
 目前 Node.js：22.13.0
 
 第 1 步：先檢查你開啟的安裝套件本機完整性與安全回歸測試。
@@ -158,11 +158,18 @@ Universal Companion Plugin｜新手安裝與官方來源自我檢查
 
 | 名稱 | 用途 | 第一次建議 |
 | --- | --- | --- |
-| `YOUTUBE_API_KEY` | YouTube 讀取 | 先略過 |
-| `YOUTUBE_ACCESS_TOKEN` | YouTube 留言／按讚 | 先略過 |
-| `X_BEARER_TOKEN` | X（可略過；X 預設停用） | 先略過 |
-| `META_ACCESS_TOKEN` | Meta 粉專／Instagram／Threads | 先略過 |
+| `YOUTUBE_API_KEY` | 讀公開 YouTube 資料 | 先略過 |
+| `YOUTUBE_ACCESS_TOKEN` | 選填的短期 OAuth 權杖（YouTube 讀寫） | 先略過 |
+| `YOUTUBE_CLIENT_ID`／`YOUTUBE_CLIENT_SECRET`／`YOUTUBE_REFRESH_TOKEN` | YouTube OAuth 自動更新權杖 | 先略過 |
+| `X_BEARER_TOKEN` | X App-only Bearer（公開搜尋） | 先略過 |
+| `X_CLIENT_ID`／`X_CLIENT_SECRET`／`X_REFRESH_TOKEN` | X 使用者 OAuth 自動更新權杖 | 先略過 |
+| `META_ACCESS_TOKEN` | Meta 各平台未填專用欄位時的備援 | 先略過 |
+| `META_FACEBOOK_PAGE_TOKEN` | Facebook 粉專貼文 | 先略過 |
+| `META_INSTAGRAM_ACCESS_TOKEN` | Instagram 商業帳號媒體 | 先略過 |
+| `META_THREADS_ACCESS_TOKEN` | Threads 貼文 | 先略過 |
 | `MODEL_API_KEY` | 雲端模型服務（可略過；本機模型不需要） | 先略過 |
+
+`X_DAILY_BUDGET_USD` 不是密碼，是每日美元上限；X 預設關閉，要大於 0 才啟用。各欄位怎麼申請、費用與權杖到期，見第 7 步的「平台 API 憑據怎麼申請（白話）」。
 
 **風險提醒：金鑰就是密碼，而且 `.env`（金鑰設定檔）是沒有上鎖的純文字便條紙。**輸入的值會寫在安裝資料夾的 `.env` 檔，安裝器不會上傳，也不會幫你加密；任何能打開你電腦檔案的人、備份程式或同步服務都可能看得到。如果安裝資料夾在 OneDrive（微軟的雲端檔案同步服務）同步範圍，安裝器會先警告，因為同步服務可能把 `.env` 上傳到雲端：
 
@@ -176,9 +183,31 @@ Universal Companion Plugin｜新手安裝與官方來源自我檢查
 
 請只在你自己信任、沒有和別人共用的電腦上設定金鑰。插件核心**不會自動讀取 `.env`**；內建本地宿主啟動時會讀取 `.env` 並把值傳給插件，其他宿主也必須自己載入。你也可以之後在本地網頁的設定欄輸入雲端模型金鑰，本地宿主只會把它寫進同一個 `.env`（POSIX 系統權限 `0600`，只有你的使用者可讀）並留在記憶體，不會顯示在畫面上或寫進狀態檔。不要把金鑰貼到聊天室、截圖或原始碼（寫程式的文字檔）裡。
 
-## 第 4 步：人設問答（可略過）
+## 第 4 步：安靜時段與時區問答（可略過）
 
-接著會問要不要建立 persona 人設檔。**也可以按 `N` 略過**，之後再看範例；即使略過，本地宿主會顯示官方範例人設。時區那題要填國際標準時區名稱（像 Asia/Taipei 這種由 IANA 維護的寫法）；時段格式 `HH:MM-HH:MM` 是「時:分-時:分」；emoji（表情符號）選項 `never`／`sparingly`／`often` 分別是從不用／偶爾／常用。
+金鑰問答之後、人設問答之前，安裝器會問「深夜不打擾（安靜時段）」與時區。安裝、聊天與設定畫面共用同一份設定，以最後一次修改為準。
+
+- **安靜時段（深夜不打擾）：** 預設 22:30 到隔天 07:30，可跨午夜。畫面會明說預設區間；開始與結束都可直接按 Enter 略過（略過即用預設值）。格式是 `HH:MM`（時:分），開始與結束不能相同。這段時間只擋主動聯繫、自動平台發文（屬主動行為）與推送，不擋你來聊天時的回覆。之後在聊天更改只接受三種固定句型，符合時直接寫入，不先提候選，並回覆新區間與更改方式；不符句型時先回問並附範例，不寫入。候選只對緊接下一句有效：只有緊接的下一句是「可以」「好」或「確定」（只容許前後空白與句尾的「。」「！」「!」，問號與省略號不算同意）才算同意，使用者同意才寫入候選；其他任何回覆（包括「好吧」「好啊」「好喔」「好的」「嗯」「對」「沒問題」「可以喔」「同意」「OK」「好的，謝謝」等變體、模糊說法與否定短回覆，如「太早了，不要」「先不要，謝謝」「不要改太多」「不要改時間」「不要改了吧」「不改」「先不改」「暫時不改」「先別改」「先不用」「不要改動」「不要改設定」「這個設定不要改」「我不要改這個設定」「算了」「算了吧」「太早了呢」）都會立即清除候選、不寫入；拒絕時回覆安靜時段維持目前區間，其他非同意回覆會清除候選並回問，請使用者回「可以」或重說固定句型；未認出更改意圖的一般聊天照一般回覆，也會清除候選。候選不跨句、不跨重開、不跨主動訊息，被安全閘門擋下的訊息與睡眠中送出的訊息也會清除候選；候選存在時收到新的固定句型，直接以新句型寫入，不保留舊候選；在設定畫面改安靜時段也會清除候選。禮貌的「請勿打擾」「勿打擾」「不要打擾」等短句（含句尾語氣詞，例如「不要打擾我了」「別吵我啦」「不要吵我好不好」）、搭配安靜時段或更改線索的日移詞（隔天／次日等）或時段詞（早上／凌晨等），以及模糊更改（改晚一點等）的句子會回問並清舊候選；單純的時間範圍（如「8:00到10:00要開會」「明天8:00到10:00要開會」）與「不要打擾他」這類一般日常聊天（如「一點」「安靜」「靜音」）照一般回覆；設定畫面與安裝問答的填寫方式不變。
+- **時區：** 預設自動抓取作業系統時區並在畫面顯示，直接按 Enter 使用；要改可輸入 IANA 時區名稱（例如 `Asia/Taipei`），輸入 `list` 可看完整清單。抓不到系統時區時，畫面會明說「抓不到系統時區，不會自行猜」，請你輸入或按 Enter 略過，稍後在設定畫面的下拉清單選擇。
+- **存檔位置：** 答案寫入安裝資料夾的 `host-settings.json`（POSIX 權限 `0600`；檔案已存在就不覆寫）；本地宿主第一次啟動且還沒有宿主狀態時讀取套用，之後可在聊天或設定畫面修改。
+
+```text
+【深夜不打擾與時區】安裝、聊天與設定畫面共用同一份設定，以最後一次修改為準。
+深夜不打擾（安靜時段）只會擋主動聯繫、自動平台發文（屬主動行為）與推送，不會擋你來聊天時的回覆；跨午夜也會正確處理。
+預設區間是 22:30 到隔天 07:30；開始與結束都可直接按 Enter 略過，略過就用預設值。
+安靜時段開始（HH:MM；Enter 用預設 22:30）：
+安靜時段結束（HH:MM；Enter 用預設 07:30）：
+已使用預設安靜時段：22:30 到隔天 07:30。
+已自動抓取系統時區：Asia/Taipei。直接按 Enter 使用；要改可輸入 IANA 時區名稱（輸入 list 顯示清單）。
+時區（Enter 使用自動抓取的 Asia/Taipei）：
+已寫入安裝時設定（host-settings.json）；本地宿主首次啟動會讀取並套用。
+============================================================
+（文字示意，非真機截圖）
+```
+
+## 第 5 步：人設問答（可略過）
+
+接著會問要不要建立 persona 人設檔。**也可以按 `N` 略過**，之後再看範例；即使略過，本地宿主會顯示官方範例人設。時區那題要填國際標準時區名稱（像 Asia/Taipei 這種由 IANA 維護的寫法）；時段格式 `HH:MM-HH:MM` 是「時:分-時:分」；emoji（表情符號）選項 `never`／`sparingly`／`often` 分別是從不用／偶爾／常用。這一步的「時區」與「安靜時段」是存進 persona 人設檔的欄位；內建本地宿主實際使用的安靜時段與時區，是前一步「安靜時段與時區問答」寫入的那一份共用設定（之後可在聊天與設定畫面修改）。
 
 ```text
 要現在建立 persona 人設檔嗎？（y/N）：y
@@ -212,7 +241,7 @@ emoji 使用頻率（never／sparingly／often，預設 sparingly）：
 
 進階：你可以在 `persona.local.json` 加選填的 `host` 區塊自訂本地宿主台詞，格式見 `docs/persona/template.json` 與 `docs/persona/README.md`：`host.sleepFarewell`（睡眠道別，`null` 用預設）、`host.sleepRequestLines`（睡眠撒嬌台詞池）、`host.dailyRequestLines`（日常撒嬌台詞池，與睡眠池分開）。留空就使用程式內建的預設台詞。自訂撒嬌台詞與睡眠道別（`host.sleepFarewell`）若含付費、訂閱、贊助等字樣或連結／網址（包含用標點、連字號、零寬字元或字母間分隔符隔開的寫法），會由宿主層驗證拒絕，其他安全的文字仍可自訂。persona 範例在 `docs/persona/example.json`，空白模板在 `docs/persona/template.json`。
 
-## 第 5 步：成功畫面與下一步
+## 第 6 步：成功畫面與下一步
 
 安裝、下載與官方測試都完成後，畫面會類似：
 
@@ -220,8 +249,9 @@ emoji 使用頻率（never／sparingly／often，預設 sparingly）：
 安裝與官方測試完成。
 安裝位置：C:\Users\你的名字\Documents\Universal-Companion-Plugin-<版本識別碼>
 下一步：先開啟本地宿主（本機網頁）確認插件核心可以載入，並設定模型後在私人通道聊天。
-本地宿主只綁 localhost、發文維持關閉；它不讀取也不發文到社群平台。本專案仍沒有完整社群介面，也沒有官方相容宿主清單。
-本地宿主會讀取 .env 與 persona.local.json；金鑰只留在這台電腦的記憶體，不寫進狀態檔。
+本地宿主只綁 localhost；平台寫入預設開啟（pending 草稿先等你確認），有一鍵關閉，沒有憑據的平台不讀不寫。本專案仍沒有完整社群介面，也沒有官方相容宿主清單。
+本地宿主會讀取 .env 與 persona.local.json；金鑰與平台憑據只留在本機 .env 與記憶體，不寫進狀態檔。
+安靜時段與時區可在安裝問答、聊天或設定畫面修改，三處共用同一份設定；預設安靜時段 22:30–07:30，時區預設自動抓取作業系統／瀏覽器時區，抓不到時請從設定畫面的下拉清單選。
 persona 範例：docs/persona/example.json；空白模板：docs/persona/template.json。
 本次使用官方 GitHub API/HTTPS 與固定 commit/tree；檔案逐一比對 Git blob SHA。這不是發布者簽章，仍應確認你啟動的是從維護者提供處取得的安裝器。
 ...
@@ -230,9 +260,9 @@ persona 範例：docs/persona/example.json；空白模板：docs/persona/templat
 （文字示意，非真機截圖）
 ```
 
-到這裡，「安裝與官方測試完成」代表：官方來源檔案已逐檔比對、語法檢查和自動測試已通過、你的可選設定已寫入安裝資料夾。**它不代表已連接任何平台帳號，也不代表可以發文。**發文能力預設關閉。本地宿主的「金鑰只留在記憶體」是指平台金鑰與執行時的金鑰不會寫進狀態檔；如果你有在 `.env` 設定金鑰，它仍然會以純文字留在安裝資料夾的 `.env` 裡。
+到這裡，「安裝與官方測試完成」代表：官方來源檔案已逐檔比對、語法檢查和自動測試已通過、你的可選設定已寫入安裝資料夾。**它不代表已連接任何平台帳號。**要填入對應平台憑據才會讀取；沒有憑據的平台不讀不寫。平台寫入預設開啟但為 `pending` 草稿，你按下確認才會送出，也可一鍵關閉（關閉狀態重開仍保留）。本地宿主的「金鑰只留在記憶體」是指模型金鑰與平台憑據不會寫進狀態檔；如果你有在 `.env` 設定，它們仍然會以純文字留在安裝資料夾的 `.env` 裡。
 
-## 第 6 步：開啟本地宿主（本機網頁）
+## 第 7 步：開啟本地宿主（本機網頁）
 
 在成功畫面回答 `y`，會立刻開啟本地宿主。之後想再打開，只要進入「文件」裡的 `Universal-Companion-Plugin-<版本識別碼>` 安裝資料夾，雙擊同一平台的 `START_HERE_WINDOWS.bat`、`START_HERE_MAC.command` 或 `START_HERE_LINUX.sh`。安裝器看到資料夾裡的 `INSTALL-RESULT.txt`，會先重新做本機完整性檢查，再開啟本地宿主，不會重新下載安裝。
 
@@ -242,8 +272,10 @@ persona 範例：docs/persona/example.json；空白模板：docs/persona/templat
 ============================================================
 Universal Companion Plugin｜本地宿主（本機網頁）
 只綁 127.0.0.1（localhost）；只有這台電腦連得上，區網其他裝置連不到。
-發文：關閉（預設）
-網路平台：關閉（本地宿主只提供私人聊天與設定，不讀取也不發文）
+平台寫入：開啟（預設模式 pending 草稿先等你確認；可在設定一鍵關閉）
+網路平台：YouTube：未設定憑據（不讀取）；X：關閉（每日費用上限 0）；Meta：粉專未設定／IG未設定／Threads未設定（個人帳號不支援；憑據只存在本機 .env，不顯示內容）
+生活閉環：主動頻率 restraint（永遠開啟）；推送只到本機網頁（瀏覽器通知未開）；Email／Webhook 只留欄位未實作
+窗台足跡：可依日期回看，已保存
 模型：local / llama3.2（本機模型不需要金鑰）
 模型狀態：設定完成（第一次聊天時才會連線）
 人設：小葵
@@ -260,11 +292,94 @@ Universal Companion Plugin｜本地宿主（本機網頁）
 ### 網頁上可以做什麼
 
 - **選模型：**上方可選模型來源（`local` 本機模型、`openai`、`anthropic`、`gemini`）、模型名稱與需要的 API 金鑰；選 `local` 時可填本機端點（預設常見值是 `http://127.0.0.1:11434/v1`，也就是常見本機模型工具在你電腦上開的網址）。若要用非預設的本機端點，必須勾選「我了解這是我自己的本機端點」。儲存後即可在下方聊天框輸入訊息。
-- **私人通道聊天：**對話只存在你這台電腦的狀態資料夾；不會連到 YouTube、X、Meta，也不會發文。角色會依人設與最近對話回覆，不會假裝知道沒發生的事。
-- **主動留言：**本地宿主開著時，角色會依人設的活躍時段與分享欲主動留言；很久沒看到你時會關心你，但每日最多一次且有最小間隔，不會洗版。沒有對話紀錄或不在活躍時段時不會主動打擾。
+- **私人通道聊天：**對話只存在你這台電腦的狀態資料夾；聊天本身不連到 YouTube、X、Meta。平台讀取與發文只在你設定對應憑據、且符合核心寫入政策時透過官方 API 發生。角色會依人設與最近對話回覆，不會假裝知道沒發生的事。
+- **平台寫入告知與一鍵關閉：**首次開啟、設定頁與重新啟用處都會顯示核心提供的告知（平台寫入預設開啟、會發生什麼、費用風險、如何關閉、設定位置）。設定畫面有明顯的「一鍵關閉平台寫入」；關閉後狀態會保存，重開仍關閉，要重新開啟必須先確認已讀告知。沒有憑據的平台不寫入。
+- **安靜時段與時區：**設定畫面可改安靜時段開始與結束（與安裝問答、聊天共用同一份設定，以最後一次修改為準；設定畫面與安裝問答的填寫方式不變）；預設 22:30–07:30，可跨午夜，只擋主動聯繫、自動平台發文（屬主動行為）與推送，不擋回覆你。聊天更改只接受三種固定句型：`安靜時段改成 23:00 到 07:00`、`以後晚上十一點後不要吵我`、`深夜不要打擾我，23:00 到 07:00`。時間可用 24 小時制或上午／下午／晚上加點數（例如 `晚上11點`、`上午七點半`）；句型 2 只有一個時間，開始改成該時間、結束維持目前設定；句型 1、3 是完整區間，句型 3 的逗號與「深夜不要打擾我」在前。符合句型時直接寫入，不先提候選，並回覆新區間與更改方式（例如「安靜時段改成晚上23:00到隔天07:00……要再改，請照固定句型說：安靜時段改成 23:00 到 07:00、以後晚上十一點後不要吵我、深夜不要打擾我，23:00 到 07:00」），讓使用者當下可見、可改；新區間與目前相同時回覆已經是該區間、不用改。候選只對緊接下一句有效：只有在已有候選時，緊接的下一句是「可以」「好」或「確定」（只容許前後空白與句尾的「。」「！」「!」，問號與省略號不算同意）才算同意，使用者同意才寫入候選；其他任何回覆都會立即清除候選、不寫入，包括「好吧」「好啊」「好喔」「好的」「嗯」「對」「沒問題」「可以喔」「同意」「OK」「好的，謝謝」等變體、模糊說法（如「晚一點」「再晚一點」「早一點」）與否定（如「不要」「太早了，不要」「先不要，謝謝」「不要改太多」「不要改時間」「不要改了吧」「不改」「先不改」「暫時不改」「先別改」「先不用」「不要改動」「不要改設定」「這個設定不要改」「我不要改這個設定」「算了」「算了吧」「太早了呢」）。拒絕時回覆安靜時段維持目前區間；其他非同意回覆（含變體與模糊說法）會清除候選並回問，請使用者回「可以」或重說固定句型；未認出更改意圖的一般聊天照一般聊天回覆，也會清除候選。候選不跨句、不跨重開、不跨主動訊息：一般聊天、被安全閘門擋下的訊息、睡眠中送出的訊息、重開宿主或穿插主動訊息都會清除候選；候選存在時收到新的固定句型，直接以新句型寫入，不保留舊候選；在設定畫面改安靜時段也會清除候選。不符合固定句型、含否定、模糊、多個區間、含其他內容或無關排程的句子都不是更改請求：帶有安靜時段線索或更改時間線索的句子會回問並附三種固定句型範例，不寫入，並清除舊候選；單純提到時間範圍而沒有安靜時段或更改線索的句子（例如「8:00到10:00要開會」「明天8:00到10:00要開會」）與完全無關的聊天照一般聊天回覆。禮貌的「請勿打擾」「勿打擾」「不要打擾」等短句（含句尾語氣詞，例如「不要打擾我了」「別吵我啦」「不要吵我好不好」）、搭配安靜時段或更改線索的日移詞（隔天／次日／明天等）或時段詞（早上／凌晨／中午／傍晚等），以及模糊更改（改晚一點、調整成早一點等）的句子也一樣只回問、不寫入；單純的時間範圍（如「8:00到10:00要開會」「明天8:00到10:00要開會」）與「不要打擾他」這類一般聊天照一般回覆。未認出更改意圖的句子進一般聊天；模型口頭回應不寫入設定；設定畫面與窗台足跡顯示目前安靜時段（窗台含設定時區），可核對實際區間；聊天直接寫入或設定修改後，設定畫面的安靜時段欄位與窗台顯示會同步更新（正在編輯或已修改但尚未儲存的欄位暫不覆寫）。深夜優先：安靜時段與作息窗重疊時，作息窗只保留剩餘部分（裁切），不順延、不補發；作息窗中途遇到安靜時段時，若該窗已有喚醒計畫，會標記為待重排，安靜結束後不立即補醒，而是在同窗剩餘時間重新挑一個未來時間（重排前先檢查每窗與每日上限；沒有可用時間或已達上限就跳過該窗）；若當時尚無喚醒計畫，安靜結束後照一般流程先擲整窗跳過機率，再挑時間；安靜時段蓋滿整個醒來窗時，該窗直接取消（當天不醒）；深夜結束不連續主動聯繫，冷卻與每日上限照常計算。時區預設自動抓取作業系統／瀏覽器時區，設定畫面有 IANA 時區下拉清單；抓不到時明說並請你從清單選，不自行猜；改後深夜時段、作息窗、主動聯繫與日記日期立即依新時區。
+- **生活閉環與窗台足跡：**宿主會保存生活閉環狀態（含每個時間窗的醒來計畫），定時在核心醒來時段（09:00–11:30、19:00–22:00）動作；每個時間窗開始先決定並保存是否跳過整個時間窗（預設 20%），否則在窗內挑非整點時間醒來，執行 `browse` 與 `organize`，依核心上限抓取內容（YouTube 留言預設每次最多讀 3 支影片、每支 3 則，可調，遇配額或 429 停止）、交核心決定記下／分享／發文／沉默，並把看到什麼、預約、想說的話與日記記到窗台足跡；分享與發文結果會寫入記憶與日記，網頁可按天回看，每條帶來源。睡眠期間不醒、不抓、不主動發文、不主動留言；已在送出中的請求若平台接受會如實標示 `sentDuringSleep`（保留已送出紀錄、不重送）。作息窗、醒來時間、日記與窗台日期依設定的時區計算，改時區後立即生效。深夜優先：安靜時段與作息窗重疊時，作息窗只保留剩餘部分（裁切），不順延、不補發；作息窗中途遇到安靜時段時，若該窗已有喚醒計畫，會標記為待重排，安靜結束後不立即補醒，而是在同窗剩餘時間重新挑一個未來時間（重排前先檢查每窗與每日上限；沒有可用時間或已達上限就跳過該窗）；若當時尚無喚醒計畫，安靜結束後照一般流程先擲整窗跳過機率，再挑時間；安靜時段蓋滿整個醒來窗時該窗直接取消（當天不醒）；深夜結束不連續主動聯繫，冷卻與每日上限照常計算。
+- **主動留言：**本地宿主開著時，角色會依核心主動聯繫政策（節制／標準／積極、安靜時段、冷卻與被忽略降頻）與人設活躍時段主動留言；很久沒看到你時會關心你，但久未聯繫關心也計入每日上限、最小間隔與冷卻，不會洗版。沒有對話紀錄或不在活躍時段時不會主動打擾。安靜時段（預設 22:30–07:30，可跨午夜，依使用者時區計算）只擋主動聯繫、自動平台發文（屬主動行為）與推送，不擋你來聊天時的回覆。
 - **兩個撒嬌場景：**當角色因模型額度耗盡去睡覺時，以 0.001（千分之一）的機率用睡眠台詞池撒嬌（模型連不上等其他睡眠原因不觸發）；平常聊天成功回覆後，以 0.001 的機率用日常台詞池撒嬌。兩池台詞都寫死在程式裡、不由模型生成、不附任何付費或訂閱連結；兩場景各自記錄觸發與冷卻、可在網頁各自關閉。若你回覆拒絕（例如「不要」「不行」「別再提」）或超過一天沒回，該場景會冷卻 7 天，不會一直提。自訂台詞與 `persona.host.sleepFarewell` 若含付費、訂閱字樣或連結／網址（包含標點、零寬或字母間分隔的寫法）會被拒絕；預設台詞與自訂方式見 `docs/persona/README.md`。
-- **睡眠與喚醒：**當模型額度用完（例如雲端免費額度到期）或模型連不上時，角色會先說道別台詞（預設「我餓到無法動了，去睡覺囉」，可用 `persona.host.sleepFarewell` 自訂），然後進入睡眠。睡眠期間它不會發文、不會假裝回你、不會編造內容；聊天視窗會顯示睡眠提示，不會送出模型請求，你送訊息也不會自動叫醒它。要叫它起床，請按網頁上的「叫醒／重新連線」按鈕（會立刻試連模型），或在網頁變更模型設定（模型來源、名稱、本機端點或 API 金鑰）並按儲存：本地宿主會嘗試連線一次，連得上就醒來並先報平安，連不上就繼續睡。睡眠前後的記憶與日記都會保存。
-- **發文維持關閉：**這個宿主沒有發文按鈕，也不會讀取或寫入社群平台；「發文：關閉（預設）」是固定狀態。
+- **睡眠與喚醒：**當模型額度用完（例如雲端免費額度到期）或模型連不上時，角色會先說道別台詞（預設「我餓到無法動了，去睡覺囉」，可用 `persona.host.sleepFarewell` 自訂），然後進入睡眠。睡眠期間它不會主動發文（已在送出中的請求若平台接受會如實標示 `sentDuringSleep`，保留已送出紀錄、不重送）、不會假裝回你、不會編造內容；聊天視窗會顯示睡眠提示，不會送出模型請求，你送訊息也不會自動叫醒它。要叫它起床，請按網頁上的「叫醒／重新連線」按鈕（會立刻試連模型），或在網頁變更模型設定（模型來源、名稱、本機端點或 API 金鑰）並按儲存：本地宿主會嘗試連線一次，連得上就醒來並先報平安，連不上就繼續睡。睡眠前後的記憶與日記都會保存。
+- **設定與平台憑據：**設定畫面可調主動聯繫頻率（節制／標準／積極）與政策欄位（安靜時段、每日上限、最小間隔、冷卻、久未互動門檻）、時區下拉清單（IANA 時區；預設自動抓取作業系統／瀏覽器時區，抓不到時明說並請你從清單選，不自行猜；改後立即生效）、分享門檻與主題冷卻、醒來時段／次數、抓取上限（含 YouTube 留言上限）、記憶保留與召回、預約、每日寫入上限、三型召回開關、口味（喜歡／不喜歡的關鍵字與帳號）、寫入模式（`pending` 草稿待確認／`auto` 直接送）、寫入開關、瀏覽器通知開關、各平台讀取選項與憑據欄位（密碼欄、不回顯現值）。各平台憑據欄位旁可展開中文說明與官方連結。瀏覽器通知需要你明確開啟；Email／Webhook 只留欄位並標示「未實作」，不會外送。
+- **平台讀取與發文（有憑據才啟用）：**YouTube 可讀搜尋結果、影片、留言（每次醒來有上限，預設 3 支影片 × 3 則，可調），以及有 OAuth 時的訂閱與新影片；字幕拿不到時只讀標題、簡介與留言並標示。X 預設關閉，填了正數每日費用上限才啟用，可讀追蹤帳號時間線與關鍵字搜尋。Meta 可讀粉專貼文、Instagram 商業帳號媒體、Threads 貼文；個人帳號不支援並會明說。生活閉環發現值得分享的內容會先在本機聊天分享並記到窗台；X／Meta 在寫入開啟且有憑據時建立待確認草稿（`pending`）或依 `auto` 模式送出（受核心每日發文上限）；結果不明會標 `unknown`，永遠不自動重發。本地宿主的生活閉環目前不會自動在 YouTube 發文，只記在窗台。
+
+### 平台 API 憑據怎麼申請（白話）
+
+這一節只列官方網站；實際畫面、費用與配額可能調整，以官方頁面為準。第一次可以先全部略過，只聊天；想讓角色讀平台或發文時再回來申請。所有值都只貼在本機安裝資料夾的 `.env` 或本地宿主設定頁的密碼欄，不要貼進聊天、截圖或原始碼。
+
+**先看欄位怎麼分工：**
+
+- YouTube：`YOUTUBE_API_KEY` 讀公開資料；`YOUTUBE_ACCESS_TOKEN` 是選填的短期權杖；`YOUTUBE_CLIENT_ID`、`YOUTUBE_CLIENT_SECRET`、`YOUTUBE_REFRESH_TOKEN` 三個一起填時，插件會用 Google 官方 token 端點自動換新存取權杖。
+- X：`X_BEARER_TOKEN` 讀公開貼文搜尋；`X_CLIENT_ID`、`X_CLIENT_SECRET`、`X_REFRESH_TOKEN` 三個一起填時，可讀自己追蹤帳號的時間線與發文；`X_DAILY_BUDGET_USD` 是大於 0 才啟用的每日美元上限。
+- Meta：`META_FACEBOOK_PAGE_TOKEN`（粉專貼文）、`META_INSTAGRAM_ACCESS_TOKEN`（Instagram 商業帳號媒體）、`META_THREADS_ACCESS_TOKEN`（Threads 貼文）；`META_ACCESS_TOKEN` 只在三個專用欄位都沒填時當備援。
+
+#### YouTube Data API v3
+
+官方連結：[入門說明](https://developers.google.com/youtube/v3/getting-started)、[註冊應用程式](https://developers.google.com/youtube/v3/registering_an_application)、[配額成本](https://developers.google.com/youtube/v3/determine_quota_cost)、[伺服器端 OAuth](https://developers.google.com/youtube/v3/guides/auth/server-side-web-apps)、[Google Cloud Console](https://console.cloud.google.com/)、[OAuth 同意畫面設定](https://developers.google.com/workspace/guides/configure-oauth-consent)、[配額擴充表單](https://support.google.com/youtube/contact/yt_api_form)、[Google 官方 OAuth 2.0 Playground](https://developers.google.com/oauthplayground)。
+
+白話步驟（API key，讀搜尋結果、影片資訊、公開留言）：
+
+1. 用 Google 帳號登入 Google Cloud Console，右上角建立新專案（名稱任意）。
+2. 左側「API 和服務」→「已啟用的 API 和服務」→「啟用 API 和服務」→ 搜尋「YouTube Data API v3」→ 啟用。
+3. 「憑證」→「建立憑證」→「API 金鑰」，複製產生的金鑰，貼到 `YOUTUBE_API_KEY`。
+4. 建議在 API 金鑰設定裡限制只能呼叫 YouTube Data API v3（可選）。
+
+白話步驟（OAuth，讀自己訂閱的新影片、留言、按讚）：
+
+1. 同一專案：「API 和服務」→「OAuth 同意畫面」，選「外部」，填應用程式名稱與聯絡信箱；測試階段在「測試使用者」加入自己的 Google 帳號。
+2. 「憑證」→「建立憑證」→「OAuth 用戶端 ID」→ 類型選「網頁應用程式」；重新導向 URI 可填 `http://localhost:8080`（測試用）。
+3. 記下用戶端 ID 與用戶端密鑰（密鑰只顯示一次），貼到 `YOUTUBE_CLIENT_ID`、`YOUTUBE_CLIENT_SECRET`。
+4. 到 Google 官方 OAuth 2.0 Playground，用剛剛的用戶端 ID／密鑰，勾選 scope：只讀訂閱可用 `https://www.googleapis.com/auth/youtube.readonly`；留言、按讚等寫入用 `https://www.googleapis.com/auth/youtube.force-ssl`。授權後產生 refresh token，貼到 `YOUTUBE_REFRESH_TOKEN`。
+5. 不想設 refresh token 時，也可以貼一組短期存取權杖到 `YOUTUBE_ACCESS_TOKEN`；它大約 1 小時就失效，失效後插件會標示讀不到，需要重新取得。
+
+- **權限：**API key 只能讀公開資料；訂閱內容與任何寫入都需要 OAuth。
+- **費用與配額：**不收費，但每個 Google Cloud 專案每天有配額：搜尋（search.list）每天 100 次；其他端點合計每天 10,000 單位；配額以太平洋時間午夜重置。常見成本：搜尋 1、影片資訊 1、頻道資訊 1、留言列表 1、留言新增／回覆 50、按讚 50 單位。要更多配額得填官方配額擴充表單，審核通過才會增加。
+- **權杖到期：**API key 長期有效，除非自行刪除；OAuth 存取權杖約 1 小時；refresh token 在「外部＋測試」狀態約 7 天，發布並通過驗證後較長期，使用者撤銷、6 個月未使用或變更密碼也會失效。未驗證的應用程式授權時會出現「未經驗證的應用程式」警告；只給自己用可在測試階段把帳號加入測試使用者。
+- **常見失敗：**「API 尚未啟用」是忘了啟用 YouTube Data API v3；「配額已用完」等太平洋時間午夜重置；無法授權通常是授權帳號不在測試使用者名單；401 是權杖過期或被撤銷；字幕讀不到是 YouTube Data API 不允許下載他人影片字幕，插件只讀標題、簡介與留言並標示。
+
+#### X API
+
+官方連結：[開發者控制台](https://console.x.com)、[官方文件](https://docs.x.com)、[取得存取權](https://docs.x.com/x-api/getting-started/getting-access)、[應用程式設定](https://docs.x.com/resources/fundamentals/developer-apps)、[OAuth 2.0 授權碼流程](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code)、[定價](https://docs.x.com/x-api/getting-started/pricing)、[速率限制](https://docs.x.com/x-api/fundamentals/rate-limits)、[免費額度說明](https://docs.x.com/x-api/getting-started/free-credits)。
+
+白話步驟：
+
+1. 用 X 帳號登入開發者控制台，接受開發者協議並填基本資料。
+2. 建立 App（名稱、描述、用途）。產生的金鑰只顯示一次，先複製保存。
+3. 讀公開貼文搜尋：複製 App 的 Bearer Token，貼到 `X_BEARER_TOKEN`。
+4. 讀自己追蹤帳號的時間線、發文、回覆、按讚需要使用者授權：在 App 設定開啟 OAuth 2.0（Client ID／Client Secret），重新導向網址填 `http://127.0.0.1`（需完全相符），權限至少勾 `tweet.read`、`users.read`、`follows.read`、`offline.access`（要發文再加 `tweet.write`、`like.write`）。把 Client ID／Secret 貼到 `X_CLIENT_ID`、`X_CLIENT_SECRET`。
+5. 取得 refresh token：用 OAuth 2.0 授權碼加 PKCE 流程授權自己的帳號後取得 refresh token，貼到 `X_REFRESH_TOKEN`。這一步對一般使用者較難；沒有現成按鈕時可請熟悉 OAuth 的朋友協助，或先只用 `X_BEARER_TOKEN` 讀公開搜尋。
+6. 到開發者控制台購買使用額度（credits），並在插件設定填 `X_DAILY_BUDGET_USD`（每日上限，美元）。X 預設關閉，每日上限大於 0 才會啟用。
+
+- **權限：**`tweet.read`、`users.read`、`follows.read` 讀貼文、使用者資料、追蹤名單；`tweet.write`、`like.write` 發文、回覆、按讚（只用讀取可不開）；`offline.access` 才會拿到 refresh token。
+- **費用（2026-12-27 查官方定價頁）：**按用量計費，沒有月訂閱；先買 credits，用多少扣多少。讀取：每則貼文 $0.005；使用者資料 $0.010；追蹤／粉絲名單 $0.010；按讚／靜音／封鎖名單 $0.001。發文：一般貼文 $0.015；含連結的貼文 $0.200；回覆 $0.015；按讚 $0.015。讀自己帳號的內容每項 $0.001。同一份資料 24 小時內重複讀取有去重，但不保證；每個帳單週期最多 3,000,000 則貼文讀取，超過需企業方案。新用戶首次購買可獲 $20 credits（需先完成首次購買），首次自動加值等額最多 $50，合計最多 $70，3 個月到期。
+- **不確定要標明：**`developer.x.com` 舊方案頁（Free／Basic $200／Pro $5,000）與 `docs.x.com` 的按用量定價頁不一致；實際以 `console.x.com` 顯示為準。某些端點可能需要較高方案，程式照官方 v2 端點實作，遇到 403 請對照官方方案說明。
+- **權杖到期：**Bearer Token 長期有效，除非重新產生或撤銷；OAuth 2.0 使用者存取權杖約 2 小時，有 `offline.access` 才有 refresh token 可自動更新。refresh token 是一次性的；插件用官方 `POST https://api.x.com/2/oauth2/token` 更新，同一憑據同時只刷新一次，收到新 refresh token 時會以 `0600` 原子寫回本機 `.env`，不記日誌、不輸出、不進狀態檔。OAuth 1.0a 金鑰（API Key／Secret、Access Token／Secret）新 App 已停用，2027-03-31 退役，不要使用。
+- **常見失敗：**401 是憑據錯誤或已撤銷；403 是權限不足（需要使用者授權的端點只給 Bearer Token）或方案沒開放該端點；429 是超過速率限制或 credits 不足（餘額為負時請求會被擋）；沒填每日費用上限時 X 維持關閉，不會讀取或發文。
+
+#### Meta Graph API（Facebook 粉專、Instagram 商業帳號、Threads）
+
+官方連結：[應用程式後台](https://developers.facebook.com/apps)、[開發者註冊](https://developers.facebook.com/documentation/development/register)、[建立應用程式](https://developers.facebook.com/documentation/development/create-an-app)、[Graph API 總覽](https://developers.facebook.com/docs/graph-api/overview)、[速率限制](https://developers.facebook.com/docs/graph-api/overview/rate-limiting)、[長效權杖](https://developers.facebook.com/docs/facebook-login/guides/access-tokens/get-long-lived)、[應用程式模式](https://developers.facebook.com/docs/development/build-and-test/app-modes)、[權限等級](https://developers.facebook.com/docs/graph-api/overview/access-levels)、[App Review](https://developers.facebook.com/documentation/resp-plat-initiatives/individual-processes/app-review)、[商業驗證](https://developers.facebook.com/documentation/development/release/business-verification)、[Instagram 平台總覽](https://developers.facebook.com/documentation/instagram-platform/overview)、[Instagram 商業登入](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login)、[建立 Instagram 應用程式](https://developers.facebook.com/documentation/instagram-platform/create-an-instagram-app)、[Threads 入門](https://developers.facebook.com/docs/threads/get-started)、[Threads 總覽](https://developers.facebook.com/documentation/threads/overview)、[Threads 長效權杖](https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens)、[Graph API 更新紀錄](https://developers.facebook.com/docs/graph-api/changelog)。
+
+白話步驟：
+
+1. 用 Facebook 帳號到 Meta 開發者網站註冊開發者（手機與 Email 驗證碼、選職業）。
+2. 到應用程式後台建立應用程式，選用途：粉專選「Manage everything on your Page」；Instagram 選「Manage messaging & content on Instagram」；Threads 選「Access the Threads API」。記下 App ID 與 App Secret。
+3. 應用程式預設是「開發模式」：只有應用程式角色（自己）能授權，對自己用不需要 App Review；要給別人用才需要 App Review 與商業驗證。
+4. Facebook 粉專：需要你管理的粉專。用官方 Graph API Explorer（`https://developers.facebook.com/tools/explorer`）對應用程式取得使用者權杖，再換成粉專的 Page access token（GET /me/accounts），貼到 `META_FACEBOOK_PAGE_TOKEN`。需要的權限：`pages_show_list`、`pages_read_engagement`（讀貼文）；要發文再加 `pages_manage_posts`。
+5. Instagram：只支援商業或創作者帳號，個人帳號不支援。在應用程式加入 Instagram 產品，設定 Instagram 商業登入（記下 Instagram App ID／App Secret），授權後取得長期權杖，貼到 `META_INSTAGRAM_ACCESS_TOKEN`。需要的權限：`instagram_business_basic`（讀媒體）；發文再加 `instagram_business_content_publish`。
+6. Threads：在應用程式加入 Threads 產品，把測試帳號加為 Threads Tester，並在 Threads 帳號設定→網站權限接受邀請。授權後取得長期權杖，貼到 `META_THREADS_ACCESS_TOKEN`。需要的權限：`threads_basic`（讀貼文）；發文再加 `threads_content_publish`。
+7. 三個平台只用自己帳號時，都可在開發模式與標準權限下使用；權杖只貼在本機 `.env`。
+
+- **權限：**粉專 `pages_show_list`、`pages_read_engagement`、`pages_manage_posts`（發文才需要）、`business_management`（用企業系統使用者時）；Instagram `instagram_business_basic`、`instagram_business_content_publish`（發文才需要）；Threads `threads_basic`、`threads_content_publish`（發文才需要）、`threads_read_replies`（讀回覆才需要）。個人 Facebook 帳號與個人 Instagram 帳號不支援，插件不會嘗試讀取。官方文件對粉專讀取權限名稱有兩處不一致（`pages_read_engagement` 與 `pages_manage_read_engagement`），本指南採 `pages_read_engagement`。
+- **費用與速率：**Meta 官方沒有公布 Graph API 的收費或按次計價頁面；目前官方文件只列速率限制，沒有按次費用，若之後公布收費以官方為準。粉專用 Page token 是 24 小時內 4,800 × 有互動的使用者數；Instagram 與 Threads 是 24 小時內 4,800 × 曝光數（Threads 最低以 10 計）；應用程式整體還有每小時呼叫上限。Instagram 商業帳號 24 小時內最多 100 則 API 發文；Threads 每 24 小時 250 則貼文、1,000 則回覆。
+- **權杖到期：**短期權杖只有數小時；長期使用者權杖約 60 天；粉專長期 Page access token 沒有到期日（改密碼、撤銷授權等會失效）；Instagram 長期權杖 60 天可更新；Threads 長期權杖 60 天，需至少 24 小時後才能更新，60 天未更新就過期，授權本身 90 天，私人檔案無法延長。插件使用 Graph API v25.0（官方說可用到 2028-07-29）；官方最新是 v27.0（2026-11-04 推出）。
+- **常見失敗：**401／190 是權杖過期或無效，重新取得長期權杖；403 是權限不足（缺 `pages_read_engagement`、`instagram_business_basic`、`threads_basic` 等）或應用程式在開發模式而授權帳號不是應用程式角色；讀不到粉專是對該粉專沒有建立內容或管理權限；讀不到 Instagram 是個人帳號而不是商業／創作者帳號，或沒有連結粉專；讀不到 Threads 是沒有被加為 Threads Tester 並接受邀請，或應用程式未發布、未通過 App Review（只影響非應用程式角色的使用者）；錯誤碼 4／17／32 是速率限制，等冷卻後再試；應用程式角色名單最多 15 個未連結已驗證企業的帳號。
+
+#### 查不到或不確定的項目
+
+- X 的定價兩份官方頁面不一致（按用量計費 vs 舊訂閱方案），已標明，實際以 `console.x.com` 為準。
+- Meta 沒有官方 Graph API 定價頁，只能說官方未公布收費。
+- 官方文件對粉專讀取權限名稱有兩處不一致，本指南採 `pages_read_engagement`。
+- Google「個人用途 Personal mode」與免驗證的細節未逐條核對，本指南只寫測試使用者與未驗證應用程式警告。
 
 ### 模型費用怎麼看（日常用語）
 
@@ -274,10 +389,10 @@ Universal Companion Plugin｜本地宿主（本機網頁）
 
 ### 狀態存在哪裡
 
-- 本地宿主狀態（設定、聊天、日記、睡眠、撒嬌紀錄、統計）：預設在 `UCP_STATE_DIR` 指定的資料夾，否則 Windows 是 `%APPDATA%\UniversalCompanion`、macOS 是 `~/Library/Application Support/UniversalCompanion`、Linux 是 `$XDG_DATA_HOME/universal-companion`（沒設定時是 `~/.local/share/universal-companion`）。
+- 本地宿主狀態（設定含寫入模式、主動頻率、口味、推送與平台 ID；聊天、日記、睡眠、撒嬌紀錄、寫入控制狀態、生活閉環快照、窗台足跡、統計）：預設在 `UCP_STATE_DIR` 指定的資料夾，否則 Windows 是 `%APPDATA%\UniversalCompanion`、macOS 是 `~/Library/Application Support/UniversalCompanion`、Linux 是 `$XDG_DATA_HOME/universal-companion`（沒設定時是 `~/.local/share/universal-companion`）。
 - 插件核心狀態與配額：同一個狀態資料夾下的 `core` 子資料夾。
 - 分層邊界：核心保留作息、心情、分享欲、記憶、日記與配額狀態；睡眠狀態、撒嬌紀錄、本機聊天訊息與主動留言時間等呈現狀態留在宿主。未來生活迴圈若需要記住互動、睡眠或拒絕事件，會由宿主把這些事件當成事實回報核心；這次拆分不改變狀態檔格式。
-- 金鑰：只在安裝資料夾的 `.env` 與程式記憶體，不會寫進狀態檔。網頁工作階段用的臨時通行碼只存在記憶體，不落盤也不顯示在啟動摘要。
+- 金鑰與平台憑據：只在安裝資料夾的 `.env`（POSIX `0600`）與程式記憶體，不會寫進狀態檔、網頁快照、日誌或啟動摘要。網頁工作階段用的臨時通行碼只存在記憶體，不落盤也不顯示在啟動摘要。
 - 想從頭開始：關閉本地宿主後，把該狀態資料夾備份或改名即可；不要直接刪除還想保留的日記與聊天。
 
 ### 唯讀的本地示範宿主（仍在）
@@ -317,7 +432,7 @@ Universal Companion Plugin｜本地示範宿主（唯讀）
 
 ### 那真正的下一步是什麼？
 
-內建本地宿主已經能讓你**在自己的電腦上設定模型、私下聊天、被主動留言，以及體驗睡眠與喚醒**；但社群平台的讀取與發文仍未接上，因為這個專案目前提供的是**插件核心函式庫、本地宿主與唯讀示範宿主**，沒有內建完整社群介面，也沒有官方列出的「下載某個宿主就能用社群功能」清單。若你之後要真正使用社群平台：
+內建本地宿主已經能讓你**在自己的電腦上設定模型、私下聊天、被主動留言、體驗睡眠與喚醒、看生活閉環與窗台足跡**；填好平台憑據後，也能透過官方 API 讀取 YouTube／X／Meta，並在寫入開啟時建立待確認草稿（或依 `auto` 模式送出）。但這個專案仍沒有內建完整社群介面，也沒有官方列出的「下載某個宿主就能用社群功能」清單。若你之後要真正使用更多社群功能：
 
 1. 需要一個支援這個插件的 Node.js 宿主程式；核心邏輯由 `src/index.mjs` 載入（核心可透過核心可依賴的 `src/state.mjs` 使用可選狀態儲存）；宿主層 API（本地宿主、宿主層人設驗證與撒嬌模組，以及相容匯出的狀態儲存）由 `src/host-entry.mjs` 載入，並依宿主自己的文件處理帳號授權、金鑰、平台規則與發文開關。撒嬌模組 `src/host/requests.mjs` 是純邏輯、不依賴 Node 的 HTTP／檔案系統模組，其他宿主可直接重用。
 2. 若要使用平台金鑰或人設，宿主必須自己讀取 `.env` 與 `persona.local.json` 並傳入插件；插件核心不會自動讀取。
@@ -333,14 +448,22 @@ Universal Companion Plugin｜本地示範宿主（唯讀）
 3. **簽章確認要看清：**Windows 的 Authenticode、macOS 的 codesign 若無法確認 Node.js 發布者，啟動器會問你。不是從 `nodejs.org` 官方安裝就選 `N`，不要隨便輸入 `Y`。
 4. **完整性檢查不能證明來源：**`SHA256SUMS` 只幫你發現本機檔案少檔或被改動；它不能證明安裝包是誰做的。請從維護者或官方倉庫取得。
 5. **模型費用要自己看：**本機模型免費、沒有服務端額度；雲端模型用你的金鑰與免費額度，用完可能收費。本地宿主不綁卡、不自動扣款，但你要自己確認所用服務的價格與額度；額度用完時角色會去睡覺，不會偷偷花錢。
-6. **發文預設關閉：**本地宿主不連社群平台、不發文；唯讀示範宿主也不連網。真正啟用平台發文要由其他宿主明確打開，並建議先用「草稿等待確認」模式，不要一開始就自動發文。
+6. **發文預設開啟但必須告知：**核心與本地宿主都採寫入預設開啟（`pending` 模式），首次使用、設定頁與啟用處都會清楚告知，並提供一鍵關閉（關閉狀態重啟後保留）；沒有平台憑據就不會寫入，X 預設關閉、Meta 個人帳號不支援。本地宿主的生活閉環不會自動在 YouTube 發文；唯讀示範宿主也不連網。其他宿主若使用核心預設，也建議先用「草稿等待確認」模式，不要一開始就自動發文。
 
 ## 目前驗證到哪裡、還有什麼沒驗證
 
-- **已在本分支的 Linux ARM64 沙盒（ARM64 是一種處理器架構；沙盒是隔離的測試環境；Node.js 24.22.1）實測：**本機完整性檢查、本機 secret 掃描（0 處疑似金鑰或密碼）與自動測試 **133/133 通過**；核心／宿主分層回歸（核心入口不匯出宿主模組；核心入口遞迴 import graph 不含 `host.mjs`、本地宿主模組、`host/requests.mjs`、`host/persona.mjs` 與 `node:http`；`StateStore`／`FileQuotaStore`／`SchedulerHost` 實作在核心可依賴的 `state.mjs`，`host.mjs` 只做相容 re-export；核心人設驗證忽略 `host` 而宿主層驗證 `host` 並過濾付費／連結與 `sleepFarewell`；核心只提供模型失敗等狀態事實；`src/host/requests.mjs` 純邏輯不依賴 `node:http`／`node:fs`／`node:os`）；本地宿主 `--check`／`--smoke`、本機網頁只綁 `127.0.0.1`、token／Origin／Host 檢查、每次回應的 CSP nonce 與 token 轉義、狀態重啟接續、額度耗盡睡眠與喚醒、睡眠撒嬌僅額度耗盡觸發、兩場景撒嬌（機率可注入、紀錄分開、7 天冷卻、可關閉、台詞來自寫死台詞池、自訂台詞拒絕付費或連結、常見 IANA ccTLD／gTLD 裸網域與更多英文詞形如 `sponsoring`／`sponsorships`／`subscribers`／`patrons`／`donors`／`billings`、普通英文句點句如 `Hello. World` 仍允許而 `example . com`、`example. com`（含 `example。 com`、`example.\u3000com` 等句點後空白變體）與括號／底線／連字號／破折號拆字（如 `example[.]com`、`example_.com`）仍拒絕、正規化後拒絕組合重音／零寬／格式字元／Hangul filler／表意句點／標點／字母分隔與英文詞內空白繞過、同形字混用仍是已知限制）、主動留言 single-flight、本機端點網址驗證、圖片網址 canonical 化與 DNS 及嵌入式 IPv6／NAT64／6to4／Teredo、整個 `2001::/23` 特殊用途網段與其他特殊 IPv6 網段阻擋、特殊 IPv4 網段阻擋、IP-like 短格式／十六進位／整數位址在 DNS 前拒絕、DNS rebinding 派送前重檢、已安裝資料夾開啟本地宿主，以及 `scripts/minimal-host.mjs` 的唯讀示範與不洩漏 `.env` 值。全新安裝路徑已用本機模擬官方 GitHub API 的端到端測試涵蓋（選到 Git tree 相同的分支、下載並安裝本地宿主檔案；找不到相符分支時 fail closed、不改裝 main 且不開始下載），但實際互動問答輸入未重新實跑；實際測試數以本分支執行結果為準。
+- **已在本分支的 Linux ARM64 沙盒（ARM64 是一種處理器架構；沙盒是隔離的測試環境；Node.js 24.22.1）實測：**本機完整性檢查、本機 secret 掃描（0 處疑似金鑰或密碼）與自動測試 **253/253 通過**（第二階段推送時的 `ea7bd98` 為 217/217；253 包含固定句型、深夜優先與本輪驗收邊界調整的安靜時段測試）；核心／宿主分層回歸（核心入口不匯出宿主模組；核心入口遞迴 import graph 不含 `host.mjs`、本地宿主模組、`host/requests.mjs`、`host/persona.mjs` 與 `node:http`；`StateStore`／`FileQuotaStore`／`SchedulerHost` 實作在核心可依賴的 `state.mjs`，`host.mjs` 只做相容 re-export；核心人設驗證忽略 `host` 而宿主層驗證 `host` 並過濾付費／連結與 `sleepFarewell`；核心只提供模型失敗等狀態事實；`src/host/requests.mjs` 與 `src/life.mjs`／`src/write-policy.mjs` 純邏輯不依賴 `node:http`／`node:fs`／`node:os`）；本地宿主 `--check`／`--smoke`、本機網頁只綁 `127.0.0.1`、token／Origin／Host 檢查、每次回應的 CSP nonce 與 token 轉義、狀態重啟接續、額度耗盡睡眠與喚醒、睡眠撒嬌僅額度耗盡觸發、兩場景撒嬌（機率可注入、紀錄分開、7 天冷卻、可關閉、台詞來自寫死台詞池、自訂台詞拒絕付費或連結、常見 IANA ccTLD／gTLD 裸網域與更多英文詞形如 `sponsoring`／`sponsorships`／`subscribers`／`patrons`／`donors`／`billings`、普通英文句點句如 `Hello. World` 仍允許而 `example . com`、`example. com`（含 `example。 com`、`example.\u3000com` 等句點後空白變體）與括號／底線／連字號／破折號拆字（如 `example[.]com`、`example_.com`）仍拒絕、正規化後拒絕組合重音／零寬／格式字元／Hangul filler／表意句點／標點／字母分隔與英文詞內空白繞過、同形字混用仍是已知限制）、主動留言 single-flight、本機端點網址驗證、圖片網址 canonical 化與 DNS 及嵌入式 IPv6／NAT64／6to4／Teredo、整個 `2001::/23` 特殊用途網段與其他特殊 IPv6 網段阻擋、特殊 IPv4 網段阻擋、IP-like 短格式／十六進位／整數位址在 DNS 前拒絕、DNS rebinding 派送前重檢、已安裝資料夾開啟本地宿主，以及 `scripts/minimal-host.mjs` 的唯讀示範與不洩漏 `.env` 值。全新安裝路徑已用本機模擬官方 GitHub API 的端到端測試涵蓋（選到 Git tree 相同的分支、下載並安裝本地宿主檔案；找不到相符分支時 fail closed、不改裝 main 且不開始下載），但實際互動問答輸入未重新實跑；實際測試數以本分支執行結果為準。
+- **第二輪複核殘餘修正覆蓋（全模擬）：**X 裸網域成本與 $0.10 預算拒絕、睡眠期間多關鍵字與跨平台停止抓取、`WriteService` 派送前睡眠守門與 `confirmDraft`／自動發文 await 後入睡保留 pending、醒來後時間窗／安靜時段重檢、HTTP 自訂 YouTube 每日單位／搜尋上限傳到核心、X refresh session 跨 adapter single-flight 與輪替 alias、`.env` 序列化批量原子寫入、未知生活設定拒絕、無關聊天不更新口味／不清 `lastShare`、非配額留言錯誤標示 `comments-read-failed`、X 五項成本設定與 UI、wakeLog／wakePlans 14 天清理。
+- **第三輪漏洞審查修正覆蓋（全模擬）：**X 含連結成本改用內嵌完整 IANA TLD 清單（1435 筆，`src/x-url-tlds.mjs`，涵蓋 `.zip`、`.mov`、`.technology` 等，`3.14`、`版本1.2`、`Node.js`、`Hello. World` 不誤判）與預算邊界、adapter 實際送出 HTTP 前睡眠守門（X OAuth refresh 掛起期間入睡不送出、record 維持 pending，YouTube／Meta 寫入同樣套用）、送出期間入睡如實標示 `sentDuringSleep`／`sleeping-after-send`、X OAuth 預算以 clientId 穩定指紋計算（輪替後新 adapter 不重置）、整個 `xOAuthSessions` 對照表最多 32 個鍵（含 alias，每個 session 最多 8 個 alias）且進行中／待持久化 session 暫時跳過淘汰、refresh token 持久化失敗記錄與後續提示／callback 重試、`.env` 讀取失敗直接拋錯不覆寫、X 五項成本最小 0.001 與 UI 一致、`#tryWake` 模型回應後重檢睡眠、CHANGELOG／state-contract 文件修正、supply-chain 測試單獨驗證 TLD 資料檔。
+- **第四輪複核修正覆蓋（全模擬）：**Unicode IDN 頂級網域（`example.公司`、`example.台灣`、`example.中國`、`example.香港`、`example.新加坡`、`example.みんな`、`example.公司/pay`）與全形句點網域按含連結 $0.200 計、`$0.10` 預算拒送，`今天。明天`、`版本1.2`、`3.14`、`Node.js`、`Hello. World` 不誤判；X 五項成本在核心 `validateConfig` 與舊宿主狀態載入時都要求 0.001–1000、超範圍 fallback 預設；refresh 進行中／待持久化 session 不被 LRU 淘汰（相同憑據新 adapter 不重複呼叫 token endpoint）；`sentDuringSleep` 文件與行為一致（保留已送出紀錄與日記、標示睡眠期間送出、不記為手動觸發、不重送）；README 睡眠不主動發文措辭；自訂 `quotaStore` 六個方法（含 `xCancel`）文件；容量描述改為整個對照表最多 32 個鍵（含 alias），受保護 session 可能暫時超過 32；`bdd123b` 舊指紋升級一次性重置註記。
+- **第五輪複核修正覆蓋（全模擬）：**X 含連結成本字元類加入 Unicode 組合字元（NFD 形式 `cafe\u0301.com`、`e\u0301.公司`、`a\u0301.台灣`、`e\u0301.公司/pay`）並涵蓋底線、開頭結尾連字號與全形句點；這些形式按 $0.200 計、$0.10 預算拒送，`3.14`、`版本1.2`、`Node.js`、`Hello. World`、`今天。明天` 仍不誤判；中文容量描述補明受保護 session 可能暫時超過 32，SECURITY／state-contract／platform-writes 明載宿主 callback 持續失敗時持久化失敗 session 會長期受保護、大量憑據可能使對照表長期超過 32 個鍵。
+- **第六輪複核修正覆蓋（全模擬）：**X 含連結成本對每個 label 同時檢查原始與去除邊緣 `_`、`-`、組合字元、空白與標點後的版本再做 IDNA；`example._公司`、`example.-公司`、`example._台灣`、`example.-台灣`、`example._公司/pay`、`example.-公司/pay`、`example。_公司`、`例子。公司_`、`例子。公司-`、`例子。公司\u0301` 等按 $0.200 計、$0.10 預算拒送；具 ASCII 上下文時接受 `xn--` 頂級網域，`今天。明天`、`3.14`、`版本1.2`、`Node.js`、`Hello. World`、`foo_bar` 仍不誤判；README 與 persona README 中文容量描述補上持久化持續失敗可能長期超過 32。
+- **第七輪複核修正覆蓋（全模擬）：**X 含連結成本改為檢查每個以點分隔的前綴，`example.com.zzzz`、`example.com。zzzz`、`sub.example.com.zzzz`、`example.com.zzzz/pay` 按 $0.200 計、$0.10 預算拒送；移除 253 字元整串跳過，255 字元 `a.a...com` 與更長網域逐 label 線性掃描（不做整串 IDNA）；`X_URL_EXTRA_TLDS` 補 141 筆 twitter-text@3.1.0 辨識但不在現行 IANA 的 ASCII TLD（含 `.onion`、`.an`、`.tp`、`.um`、`.bl` 與舊品牌 TLD），`X_URL_TLDS` 維持 1435 筆；`example.xn--55qx5d_zzzz` 以底線優先切分保留 punycode；差異掃描 13,954 種形態未發現 twitter-text 會擷取而 `xTextContainsUrl` 回 false，剩餘差異為刻意保守多算（連字號／底線片段如 `Node.js-com`、`Hello.bar-baz`、`example.foo-bar`、`example.co-m`、`example.com-zzzz` 與全形句點數字句 `版本1。中文`、`第1。章`、`2026。年`），README／SECURITY／platform-writes 已如實列出與 twitter-text 的差異表。
+- **驗收前調整（安靜時段與時區、固定句型與深夜優先）覆蓋（全模擬）：**安靜時段預設 22:30–07:30 與跨午夜；聊天只認三種固定句型（24 小時制與上午／下午／晚上加點數、句型 2 單邊更新、句型 1／3 完整區間）、不符句型或含否定／模糊／多區間／其他內容時回問並附三種句型範例且不寫入並清舊候選、無關聊天照一般回覆並清候選、符合句型直接寫入並回覆新區間與更改方式、候選只對緊接下一句的「可以」「好」或「確定」有效且使用者同意才寫入、其他回覆一律清候選、候選不跨句／重開／主動訊息且不寫入狀態檔、拒絕維持原設定並清候選、設定畫面修改清候選、安裝問答可略過並使用預設值、設定畫面與聊天共用同一份設定、安靜時段只擋主動聯繫、自動平台發文（屬主動行為）與推送不擋回覆使用者與已確認草稿、深夜優先（與作息窗重疊裁切、蓋滿取消該窗、不順延不補發、深夜結束不連續主動聯繫、冷卻與每日上限照常）、睡前日記依安靜時段與時區；時區自動抓取作業系統時區、抓不到時明說並要求從清單選不猜、安裝時 `host-settings.json` 預設只在無宿主狀態時套用、時區下拉清單與來源標示（`detected`／`installer`／`browser`／`user`）、無效時區拒絕、改時區後作息窗與主動聯繫與日記日期立即依新時區。
+- **第二階段新增覆蓋（全模擬）：**本地宿主寫入告知與一鍵關閉、關閉狀態持久保存、重新啟用需確認已讀告知、無憑據不寫入、`pending` 草稿確認／丟棄與 `unknown` 不重發、寫入模式切換、主動聯繫頻率與可調生活設定（安靜時段、冷卻、每日上限、分享門檻、醒來時段／次數、抓取上限、記憶保留、預約、寫入上限、召回開關）、口味設定、推送只到本機網頁與瀏覽器通知需明確開啟、Email／Webhook 欄位未實作、生活閉環定時喚醒（整窗跳過決定持久保存、窗內非整點醒來、organize）與睡眠降級、平台抓取上限與失敗標示、YouTube 留言實際讀取與上限、分享／發文結果進記憶與日記、使用者回應更新口味／心情／偏好歸納、聊天召回記憶、窗台足跡按天回看與來源、預約只能本機活動、YouTube OAuth 讀取與 refresh、字幕讀不到只讀標題／簡介／留言、X 預設關閉與費用上限、X refresh token 輪替與 single-flight 並原子寫回 `.env`、X 含連結費用、追蹤帳號時間線與關鍵字搜尋、Meta 粉專／IG 商業帳號／Threads 讀取與個人帳號明說不支援、token refresh 官方端點 allowlist、憑據不進狀態快照與網頁、CSP nonce 與 token 轉義、設定頁平台指南官方連結。
 - **先前 main 的 Linux 紀錄：**Linux x64（另一種處理器架構）沙盒曾實際跑過「Node.js 缺失」提示分支，以及 `.tar.xz` 官方 SHA-256 驗證與自動解壓分支（Node.js 22.13.0）。這不代表各種 Linux 發行版桌面環境都已測試。
-- **尚未原生測試：**Windows、macOS 的安裝流程、PowerShell（Windows 內建命令列工具）／Gatekeeper、桌面雙擊、PATH（電腦找可執行檔的搜尋路徑）更新與不同檔案管理器互動。CI（持續整合，改動後自動跑檢查的系統；設定為 Ubuntu（Linux 的一種）／Windows／macOS）實際狀態：`main` 的 `639313d`（run 51950895518）三平台全部通過；本分支 `2c10fd4`（run 51979383362）三平台全部通過；已推送到 `review/installer` 的 `7d64260`（run 51999821836）三平台全部通過：Ubuntu、Windows 首次即通過，macOS 首次因機器容量不足在開始前被取消（不是測試失敗），重跑 failed job 後通過（2026-12-26T20:06:50Z–20:07:38Z），整體 conclusion success。較早的 `0c05a59`（run 51979648605）Ubuntu、Windows 通過，但 macOS job 因機器容量不足在開始前被取消，整體失敗（不是測試失敗）。此文件更新提交本身的三平台 CI 結果尚未確認、不代表已通過。即使 CI 通過也不等於實機雙擊驗證。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
-- **其他尚未驗證：**Windows／macOS 的 Node.js 缺失分支仍未原生實跑；實際平台帳號、真實憑證與發文流程也未在本次測試中驗證（官方自動測試使用模擬資料）；本地宿主與模型的實際連線在自動測試中使用模擬回應，沒有用真實雲端或本機模型實測；瀏覽器畫面是依實際頁面文字整理的文字示意，沒有真機截圖。圖片網址的檢查只針對初始網址做 canonical 化與 DNS 最佳努力檢查，平台稍後自行抓取時的 DNS rebinding 或 HTTP redirect 無法在本地完全防止。
+- **尚未原生測試：**Windows、macOS 的安裝流程、PowerShell（Windows 內建命令列工具）／Gatekeeper、桌面雙擊、PATH（電腦找可執行檔的搜尋路徑）更新與不同檔案管理器互動。CI（持續整合，改動後自動跑檢查的系統；設定為 Ubuntu（Linux 的一種）／Windows／macOS）實際狀態：`main` 的 `bb417bf`（run 52044538316）三平台全部通過，`639313d` 為備份分支歷史狀態（run 51950895518 三平台通過）；本分支 `2c10fd4`（run 51979383362）三平台全部通過；上一個階段推送到 `review/installer` 的 `7d64260`（run 51999821836）三平台全部通過：Ubuntu、Windows 首次即通過，macOS 首次因機器容量不足在開始前被取消（不是測試失敗），重跑 failed job 後通過（2026-12-26T20:06:50Z–20:07:38Z），整體 conclusion success。較早的 `0c05a59`（run 51979648605）Ubuntu、Windows 通過，但 macOS job 因機器容量不足在開始前被取消，整體失敗（不是測試失敗）。先前階段推送到 `review/installer` 的 `ea7bd98`（run 52080697775）三平台（Ubuntu、Windows、macOS）全部通過（整體 conclusion success）；前一個提交 `c3a34ea`（內容同 `cf26c17`）的 run 52079693668，Ubuntu、macOS 通過，Windows 因 `test/local-host.test.mjs` 兩個 POSIX 檔案模式斷言失敗，由 `ea7bd98` 修正後通過（未改產品行為）。遠端 `review/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 三平台全部通過（整體 conclusion success）。即使 CI 通過也不等於實機雙擊驗證。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
+- **其他尚未驗證：**Windows／macOS 的 Node.js 缺失分支與本地宿主真機操作仍未原生實跑；實際平台帳號、真實憑證、真實 OAuth 授權與 refresh 流程、各平台 API 實際讀取與發文（含 X 方案端點可用性、Meta 權限與 App Review）也未在本次測試中驗證（官方自動測試使用模擬資料）；瀏覽器系統通知需使用者在真實瀏覽器手動允許，未實機操作；本地宿主與模型的實際連線在自動測試中使用模擬回應，沒有用真實雲端或本機模型實測；瀏覽器畫面是依實際頁面文字整理的文字示意，沒有真機截圖。圖片網址的檢查只針對初始網址做 canonical 化與 DNS 最佳努力檢查，平台稍後自行抓取時的 DNS rebinding 或 HTTP redirect 無法在本地完全防止。
 - 安裝位置會跟隨系統的「文件」資料夾設定：Windows 讀取已知資料夾（包含 OneDrive 導向），Linux 讀取 XDG（Linux 桌面設定慣例）的 `XDG_DOCUMENTS_DIR`（指定「文件」資料夾位置的名稱）導向；路徑含空格時安裝器本身可處理。官方原本的測試對含空格的完整檔案路徑處理有限，若家目錄（你的使用者資料夾）本身含空格，官方測試仍可能失敗。
 - Linux 自動驗證並解壓 Node 壓縮包需要 `curl`、`sha256sum` 和 `tar`；不支援的處理器架構需透過發行版圖形化軟體管理器安裝合格 Node.js。
 

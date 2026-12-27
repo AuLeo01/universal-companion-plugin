@@ -27,11 +27,24 @@ export function localHostSummary(host) {
   const keyState = snapshot.model.provider === 'local'
     ? '本機模型不需要金鑰'
     : (snapshot.model.hasApiKey ? '已設定 API 金鑰（不顯示內容）' : '尚未設定 API 金鑰');
+  const write = snapshot.write;
+  const writeLine = write?.policy?.enabled
+    ? `平台寫入：開啟（預設模式 ${write.mode === 'auto' ? 'auto 自動送出' : 'pending 草稿先等你確認'}；可在設定一鍵關閉）`
+    : '平台寫入：關閉（由使用者關閉，重開仍保持關閉）';
+  const credentials = snapshot.credentials ?? {};
+  const platformLine = [
+    `YouTube：${credentials.hasYoutube ? '已設定憑據' : '未設定憑據（不讀取）'}`,
+    `X：${snapshot.settings?.platforms?.xDailyBudgetUsd > 0 ? `每日上限 ${snapshot.settings.platforms.xDailyBudgetUsd} 美元` : '關閉（每日費用上限 0）'}`,
+    `Meta：粉專${credentials.hasFacebook ? '已設定' : '未設定'}／IG${credentials.hasInstagram ? '已設定' : '未設定'}／Threads${credentials.hasThreads ? '已設定' : '未設定'}`,
+  ].join('；');
+  const life = snapshot.life;
   return [
     'Universal Companion Plugin｜本地宿主（本機網頁）',
     '只綁 127.0.0.1（localhost）；只有這台電腦連得上，區網其他裝置連不到。',
-    '發文：關閉（預設）',
-    '網路平台：關閉（本地宿主只提供私人聊天與設定，不讀取也不發文）',
+    writeLine,
+    `網路平台：${platformLine}（個人帳號不支援；憑據只存在本機 .env，不顯示內容）`,
+    `生活閉環：主動頻率 ${life?.proactiveFrequency ?? 'restraint'}（永遠開啟）；推送只到本機網頁${life?.push?.browserNotification ? '與已允許的瀏覽器通知' : '（瀏覽器通知未開）'}；Email／Webhook 只留欄位未實作`,
+    `窗台足跡：${snapshot.windowsill?.today ? '可依日期回看，已保存' : '尚未有紀錄'}`,
     `模型：${model}（${keyState}）`,
     `模型狀態：${snapshot.model.error ? `尚未可用：${snapshot.model.error}` : '設定完成（第一次聊天時才會連線）'}`,
     `人設：${persona}`,

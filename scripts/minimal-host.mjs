@@ -72,7 +72,9 @@ export function loadLocalPersona(root = projectRoot) {
 
 /**
  * Create the smallest honest host example: no network platforms are enabled,
- * writes stay at their default disabled state, and no state is persisted.
+ * writes are explicitly switched off (stage 1 keeps this demo read-only
+ * while the core default becomes writes-on; host integration lands in
+ * stage 2), and no state is persisted.
  */
 export function createDemoCompanion(root = projectRoot) {
   const environment = readLocalEnvironment(join(root, '.env'));
@@ -83,6 +85,9 @@ export function createDemoCompanion(root = projectRoot) {
   const personaInfo = loadLocalPersona(root);
   const companion = createUniversalCompanion({
     config: {
+      readOnly: true,
+      allowWrite: false,
+      write: { enabled: false, mode: 'pending' },
       youtube: { enabled: false },
       x: { enabled: false },
       meta: {

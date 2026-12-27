@@ -1,6 +1,9 @@
-// Self-contained local web page for the minimal host. No external scripts,
+// Self-contained local web page for the local host. No external scripts,
 // fonts, images, or links are loaded; all API calls stay on this loopback
-// origin and carry the per-run token in a custom header.
+// origin and carry the per-run token in a custom header. The page shows the
+// core write disclosure (first run and settings), one-click write disable,
+// per-platform credential fields (password inputs, never echoed), life-loop
+// settings, and the windowsill footprint view.
 // JSON embedded in a <script> block must not be able to close the element or
 // break the script parser. Escaping <, >, & and the two JavaScript line
 // separators keeps the value identical as a JSON string while preventing
@@ -32,21 +35,27 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
   main { max-width: 900px; margin: 0 auto; padding: 18px 14px 40px; }
   header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
   h1 { font-size: 1.3rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 0 0 10px; }
+  h3 { font-size: .95rem; margin: 14px 0 8px; }
   .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: .85rem; color: var(--muted); }
   .pill.awake { color: #23613b; border-color: #9bc9ad; }
   .pill.sleeping { color: var(--danger); border-color: #d69b9b; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
-  .card h2 { font-size: 1rem; margin: 0 0 10px; }
   .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: .88rem; color: var(--muted); flex: 1 1 170px; }
   input, select, textarea, button { font: inherit; color: inherit; }
   input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+  input:disabled, textarea:disabled { opacity: .65; }
   textarea { resize: vertical; min-height: 46px; }
   button { padding: 8px 14px; border: 1px solid var(--accent); border-radius: 9px; background: var(--accent); color: #fff; cursor: pointer; }
   button.secondary { background: transparent; color: var(--accent); }
-  button:disabled { opacity: .55; cursor: wait; }
+  button.danger { border-color: var(--danger); background: var(--danger); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
   .hint { color: var(--muted); font-size: .85rem; margin: 8px 0 0; }
   .warning { border-left: 3px solid var(--accent-2); padding-left: 10px; color: var(--muted); font-size: .88rem; }
+  .disclosure { border: 1px solid var(--accent-2); border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--card) 92%, var(--accent-2) 8%); }
+  .disclosure ul { margin: 4px 0 8px 18px; padding: 0; }
+  .disclosure p { margin: 4px 0; }
   .check { flex-direction: row; align-items: center; gap: 8px; flex: 0 1 auto; color: var(--text); }
   .check input { width: auto; }
   #sleep-banner { display: none; border-color: #d69b9b; background: color-mix(in srgb, var(--card) 85%, #c85a5a 15%); }
@@ -66,6 +75,13 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
   .spacer { height: 10px; }
   .row.spaced { margin-top: 10px; }
   .warning.spaced { margin-top: 12px; }
+  .item { border-top: 1px solid var(--line); padding: 8px 0; }
+  .item:first-child { border-top: 0; }
+  .tag { display: inline-block; font-size: .75rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; margin-right: 6px; color: var(--muted); }
+  .small { font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+  details.guide { margin-top: 6px; font-size: .85rem; color: var(--muted); }
+  details.guide summary { cursor: pointer; color: var(--accent); }
+  .draft { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -73,23 +89,47 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
   <header>
     <div>
       <h1>陪伴角色｜本機私人通道</h1>
-      <div class="hint">只綁在這台電腦的 127.0.0.1，不會連到公開網站；聊天內容只會送到你選的模型。</div>
+      <div class="hint">只綁在這台電腦的 127.0.0.1。平台讀取需要你自己填入憑據；平台寫入預設開啟（先待確認），可隨時一鍵關閉。</div>
     </div>
     <span id="status-pill" class="pill">載入中…</span>
   </header>
+
+  <section id="first-run-card" class="card hidden">
+    <h2 id="first-run-title">平台寫入告知</h2>
+    <div id="first-run-disclosure" class="disclosure"></div>
+    <div class="row spaced">
+      <button id="ack-first-run" type="button">我已看過並了解</button>
+      <button id="disable-first-run" type="button" class="danger">一鍵關閉平台寫入</button>
+    </div>
+    <p class="hint">不看也可以先關閉：關閉後會保存，重新啟動仍保持關閉。</p>
+  </section>
 
   <section id="sleep-banner" class="card">
     <h2>角色正在睡覺</h2>
     <p id="sleep-text" class="warning"></p>
     <div class="row">
       <button id="wake-button" type="button">叫醒／重新連線</button>
-      <span class="hint">模型額度恢復，或換成本機模型後，醒來會先報平安。</span>
+      <span class="hint">模型額度恢復，或換成本機模型後，醒來會先報平安。睡眠期間不醒來、不抓取、不發文、不主動留言。</span>
     </div>
   </section>
 
+  <section class="card">
+    <h2>私人聊天</h2>
+    <div id="messages" aria-live="polite"></div>
+    <form id="chat-form">
+      <textarea id="chat-input" rows="2" maxlength="4000" placeholder="想跟角色說什麼？" aria-label="聊天訊息"></textarea>
+      <button id="send-button" type="submit">送出</button>
+    </form>
+    <div id="chat-error" class="error"></div>
+    <p class="hint">角色會依人設作息與分享欲主動留言；久沒聯絡時會克制地關心，不會洗版。睡眠期間不會回覆，也不會發文或編造內容。</p>
+    <p id="last-push" class="hint">尚未有通知。</p>
+  </section>
+
   <details class="card" open>
-    <summary class="summary">模型與撒嬌設定</summary>
+    <summary class="summary">設定（模型、平台寫入、生活閉環、平台憑據）</summary>
     <div class="spacer"></div>
+
+    <h3>模型與撒嬌</h3>
     <div class="row">
       <label>模型來源
         <select id="provider">
@@ -118,31 +158,392 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       <label class="check"><input id="sleep-request-enabled" type="checkbox"> 睡覺時撒嬌討食（獨立紀錄與冷卻）</label>
       <label class="check"><input id="daily-request-enabled" type="checkbox"> 平常互動時撒嬌討食（獨立紀錄與冷卻）</label>
     </div>
+
+    <h3>平台寫入</h3>
+    <div id="write-status" class="warning"></div>
+    <div class="spacer"></div>
+    <div id="settings-disclosure" class="disclosure"></div>
+    <div class="row spaced">
+      <button id="disable-writes" type="button" class="danger">一鍵關閉平台寫入</button>
+      <label class="check"><input id="enable-confirm" type="checkbox"> 我已重新看過上面告知，了解費用與風險</label>
+      <button id="enable-writes" type="button" disabled>重新啟用平台寫入</button>
+    </div>
+    <div class="row spaced">
+      <label>寫入模式
+        <select id="write-mode">
+          <option value="pending">pending：先列草稿，等我確認才送出</option>
+          <option value="auto">auto：自動送出（仍受每日上限與風控熔斷限制）</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint">沒有憑據的平台不會寫入。寫入結果不明時永不自動重發，請人工核對。</p>
+    <div id="draft-list"></div>
+
+    <h3>生活閉環</h3>
+    <div class="row">
+      <label>主動聯繫頻率（永遠開啟，只能調節制程度）
+        <select id="proactive-frequency">
+          <option value="restraint">節制（每日最多 1 次、最短 12 小時）</option>
+          <option value="standard">標準（每日最多 3 次、最短 4 小時）</option>
+          <option value="active">積極（每日最多 6 次、最短 90 分鐘）</option>
+        </select>
+      </label>
+    </div>
+    <h3>主動聯繫、分享與作息（全部可調）</h3>
+    <div class="row">
+      <label>時區（預設自動抓取作業系統／瀏覽器時區；所有時間判斷依此時區）
+        <select id="timezone"></select>
+      </label>
+    </div>
+    <p id="timezone-status" class="hint">時區預設會自動抓取這台電腦或瀏覽器的時區；抓不到時請從下拉清單選擇，不會自行猜。</p>
+    <div class="row">
+      <label>安靜時段開始
+        <input id="life-proactive-quiet-start" type="time" value="22:30">
+      </label>
+      <label>安靜時段結束
+        <input id="life-proactive-quiet-end" type="time" value="07:30">
+      </label>
+      <label>主動聯繫每日上限（留空＝依頻率）
+        <input id="life-proactive-daily-limit" type="number" min="1" max="50" step="1" placeholder="留空＝依頻率">
+      </label>
+    </div>
+    <div class="row">
+      <label>主動聯繫最短間隔（分鐘；留空＝依頻率）
+        <input id="life-proactive-min-interval" type="number" min="0" max="10080" step="0.5" placeholder="留空＝依頻率">
+      </label>
+      <label>主動聯繫冷卻（分鐘；留空＝依頻率）
+        <input id="life-proactive-cooldown" type="number" min="0" max="10080" step="0.5" placeholder="留空＝依頻率">
+      </label>
+      <label>久未互動幾小時後關心
+        <input id="life-proactive-long-silence" type="number" min="1" max="720" step="1">
+      </label>
+      <label>未回覆幾小時後視為忽略
+        <input id="life-proactive-ignore-after" type="number" min="1" max="720" step="1">
+      </label>
+    </div>
+    <div class="row">
+      <label>分享門檻（0–100）
+        <input id="life-share-threshold" type="number" min="0" max="100" step="1">
+      </label>
+      <label>記錄門檻（0–100，不能高於分享門檻）
+        <input id="life-share-record-threshold" type="number" min="0" max="100" step="1">
+      </label>
+      <label>同主題冷卻天數
+        <input id="life-share-topic-cooldown" type="number" min="0" max="365" step="0.5">
+      </label>
+    </div>
+    <div class="row">
+      <label>清醒時間窗（每行一個，格式 09:00-11:30）
+        <textarea id="life-wake-windows" rows="2" placeholder="09:00-11:30&#10;19:00-22:00"></textarea>
+      </label>
+      <label>每個時間窗最多醒來次數
+        <input id="life-wake-max-per-window" type="number" min="1" max="20" step="1">
+      </label>
+      <label>每日最多醒來次數
+        <input id="life-wake-max-per-day" type="number" min="1" max="50" step="1">
+      </label>
+      <label>避開整點分鐘數（0–25）
+        <input id="life-wake-avoid-top" type="number" min="0" max="25" step="1">
+      </label>
+      <label>整窗跳過機率（0–1）
+        <input id="life-wake-skip-chance" type="number" min="0" max="1" step="0.05">
+      </label>
+    </div>
+    <div class="row">
+      <label>每次醒來每平台最多處理則數
+        <input id="life-fetch-per-platform" type="number" min="1" max="200" step="1">
+      </label>
+      <label>YouTube 搜尋關鍵字上限
+        <input id="life-fetch-youtube-search-keywords" type="number" min="0" max="20" step="1">
+      </label>
+      <label>YouTube 每個關鍵字結果數
+        <input id="life-fetch-youtube-results" type="number" min="1" max="50" step="1">
+      </label>
+      <label>YouTube 訂閱影片上限
+        <input id="life-fetch-youtube-subscription-videos" type="number" min="0" max="50" step="1">
+      </label>
+    </div>
+    <div class="row">
+      <label>每支 YouTube 影片留言上限
+        <input id="life-fetch-youtube-comments-per-video" type="number" min="0" max="20" step="1">
+      </label>
+      <label>每輪讀留言的影片上限
+        <input id="life-fetch-youtube-max-videos-comments" type="number" min="0" max="20" step="1">
+      </label>
+      <label>YouTube 每日配額單位上限
+        <input id="life-fetch-youtube-daily-units" type="number" min="1" max="10000" step="1">
+      </label>
+      <label>YouTube 每日搜尋上限
+        <input id="life-fetch-youtube-daily-searches" type="number" min="1" max="100" step="1">
+      </label>
+    </div>
+    <div class="row">
+      <label>X 追蹤帳號上限
+        <input id="life-fetch-x-tracked" type="number" min="0" max="100" step="1">
+      </label>
+      <label>X 關鍵字上限
+        <input id="life-fetch-x-keywords" type="number" min="0" max="100" step="1">
+      </label>
+      <label>Meta 每平台上限
+        <input id="life-fetch-meta-per-platform" type="number" min="0" max="100" step="1">
+      </label>
+    </div>
+    <div class="row">
+      <label>短期記憶保留天數
+        <input id="life-memory-short-retention" type="number" min="1" max="3650" step="1">
+      </label>
+      <label>短期記憶召回上限
+        <input id="life-memory-short-recall" type="number" min="1" max="50" step="1">
+      </label>
+      <label>長期記憶最多筆數
+        <input id="life-memory-long-entries" type="number" min="1" max="10000" step="1">
+      </label>
+      <label>長期記憶召回上限
+        <input id="life-memory-long-recall" type="number" min="1" max="50" step="1">
+      </label>
+      <label>日記保留天數
+        <input id="life-memory-diary-retention" type="number" min="1" max="3650" step="1">
+      </label>
+      <label>日記召回上限
+        <input id="life-memory-diary-recall" type="number" min="1" max="50" step="1">
+      </label>
+    </div>
+    <div class="row">
+      <label>待完成預約上限
+        <input id="life-appointments-max-pending" type="number" min="1" max="20" step="1">
+      </label>
+      <label>預約最短間隔（分鐘）
+        <input id="life-appointments-min-interval" type="number" min="0" max="1440" step="1">
+      </label>
+      <label>每平台每日發文上限
+        <input id="life-writes-platform-limit" type="number" min="0" max="50" step="1">
+      </label>
+      <label>每日總發文上限
+        <input id="life-writes-total-limit" type="number" min="0" max="100" step="1">
+      </label>
+    </div>
+    <div class="row spaced">
+      <label class="check"><input id="life-recall-shortTerm" type="checkbox"> 聊天時召回短期記憶</label>
+      <label class="check"><input id="life-recall-longTerm" type="checkbox"> 聊天時召回長期記憶</label>
+      <label class="check"><input id="life-recall-diary" type="checkbox"> 聊天時召回日記</label>
+    </div>
+    <div class="row">
+      <label>喜歡的關鍵字（逗號或換行分隔）
+        <textarea id="taste-liked-keywords" rows="2"></textarea>
+      </label>
+      <label>不喜歡的關鍵字
+        <textarea id="taste-disliked-keywords" rows="2"></textarea>
+      </label>
+    </div>
+    <div class="row">
+      <label>喜歡的帳號
+        <textarea id="taste-liked-accounts" rows="2"></textarea>
+      </label>
+      <label>不喜歡的帳號
+        <textarea id="taste-disliked-accounts" rows="2"></textarea>
+      </label>
+    </div>
+    <div class="row spaced">
+      <label class="check"><input id="push-browser" type="checkbox"> 允許瀏覽器系統通知（只送摘要；需瀏覽器同意）</label>
+    </div>
+    <div class="row">
+      <label>Email 通知欄位（未實作，不會寄送）
+        <input id="push-email" type="email" placeholder="只保留欄位，未實作" disabled>
+      </label>
+      <label>Webhook 通知欄位（未實作，不會外送）
+        <input id="push-webhook" type="url" placeholder="只保留欄位，未實作" disabled>
+      </label>
+    </div>
+    <p class="hint">推送預設只在本機網頁顯示；Email 與 Webhook 只保留欄位並標示未實作，不啟用外部服務。</p>
+
+    <h3>平台設定</h3>
+    <div class="row">
+      <label>X 每日費用上限（美元；大於 0 才啟用 X，預設 0 關閉）
+        <input id="x-budget" type="number" min="0" step="0.01" value="0">
+      </label>
+    </div>
+    <div class="row">
+      <label>X 一般貼文成本（美元／次）
+        <input id="x-cost-post" type="number" min="0.001" max="1000" step="0.001" value="0.015">
+      </label>
+      <label>X 一般回覆成本（美元／次）
+        <input id="x-cost-reply" type="number" min="0.001" max="1000" step="0.001" value="0.015">
+      </label>
+      <label>X 按讚成本（美元／次）
+        <input id="x-cost-like" type="number" min="0.001" max="1000" step="0.001" value="0.015">
+      </label>
+    </div>
+    <div class="row">
+      <label>X 含連結貼文成本（美元／次）
+        <input id="x-cost-post-url" type="number" min="0.001" max="1000" step="0.001" value="0.2">
+      </label>
+      <label>X 含連結回覆成本（美元／次）
+        <input id="x-cost-reply-url" type="number" min="0.001" max="1000" step="0.001" value="0.2">
+      </label>
+    </div>
+    <p class="hint">五項 X 成本都必須大於等於 0.001 美元，避免設成 0 後失去費用上限。</p>
+    <div class="row">
+      <label>YouTube 搜尋關鍵字（每行一個，最多 2 個）
+        <textarea id="youtube-keywords" rows="2"></textarea>
+      </label>
+      <label>X 關鍵字搜尋（每行一個，最多 10 個）
+        <textarea id="x-keywords" rows="2"></textarea>
+      </label>
+    </div>
+    <div class="row">
+      <label>X 追蹤帳號的數字 ID（每行一個，最多 10 個）
+        <textarea id="x-tracked" rows="2"></textarea>
+      </label>
+    </div>
+    <div class="row">
+      <label>Facebook 粉專 ID
+        <input id="facebook-page-id" type="text" inputmode="numeric" placeholder="只填你管理的粉專數字 ID">
+      </label>
+      <label>Instagram 商業帳號 ID
+        <input id="instagram-account-id" type="text" inputmode="numeric" placeholder="只支援商業或創作者帳號">
+      </label>
+      <label>Threads 帳號 ID
+        <input id="threads-account-id" type="text" inputmode="numeric" placeholder="只填已授權的 Threads 帳號">
+      </label>
+    </div>
+    <p class="hint">個人 Facebook／Instagram 帳號不支援，程式會明確拒絕；YouTube 字幕拿不到時只讀標題、簡介與留言並標示。</p>
+
+    <h3>平台憑據（只存在本機 .env，權限 0600，不會回顯或寫進狀態檔）</h3>
+    <div class="row">
+      <label>YouTube API key
+        <input id="cred-youtubeApiKey" type="password" autocomplete="off">
+      </label>
+      <label>YouTube 短期 access token（選填）
+        <input id="cred-youtubeAccessToken" type="password" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <label>YouTube OAuth Client ID
+        <input id="cred-youtubeClientId" type="password" autocomplete="off">
+      </label>
+      <label>YouTube OAuth Client Secret
+        <input id="cred-youtubeClientSecret" type="password" autocomplete="off">
+      </label>
+      <label>YouTube OAuth Refresh Token
+        <input id="cred-youtubeRefreshToken" type="password" autocomplete="off">
+      </label>
+    </div>
+    <details class="guide"><summary>YouTube 憑據怎麼拿？（白話說明）</summary>
+      <p>到 Google Cloud Console 建立專案並啟用 YouTube Data API v3，建立 API key 後貼到上面。API key 是長期的，但只能讀公開資料。</p>
+      <p>要讀自己的頻道、訂閱清單與訂閱新影片，需在 Google Cloud 設定 OAuth 同意畫面（外部，測試時把自己加進測試使用者），建立「網頁應用程式」OAuth 用戶端，redirect 設為本機的 localhost:8080（http），再把 Client ID、Client Secret 貼上，並用 Google OAuth Playground 取得 refresh token（scope 可用 youtube.readonly 或 youtube.force-ssl）。三者齊全時會用官方 oauth2.googleapis.com 端點自動換新存取權杖。</p>
+      <p>費用與配額：免費，但每天搜尋上限 100 次、其他呼叫合計 10000 units（太平洋時間午夜重置）；搜尋 1 次成本 1 unit，讀影片／頻道／留言各 1 unit，新增或回覆留言 50 units。需要更多配額要向 YouTube 官方填表申請。</p>
+      <p>權杖到期：API key 長期；access token 約 1 小時；外部未發布應用的 refresh token 約 7 天，發布驗證後較長。權杖被撤銷、6 個月未用或改密碼會失效。常見失敗：API 未啟用、配額用完、測試使用者未加入、401 權杖過期。只貼短期 access token 過期後會讀不到，需重新取得。</p>
+      <p>官方連結：<a href="https://developers.google.com/youtube/v3/getting-started" target="_blank" rel="noopener noreferrer">YouTube Data API 入門</a>、<a href="https://developers.google.com/youtube/v3/registering_an_application" target="_blank" rel="noopener noreferrer">建立專案與 API key</a>、<a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a>、<a href="https://developers.google.com/workspace/guides/configure-oauth-consent" target="_blank" rel="noopener noreferrer">設定 OAuth 同意畫面</a>、<a href="https://developers.google.com/youtube/v3/guides/auth/server-side-web-apps" target="_blank" rel="noopener noreferrer">伺服器端 OAuth</a>、<a href="https://developers.google.com/youtube/v3/determine_quota_cost" target="_blank" rel="noopener noreferrer">配額成本</a>、<a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener noreferrer">YouTube 配額申請表</a>。</p>
+    </details>
+    <div class="row">
+      <label>X Bearer Token
+        <input id="cred-xBearerToken" type="password" autocomplete="off">
+      </label>
+      <label>X OAuth Client ID
+        <input id="cred-xClientId" type="password" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <label>X OAuth Client Secret
+        <input id="cred-xClientSecret" type="password" autocomplete="off">
+      </label>
+      <label>X OAuth Refresh Token
+        <input id="cred-xRefreshToken" type="password" autocomplete="off">
+      </label>
+    </div>
+    <details class="guide"><summary>X 憑據怎麼拿？（白話說明）</summary>
+      <p>到 X 開發者 console 建立 App，把 Bearer Token 貼到上面可讀公開搜尋；若要讀追蹤帳號時間線或使用使用者權杖，需在 App 開啟 OAuth 2.0 Client ID/Secret、redirect 設為本機的 127.0.0.1（http）、scope 包含 tweet.read、users.read、follows.read、offline.access（要發文再加 tweet.write、like.write），用 OAuth 2.0 加 PKCE 取得 refresh token。這一步對一般使用者較難，可請熟悉的朋友協助，或只用 Bearer 讀公開內容。</p>
+      <p>費用與方案：X 目前按用量計費、需在 console 買 credits，並在上面填「X 每日費用上限」大於 0 才會啟用（預設 0 完全關閉）。官方定價頁列讀取每貼文約 $0.005、使用者資料 $0.010、追蹤名單 $0.010、按讚／靜音／封鎖名單 $0.001；清單（List）讀取 $0.005。發文或回覆一般約 $0.015、文字含連結約 $0.200（預估，可在上方平台設定調整），按讚約 $0.015；讀自己的內容每項 $0.001。新用戶首次買 $20 credits 等優惠與到期規則以官方為準。舊的 developer.x.com 方案頁與新版按用量頁面說法不一致，以 console 為準。某些端點可能需要較高方案，權限不足時會回 403。</p>
+      <p>權杖到期：Bearer 長期；OAuth2 使用者 access token 約 2 小時，refresh token 需要 offline.access 才會有。OAuth 1.0a 金鑰新 App 已停用，不要使用。常見失敗：401 憑據錯或被撤銷；403 權限不足或方案未開放；429 超速率或 credits 不足；沒填每日上限會維持關閉。</p>
+      <p>官方連結：<a href="https://console.x.com" target="_blank" rel="noopener noreferrer">X 開發者 Console</a>、<a href="https://docs.x.com" target="_blank" rel="noopener noreferrer">X API 文件</a>、<a href="https://docs.x.com/x-api/getting-started/getting-access" target="_blank" rel="noopener noreferrer">取得存取權</a>、<a href="https://docs.x.com/resources/fundamentals/developer-apps" target="_blank" rel="noopener noreferrer">開發者 App</a>、<a href="https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code" target="_blank" rel="noopener noreferrer">OAuth 2.0 Authorization Code</a>、<a href="https://docs.x.com/x-api/getting-started/pricing" target="_blank" rel="noopener noreferrer">官方定價</a>、<a href="https://docs.x.com/x-api/fundamentals/rate-limits" target="_blank" rel="noopener noreferrer">速率限制</a>、<a href="https://docs.x.com/x-api/getting-started/free-credits" target="_blank" rel="noopener noreferrer">免費 credits</a>。</p>
+    </details>
+    <div class="row">
+      <label>Meta 粉專 Page Token
+        <input id="cred-metaFacebookPageToken" type="password" autocomplete="off">
+      </label>
+      <label>Meta Instagram 存取權杖
+        <input id="cred-metaInstagramAccessToken" type="password" autocomplete="off">
+      </label>
+      <label>Meta Threads 存取權杖
+        <input id="cred-metaThreadsAccessToken" type="password" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <label>Meta 通用備援 Access Token（舊欄位）
+        <input id="cred-metaAccessToken" type="password" autocomplete="off">
+      </label>
+    </div>
+    <details class="guide"><summary>Meta 憑據怎麼拿？（白話說明）</summary>
+      <p>到 Meta for Developers 建立 App，依官方文件完成粉專、Instagram 商業帳號或 Threads 的授權，取得長期權杖後分別貼到上面。粉專權限需要 pages_read_engagement（官方兩處文件寫法略不同，以 App 審查頁顯示為準）；Instagram 需要 instagram_business_basic；Threads 需要 threads_basic。個人 Facebook 動態與個人 Instagram 不支援，程式會直接明說拒絕。</p>
+      <p>權限與審查：開發模式下只有 App 角色（最多 15 人）能讀；要給一般使用者用需通過 App Review，部分情況需要商業驗證。Instagram 只支援商業或創作者帳號且需連到粉專；Threads 需加入 Tester 或完成審查。</p>
+      <p>費用與速率：Meta Graph API 沒有官方定價頁，只列速率限制：粉專 Page token 每 24 小時 4800 乘以有互動使用者數；IG／Threads 每 24 小時 4800 乘以曝光數（Threads 最低 10）。Instagram 每 24 小時最多 100 則 API 發文，Threads 每 24 小時最多 250 貼文、1000 回覆。本專案 Graph 版本用 v25.0（可用到 2028-07-29；官方最新已是 v27.0）。</p>
+      <p>權杖到期：短期使用者權杖數小時；長期使用者權杖約 60 天；粉專長期 Page token 無到期，但改密碼或撤銷會失效；IG 長期權杖 60 天可更新；Threads 長期權杖 60 天、至少 24 小時後才能更新，60 天未更新就過期。常見失敗：401／190 權杖過期；403 權限不足或開發模式非角色；讀不到粉專通常是沒有管理權；IG 非商業／創作者或未連粉專；Threads 非 Tester 或未完成審查；錯誤碼 4／17／32 是速率限制。</p>
+      <p>官方連結：<a href="https://developers.facebook.com/apps" target="_blank" rel="noopener noreferrer">Meta 開發者 App</a>、<a href="https://developers.facebook.com/documentation/development/register" target="_blank" rel="noopener noreferrer">註冊開發者</a>、<a href="https://developers.facebook.com/documentation/development/create-an-app" target="_blank" rel="noopener noreferrer">建立 App</a>、<a href="https://developers.facebook.com/docs/graph-api/overview" target="_blank" rel="noopener noreferrer">Graph API 總覽</a>、<a href="https://developers.facebook.com/docs/graph-api/overview/rate-limiting" target="_blank" rel="noopener noreferrer">速率限制</a>、<a href="https://developers.facebook.com/docs/facebook-login/guides/access-tokens/get-long-lived" target="_blank" rel="noopener noreferrer">長期權杖</a>、<a href="https://developers.facebook.com/docs/development/build-and-test/app-modes" target="_blank" rel="noopener noreferrer">App 模式</a>、<a href="https://developers.facebook.com/docs/graph-api/overview/access-levels" target="_blank" rel="noopener noreferrer">存取層級</a>、<a href="https://developers.facebook.com/documentation/resp-plat-initiatives/individual-processes/app-review" target="_blank" rel="noopener noreferrer">App Review</a>、<a href="https://developers.facebook.com/documentation/development/release/business-verification" target="_blank" rel="noopener noreferrer">商業驗證</a>、<a href="https://developers.facebook.com/documentation/instagram-platform/overview" target="_blank" rel="noopener noreferrer">Instagram 平台</a>、<a href="https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login" target="_blank" rel="noopener noreferrer">IG 商業登入</a>、<a href="https://developers.facebook.com/documentation/instagram-platform/create-an-instagram-app" target="_blank" rel="noopener noreferrer">建立 IG App</a>、<a href="https://developers.facebook.com/docs/threads/get-started" target="_blank" rel="noopener noreferrer">Threads 入門</a>、<a href="https://developers.facebook.com/documentation/threads/overview" target="_blank" rel="noopener noreferrer">Threads 總覽</a>、<a href="https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens" target="_blank" rel="noopener noreferrer">Threads 長期權杖</a>、<a href="https://developers.facebook.com/docs/graph-api/changelog" target="_blank" rel="noopener noreferrer">Graph API 更新紀錄</a>。</p>
+    </details>
+
     <div class="row spaced">
       <button id="save-settings" type="button">儲存設定</button>
       <span id="settings-message" class="hint"></span>
     </div>
-    <p class="hint warning spaced">費用提醒：本機模型免費、沒有額度，但需要你自己先安裝並開啟本機模型服務。雲端模型可能有免費額度；用完或超量時，服務商可能要求你付款。這個宿主不會替你綁卡，也不會自動扣款，請自行到服務商網站確認。</p>
+    <p class="hint warning spaced">費用提醒：本機模型免費、沒有額度，但需要你自己先安裝並開啟本機模型服務。雲端模型與 X 等平台可能有免費額度或按用量計費；用完或超量時，服務商可能要求你付款。這個宿主不會替你綁卡，也不會自動扣款，請自行到服務商網站確認。</p>
   </details>
 
   <section class="card">
-    <h2>私人聊天</h2>
-    <div id="messages" aria-live="polite"></div>
-    <form id="chat-form">
-      <textarea id="chat-input" rows="2" maxlength="4000" placeholder="想跟角色說什麼？" aria-label="聊天訊息"></textarea>
-      <button id="send-button" type="submit">送出</button>
+    <h2>窗台足跡</h2>
+    <div class="row">
+      <label>看哪一天
+        <input id="windowsill-date" type="date">
+      </label>
+      <button id="windowsill-prev" type="button" class="secondary">前一天</button>
+      <button id="windowsill-next" type="button" class="secondary">後一天</button>
+      <button id="windowsill-load" type="button">重新讀取</button>
+    </div>
+    <p id="windowsill-days" class="hint"></p>
+    <p id="windowsill-quiet-hours" class="hint"></p>
+    <div id="windowsill-view"></div>
+    <h3>排一個本機預約（不排平台發文）</h3>
+    <form id="appointment-form">
+      <div class="row">
+        <label>時間
+          <input id="appointment-at" type="datetime-local">
+        </label>
+        <label>事項
+          <select id="appointment-activity">
+            <option value="browse">瀏覽（browse）</option>
+            <option value="organize">整理（organize）</option>
+            <option value="diary">寫日記（diary）</option>
+            <option value="chat">聊天（chat）</option>
+          </select>
+        </label>
+        <label>備註
+          <input id="appointment-note" type="text" placeholder="選填">
+        </label>
+        <button type="submit">排入預約</button>
+      </div>
     </form>
-    <div id="chat-error" class="error"></div>
-    <p class="hint">角色會依人設作息與分享欲主動留言；久沒聯絡時會克制地關心，不會洗版。睡眠期間不會回覆，也不會發文或編造內容。</p>
+    <div id="appointment-message" class="error"></div>
   </section>
 
-  <p class="foot">發文預設關閉。狀態保存在這台電腦上，重開會接續。金鑰只在本機使用，不會出現在這個頁面或狀態檔。</p>
+  <p class="foot">平台寫入預設開啟（pending：草稿先等你確認），可在設定一鍵關閉並持久保存。狀態保存在這台電腦上，重開會接續。金鑰只在本機使用，不會出現在這個頁面或狀態檔。</p>
 </main>
 <script${nonceAttr}>
 const TOKEN = ${safeToken};
 const $ = (id) => document.getElementById(id);
 let settingsSynced = false;
 let busy = false;
+let currentWindowsillDate = '';
+const pageStartedAt = Date.now();
+let lastNotifiedAt = null;
+let syncedTimeZone = '';
+let browserTimeZoneTried = false;
+const QUIET_FIELD_IDS = ['life-proactive-quiet-start', 'life-proactive-quiet-end'];
+const quietFieldDirty = new Set();
+for (const id of QUIET_FIELD_IDS) {
+  const input = $(id);
+  if (!input) continue;
+  input.addEventListener('input', () => { quietFieldDirty.add(id); });
+  input.addEventListener('change', () => { quietFieldDirty.add(id); });
+}
 
 async function api(path, options) {
   const response = await fetch(path, {
@@ -178,6 +579,148 @@ function renderMessages(messages) {
   box.scrollTop = box.scrollHeight;
 }
 
+function listToText(list) {
+  return (list || []).join('\\n');
+}
+
+function textToList(value) {
+  return String(value || '').split(/[\\n,，、]+/).map((entry) => entry.trim()).filter((entry) => entry !== '');
+}
+
+function requiredNumber(id) {
+  const raw = $(id).value.trim();
+  if (raw === '') throw new Error('請填寫 ' + id);
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error('數字格式不正確：' + id);
+  return value;
+}
+
+function numberOrNull(id) {
+  const raw = $(id).value.trim();
+  if (raw === '') return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error('數字格式不正確：' + id);
+  return value;
+}
+
+function parseWakeWindows(text) {
+  const lines = String(text || '').split(/\\r?\\n|[,，;；]+/).map((entry) => entry.trim()).filter((entry) => entry !== '');
+  if (lines.length === 0) throw new Error('請至少填一個清醒時間窗，例如 09:00-11:30');
+  return lines.map((line, index) => {
+    const match = /^((?:[01]\\d|2[0-3]):[0-5]\\d)\\s*(?:-|~|–|—|至|\\s)\\s*((?:[01]\\d|2[0-3]):[0-5]\\d)$/.exec(line);
+    if (!match) throw new Error('第 ' + (index + 1) + ' 個清醒時間窗格式不正確，請用 09:00-11:30');
+    return { start: match[1], end: match[2] };
+  });
+}
+
+function sourceLabel(entry) {
+  const source = entry && entry.source;
+  if (!source || typeof source !== 'object') return '本機';
+  if (source.platform === 'local') {
+    const id = String(source.id || '');
+    if (id.startsWith('diary')) return '角色自訂（日記）';
+    if (id.startsWith('thought')) return '角色自訂（想法）';
+    if (id.startsWith('appointment')) return '角色自訂（預約）';
+    if (id.startsWith('organize')) return '角色自訂（整理）';
+    if (id.startsWith('chat')) return '本機（聊天）';
+    return id ? '本機（' + id + '）' : '本機';
+  }
+  const parts = [String(source.platform)];
+  if (source.account) parts.push(String(source.account));
+  if (source.id) parts.push(String(source.id));
+  return parts.join(' / ');
+}
+
+function appendList(parent, heading, entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return;
+  const label = document.createElement('strong');
+  label.textContent = heading;
+  parent.append(label);
+  const ul = document.createElement('ul');
+  for (const entry of entries) {
+    const li = document.createElement('li');
+    li.textContent = entry;
+    ul.append(li);
+  }
+  parent.append(ul);
+}
+
+function renderDisclosure(element, disclosure) {
+  element.replaceChildren();
+  if (!disclosure) return;
+  const title = document.createElement('strong');
+  title.textContent = disclosure.title || '平台寫入告知';
+  element.append(title);
+  appendList(element, '會發生什麼：', disclosure.whatHappens);
+  appendList(element, '費用與風險：', disclosure.costRisks);
+  appendList(element, '如何關閉：', disclosure.howToTurnOff);
+  const location = document.createElement('p');
+  location.textContent = '設定位置：' + (disclosure.settingsLocation || '');
+  element.append(location);
+}
+
+function renderDrafts(write) {
+  const box = $('draft-list');
+  box.replaceChildren();
+  const pending = (write && write.pendingDrafts) || [];
+  const unknown = (write && write.unknownDrafts) || [];
+  if (pending.length === 0 && unknown.length === 0) return;
+  const heading = document.createElement('h3');
+  heading.textContent = '待確認草稿';
+  box.append(heading);
+  for (const draft of pending) {
+    const item = document.createElement('div');
+    item.className = 'draft';
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = (draft.platform || '') + ' · ' + (draft.action || 'post') + ' · ' + (draft.status || '');
+    const text = document.createElement('div');
+    text.textContent = draft.text || '';
+    const row = document.createElement('div');
+    row.className = 'row spaced';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.textContent = '確認送出';
+    confirm.dataset.action = 'confirm';
+    confirm.dataset.id = draft.id;
+    const discard = document.createElement('button');
+    discard.type = 'button';
+    discard.className = 'secondary';
+    discard.textContent = '取消';
+    discard.dataset.action = 'discard';
+    discard.dataset.id = draft.id;
+    row.append(confirm, discard);
+    item.append(meta, text, row);
+    box.append(item);
+  }
+  for (const draft of unknown) {
+    const item = document.createElement('div');
+    item.className = 'draft';
+    const note = document.createElement('div');
+    note.className = 'warning';
+    note.textContent = '結果不明的草稿（' + (draft.platform || '') + '）：' + (draft.text || '') + '　— 永不自動重發，請先到平台人工核對。';
+    item.append(note);
+    box.append(item);
+  }
+}
+
+function renderWrite(data) {
+  const write = data.write || {};
+  const disclosure = write.disclosure || {};
+  renderDisclosure($('first-run-disclosure'), disclosure);
+  $('first-run-title').textContent = disclosure.title || '平台寫入告知';
+  const firstRunRequired = Boolean(write.notice && write.notice.firstRun && write.notice.firstRun.required);
+  $('first-run-card').classList.toggle('hidden', !firstRunRequired);
+  renderDisclosure($('settings-disclosure'), disclosure);
+  const policy = write.policy || {};
+  const modeLabel = write.mode === 'auto' ? 'auto（自動送出）' : 'pending（先列草稿，等我確認）';
+  $('write-status').textContent = policy.enabled
+    ? '目前狀態：平台寫入開啟；模式 ' + modeLabel + '。'
+    : '目前狀態：平台寫入已關閉（' + (policy.reason === 'disabled-by-user' ? '你已一鍵關閉' : '設定關閉') + '）。';
+  $('enable-writes').disabled = !$('enable-confirm').checked;
+  renderDrafts(write);
+}
+
 function syncSettings(data) {
   if (settingsSynced) return;
   const model = data.model || {};
@@ -190,6 +733,140 @@ function syncSettings(data) {
   const requests = data.requests || {};
   $('sleep-request-enabled').checked = requests.sleep ? requests.sleep.enabled !== false : true;
   $('daily-request-enabled').checked = requests.daily ? requests.daily.enabled !== false : true;
+  const settings = data.settings || {};
+  $('write-mode').value = settings.writeMode || 'pending';
+  $('proactive-frequency').value = settings.proactiveFrequency || 'restraint';
+  const tzInfo = data.timezone || {};
+  const tzSelect = $('timezone');
+  const tzOptions = Array.isArray(tzInfo.options) ? tzInfo.options.slice() : [];
+  const currentTimeZone = tzInfo.value || settings.timezone || '';
+  if (currentTimeZone && !tzOptions.includes(currentTimeZone)) tzOptions.push(currentTimeZone);
+  tzSelect.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '請選擇時區';
+  tzSelect.append(placeholder);
+  for (const zone of tzOptions) {
+    const option = document.createElement('option');
+    option.value = zone;
+    option.textContent = zone;
+    tzSelect.append(option);
+  }
+  tzSelect.value = currentTimeZone;
+  syncedTimeZone = currentTimeZone;
+  const tzStatus = $('timezone-status');
+  if (tzInfo.requiresSelection || !currentTimeZone) {
+    tzStatus.textContent = '抓不到系統時區，請從下拉清單選擇，不會自行猜。';
+    tzStatus.className = 'warning';
+    if (!browserTimeZoneTried) {
+      browserTimeZoneTried = true;
+      let browserZone = '';
+      try { browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (error) { browserZone = ''; }
+      if (browserZone) {
+        api('/api/settings', {
+          method: 'POST',
+          body: JSON.stringify({ timezone: browserZone, timezoneSource: 'browser' }),
+        }).then((result) => {
+          if (result && result.state) renderState(result.state, { sync: true });
+        }).catch(() => { /* keep the selection prompt when browser detection fails */ });
+      }
+    }
+  } else {
+    const sourceLabel = tzInfo.source === 'detected' ? '自動抓取'
+      : tzInfo.source === 'browser' ? '瀏覽器時區'
+        : tzInfo.source === 'installer' ? '安裝時設定'
+          : '你設定的';
+    tzStatus.textContent = '目前時區：' + currentTimeZone + '（' + sourceLabel + '）。深夜時段、作息窗與主動聯繫都依此時區計算；改後立即生效。';
+    tzStatus.className = 'hint';
+  }
+  const taste = settings.taste || {};
+  $('taste-liked-keywords').value = listToText(taste.likedKeywords);
+  $('taste-disliked-keywords').value = listToText(taste.dislikedKeywords);
+  $('taste-liked-accounts').value = listToText(taste.likedAccounts);
+  $('taste-disliked-accounts').value = listToText(taste.dislikedAccounts);
+  const push = settings.push || {};
+  $('push-browser').checked = Boolean(push.browserNotification);
+  $('push-email').value = push.emailAddress || '';
+  $('push-webhook').value = push.webhookUrl || '';
+  const life = settings.life || {};
+  const lp = life.proactive || {};
+  const setField = (id, value) => { $(id).value = value === null || value === undefined ? '' : String(value); };
+  const setQuietField = (id, value) => {
+    const input = $(id);
+    if (!input || quietFieldDirty.has(id) || document.activeElement === input) return;
+    setField(id, value);
+  };
+  setQuietField('life-proactive-quiet-start', lp.quietStart || '22:30');
+  setQuietField('life-proactive-quiet-end', lp.quietEnd || '07:30');
+  setField('life-proactive-daily-limit', lp.dailyLimit);
+  setField('life-proactive-min-interval', lp.minIntervalMinutes);
+  setField('life-proactive-cooldown', lp.cooldownMinutes);
+  setField('life-proactive-long-silence', lp.longSilenceHours);
+  setField('life-proactive-ignore-after', lp.ignoreAfterHours);
+  const ls = life.share || {};
+  setField('life-share-threshold', ls.threshold);
+  setField('life-share-record-threshold', ls.recordThreshold);
+  setField('life-share-topic-cooldown', ls.topicCooldownDays);
+  const lw = life.wake || {};
+  setField('life-wake-windows', (lw.windows || []).map((window) => window.start + '-' + window.end).join('\\n'));
+  setField('life-wake-max-per-window', lw.maxWakesPerWindow);
+  setField('life-wake-max-per-day', lw.maxWakesPerDay);
+  setField('life-wake-avoid-top', lw.avoidTopOfHourMinutes);
+  setField('life-wake-skip-chance', lw.skipChance);
+  const lf = life.fetch || {};
+  const ly = lf.youtube || {};
+  const lx = lf.x || {};
+  const lm = lf.meta || {};
+  setField('life-fetch-per-platform', lf.perPlatformPerWakeMax);
+  setField('life-fetch-youtube-search-keywords', ly.searchKeywordsMax);
+  setField('life-fetch-youtube-results', ly.resultsPerKeyword);
+  setField('life-fetch-youtube-subscription-videos', ly.subscriptionVideosMax);
+  setField('life-fetch-youtube-comments-per-video', ly.commentsPerVideoMax);
+  setField('life-fetch-youtube-max-videos-comments', ly.maxVideosWithComments);
+  setField('life-fetch-youtube-daily-units', ly.dailyUnitLimit);
+  setField('life-fetch-youtube-daily-searches', ly.dailySearchLimit);
+  setField('life-fetch-x-tracked', lx.trackedAccountsMax);
+  setField('life-fetch-x-keywords', lx.keywordItemsMax);
+  setField('life-fetch-meta-per-platform', lm.perPlatformMax);
+  const lmem = life.memory || {};
+  setField('life-memory-short-retention', lmem.shortTermRetentionDays);
+  setField('life-memory-short-recall', lmem.shortTermMaxRecall);
+  setField('life-memory-long-entries', lmem.longTermMaxEntries);
+  setField('life-memory-long-recall', lmem.longTermMaxRecall);
+  setField('life-memory-diary-retention', lmem.diaryRetentionDays);
+  setField('life-memory-diary-recall', lmem.diaryMaxRecall);
+  const la = life.appointments || {};
+  setField('life-appointments-max-pending', la.maxPending);
+  setField('life-appointments-min-interval', la.minIntervalMinutes);
+  const lwr = life.writes || {};
+  setField('life-writes-platform-limit', lwr.dailyPlatformPostLimit);
+  setField('life-writes-total-limit', lwr.dailyTotalPostLimit);
+  const recall = (data.life && data.life.recallEnabled) || life.recall || {};
+  $('life-recall-shortTerm').checked = recall.shortTerm !== false;
+  $('life-recall-longTerm').checked = recall.longTerm !== false;
+  $('life-recall-diary').checked = recall.diary !== false;
+  const platforms = settings.platforms || {};
+  $('x-budget').value = platforms.xDailyBudgetUsd || 0;
+  const xCosts = platforms.xWriteCostsUsd || {};
+  const xCostDefaults = { post: 0.015, reply: 0.015, like: 0.015, postWithUrl: 0.2, replyWithUrl: 0.2 };
+  setField('x-cost-post', xCosts.post ?? xCostDefaults.post);
+  setField('x-cost-reply', xCosts.reply ?? xCostDefaults.reply);
+  setField('x-cost-like', xCosts.like ?? xCostDefaults.like);
+  setField('x-cost-post-url', xCosts.postWithUrl ?? xCostDefaults.postWithUrl);
+  setField('x-cost-reply-url', xCosts.replyWithUrl ?? xCostDefaults.replyWithUrl);
+  $('youtube-keywords').value = listToText(platforms.youtubeKeywords);
+  $('x-keywords').value = listToText(platforms.xKeywords);
+  $('x-tracked').value = listToText(platforms.xTrackedAccounts);
+  $('facebook-page-id').value = platforms.facebookPageId || '';
+  $('instagram-account-id').value = platforms.instagramAccountId || '';
+  $('threads-account-id').value = platforms.threadsAccountId || '';
+  const credentials = data.credentials || {};
+  const credInputs = document.querySelectorAll('input[id^="cred-"]');
+  for (const input of credInputs) {
+    const key = input.id.slice(5);
+    input.value = '';
+    input.placeholder = credentials[key] ? '已設定（不回顯；留空不更改）' : '尚未設定';
+  }
   settingsSynced = true;
   updateProviderFields();
 }
@@ -200,7 +877,49 @@ function updateProviderFields() {
   $('cloud-only').classList.toggle('hidden', local);
 }
 
-function renderState(data, { sync = false } = {}) {
+function syncQuietHoursFields(data, { saved = false } = {}) {
+  const life = data && data.settings && data.settings.life;
+  const proactive = life && life.proactive;
+  if (!proactive) return;
+  for (const [id, value] of [
+    ['life-proactive-quiet-start', proactive.quietStart],
+    ['life-proactive-quiet-end', proactive.quietEnd],
+  ]) {
+    const input = $(id);
+    if (!input) continue;
+    if (value === null || value === undefined) continue;
+    const next = String(value);
+    if (saved) {
+      input.value = next;
+      quietFieldDirty.delete(id);
+      continue;
+    }
+    if (input.value === next) {
+      quietFieldDirty.delete(id);
+      continue;
+    }
+    if (document.activeElement === input || quietFieldDirty.has(id)) continue;
+    input.value = next;
+    quietFieldDirty.delete(id);
+  }
+}
+
+function renderQuietHoursHint(quietHours) {
+  const el = $('windowsill-quiet-hours');
+  if (!el) return;
+  const start = quietHours && quietHours.start;
+  const end = quietHours && quietHours.end;
+  if (!start || !end) {
+    el.textContent = '目前安靜時段：尚未設定';
+    return;
+  }
+  const timezone = quietHours && quietHours.timezone;
+  const overnight = String(start) > String(end);
+  el.textContent = '目前安靜時段：' + start + '–' + (overnight ? '隔天' : '') + end
+    + (timezone ? '（時區：' + timezone + '）' : '（未設定時區，依本機時間）');
+}
+
+function renderState(data, { sync = false, saved = false } = {}) {
   if (sync) settingsSynced = false;
   const sleeping = Boolean(data.sleep && data.sleep.sleeping);
   const pill = $('status-pill');
@@ -212,7 +931,31 @@ function renderState(data, { sync = false } = {}) {
     : '';
   $('wake-button').disabled = !sleeping;
   renderMessages(data.messages);
+  renderWrite(data);
+  const lastPush = data.lastPush;
+  $('last-push').textContent = lastPush
+    ? '上次通知：' + (lastPush.summary || '') + '（' + (lastPush.channel === 'browser-notification' ? '瀏覽器通知' : '本機網頁') + '）'
+    : '尚未有通知。';
+  if (lastPush && lastPush.at && lastPush.at !== lastNotifiedAt) {
+    lastNotifiedAt = lastPush.at;
+    if (Date.parse(lastPush.at) >= pageStartedAt
+        && lastPush.browserNotification
+        && data.life && data.life.push && data.life.push.browserNotification
+        && 'Notification' in window && Notification.permission === 'granted') {
+      try { new Notification('陪伴角色', { body: lastPush.summary || '有一則新通知。' }); } catch (error) { /* ignore */ }
+    }
+  }
   syncSettings(data);
+  syncQuietHoursFields(data, { saved });
+  const hintLife = (data.settings && data.settings.life) || {};
+  const hintQuiet = hintLife.proactive || {};
+  const hintTimezone = (data.timezone && data.timezone.value)
+    || (data.settings && data.settings.timezone) || null;
+  renderQuietHoursHint({
+    start: hintQuiet.quietStart,
+    end: hintQuiet.quietEnd,
+    timezone: hintTimezone,
+  });
 }
 
 async function refresh(sync = false) {
@@ -224,13 +967,187 @@ async function refresh(sync = false) {
   }
 }
 
+function renderWindowsill(payload) {
+  const box = $('windowsill-view');
+  box.replaceChildren();
+  renderQuietHoursHint(payload && payload.quietHours);
+  const day = payload && payload.day;
+  if (!day) return;
+  const heading = document.createElement('h3');
+  heading.textContent = day.date + ' 的窗台';
+  box.append(heading);
+  const days = (payload.days || []).join('、');
+  $('windowsill-days').textContent = days ? '有紀錄的日期：' + days : '目前還沒有窗台紀錄。';
+  const sections = [
+    ['看到的內容', day.seen, (entry) => {
+      const parts = ['[' + entry.platform + '] ' + entry.title];
+      if (entry.url) parts.push(entry.url);
+      if (entry.whyShare) parts.push('為什麼值得分享：' + entry.whyShare);
+      parts.push('來源：' + sourceLabel(entry));
+      if (entry.limited) parts.push('只取得部分資訊：' + (entry.limitedReason || 'limited'));
+      return parts.join('\\n');
+    }],
+    ['預約的事', day.appointments, (entry) => {
+      const statusLabel = entry.status === 'done' ? '完成' : entry.status === 'skipped' ? '跳過' : '待辦';
+      return entry.at + ' · ' + entry.activity + ' · ' + statusLabel + (entry.note ? ' · ' + entry.note : '')
+        + '\\n來源：' + sourceLabel(entry);
+    }],
+    ['想說的話（未到門檻）', day.thoughts, (entry) => (entry.text || '')
+      + (entry.url ? '\\n' + entry.url : '') + '\\n來源：' + sourceLabel(entry)],
+    ['日記摘要', day.diary, (entry) => (entry.text || '') + '\\n來源：' + sourceLabel(entry)],
+  ];
+  for (const [title, entries, format] of sections) {
+    const list = Array.isArray(entries) ? entries : (entries ? [entries] : []);
+    const sub = document.createElement('div');
+    sub.className = 'item';
+    const strong = document.createElement('strong');
+    strong.textContent = title + '（' + list.length + '）';
+    sub.append(strong);
+    for (const entry of list) {
+      const line = document.createElement('div');
+      line.className = 'small';
+      line.textContent = format(entry);
+      sub.append(line);
+    }
+    box.append(sub);
+  }
+}
+
+async function loadWindowsill(date) {
+  try {
+    const query = date ? ('?date=' + encodeURIComponent(date)) : '';
+    const payload = await api('/api/windowsill' + query);
+    if (payload.day && payload.day.date) {
+      currentWindowsillDate = payload.day.date;
+      $('windowsill-date').value = currentWindowsillDate;
+    }
+    renderWindowsill(payload);
+  } catch (error) {
+    $('windowsill-view').textContent = '讀取窗台失敗：' + error.message;
+  }
+}
+
+function shiftWindowsillDate(delta) {
+  const value = $('windowsill-date').value || currentWindowsillDate;
+  if (!value) return;
+  const date = new Date(value + 'T12:00:00');
+  date.setDate(date.getDate() + delta);
+  const next = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+  loadWindowsill(next);
+}
+
+async function writeControl(action, confirmNotice) {
+  $('settings-message').textContent = '處理中…';
+  try {
+    const data = await api('/api/write-control', { method: 'POST', body: JSON.stringify({ action, confirmNotice: Boolean(confirmNotice) }) });
+    $('settings-message').textContent = data.message || '已更新。';
+    renderState(data.state, { sync: false });
+    if (action === 'one-click-disable') {
+      $('enable-confirm').checked = false;
+      $('enable-writes').disabled = true;
+    }
+  } catch (error) {
+    $('settings-message').textContent = '操作失敗：' + error.message;
+  }
+}
+
 $('provider').addEventListener('change', updateProviderFields);
+$('enable-confirm').addEventListener('change', () => {
+  $('enable-writes').disabled = !$('enable-confirm').checked;
+});
+$('ack-first-run').addEventListener('click', () => writeControl('acknowledge-notice', false));
+$('disable-first-run').addEventListener('click', () => writeControl('one-click-disable', false));
+$('disable-writes').addEventListener('click', () => writeControl('one-click-disable', false));
+$('enable-writes').addEventListener('click', () => writeControl('enable', true));
+$('draft-list').addEventListener('click', async (event) => {
+  const target = event.target;
+  if (!target || !target.dataset || !target.dataset.action) return;
+  const id = target.dataset.id;
+  try {
+    const path = target.dataset.action === 'confirm' ? '/api/drafts/confirm' : '/api/drafts/discard';
+    const data = await api(path, { method: 'POST', body: JSON.stringify({ id }) });
+    $('settings-message').textContent = data.message || '已處理。';
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('settings-message').textContent = '草稿處理失敗：' + error.message;
+  }
+});
 
 $('save-settings').addEventListener('click', async () => {
   const button = $('save-settings');
   button.disabled = true;
   $('settings-message').textContent = '儲存中…';
   try {
+    if ($('push-browser').checked && 'Notification' in window) {
+      if (Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (error) { /* ignore */ }
+      }
+      if (Notification.permission !== 'granted') {
+        $('push-browser').checked = false;
+        $('settings-message').textContent = '瀏覽器沒有允許通知，瀏覽器通知保持關閉（仍可在本機網頁看摘要）。';
+      }
+    }
+    const lifePayload = {
+      proactive: {
+        quietStart: $('life-proactive-quiet-start').value,
+        quietEnd: $('life-proactive-quiet-end').value,
+        dailyLimit: numberOrNull('life-proactive-daily-limit'),
+        minIntervalMinutes: numberOrNull('life-proactive-min-interval'),
+        cooldownMinutes: numberOrNull('life-proactive-cooldown'),
+        longSilenceHours: requiredNumber('life-proactive-long-silence'),
+        ignoreAfterHours: requiredNumber('life-proactive-ignore-after'),
+      },
+      share: {
+        threshold: requiredNumber('life-share-threshold'),
+        recordThreshold: requiredNumber('life-share-record-threshold'),
+        topicCooldownDays: requiredNumber('life-share-topic-cooldown'),
+      },
+      wake: {
+        windows: parseWakeWindows($('life-wake-windows').value),
+        maxWakesPerWindow: requiredNumber('life-wake-max-per-window'),
+        maxWakesPerDay: requiredNumber('life-wake-max-per-day'),
+        avoidTopOfHourMinutes: requiredNumber('life-wake-avoid-top'),
+        skipChance: requiredNumber('life-wake-skip-chance'),
+      },
+      fetch: {
+        perPlatformPerWakeMax: requiredNumber('life-fetch-per-platform'),
+        youtube: {
+          searchKeywordsMax: requiredNumber('life-fetch-youtube-search-keywords'),
+          resultsPerKeyword: requiredNumber('life-fetch-youtube-results'),
+          subscriptionVideosMax: requiredNumber('life-fetch-youtube-subscription-videos'),
+          commentsPerVideoMax: requiredNumber('life-fetch-youtube-comments-per-video'),
+          maxVideosWithComments: requiredNumber('life-fetch-youtube-max-videos-comments'),
+          dailyUnitLimit: requiredNumber('life-fetch-youtube-daily-units'),
+          dailySearchLimit: requiredNumber('life-fetch-youtube-daily-searches'),
+        },
+        x: {
+          trackedAccountsMax: requiredNumber('life-fetch-x-tracked'),
+          keywordItemsMax: requiredNumber('life-fetch-x-keywords'),
+        },
+        meta: { perPlatformMax: requiredNumber('life-fetch-meta-per-platform') },
+      },
+      memory: {
+        shortTermRetentionDays: requiredNumber('life-memory-short-retention'),
+        shortTermMaxRecall: requiredNumber('life-memory-short-recall'),
+        longTermMaxEntries: requiredNumber('life-memory-long-entries'),
+        longTermMaxRecall: requiredNumber('life-memory-long-recall'),
+        diaryRetentionDays: requiredNumber('life-memory-diary-retention'),
+        diaryMaxRecall: requiredNumber('life-memory-diary-recall'),
+      },
+      appointments: {
+        maxPending: requiredNumber('life-appointments-max-pending'),
+        minIntervalMinutes: requiredNumber('life-appointments-min-interval'),
+      },
+      writes: {
+        dailyPlatformPostLimit: requiredNumber('life-writes-platform-limit'),
+        dailyTotalPostLimit: requiredNumber('life-writes-total-limit'),
+      },
+      recall: {
+        shortTerm: $('life-recall-shortTerm').checked,
+        longTerm: $('life-recall-longTerm').checked,
+        diary: $('life-recall-diary').checked,
+      },
+    };
     const payload = {
       provider: $('provider').value,
       model: $('model').value.trim(),
@@ -240,13 +1157,54 @@ $('save-settings').addEventListener('click', async () => {
         sleep: { enabled: $('sleep-request-enabled').checked },
         daily: { enabled: $('daily-request-enabled').checked },
       },
+      writeMode: $('write-mode').value,
+      proactiveFrequency: $('proactive-frequency').value,
+      life: lifePayload,
+      taste: {
+        likedKeywords: textToList($('taste-liked-keywords').value),
+        dislikedKeywords: textToList($('taste-disliked-keywords').value),
+        likedAccounts: textToList($('taste-liked-accounts').value),
+        dislikedAccounts: textToList($('taste-disliked-accounts').value),
+      },
+      push: {
+        browserNotification: $('push-browser').checked,
+        userConfirmed: $('push-browser').checked,
+        emailAddress: $('push-email').value.trim() || null,
+        webhookUrl: $('push-webhook').value.trim() || null,
+      },
+      platforms: {
+        xDailyBudgetUsd: Number($('x-budget').value || 0),
+        xWriteCostsUsd: {
+          post: requiredNumber('x-cost-post'),
+          reply: requiredNumber('x-cost-reply'),
+          like: requiredNumber('x-cost-like'),
+          postWithUrl: requiredNumber('x-cost-post-url'),
+          replyWithUrl: requiredNumber('x-cost-reply-url'),
+        },
+        youtubeKeywords: textToList($('youtube-keywords').value),
+        xKeywords: textToList($('x-keywords').value),
+        xTrackedAccounts: textToList($('x-tracked').value),
+        facebookPageId: $('facebook-page-id').value.trim() || null,
+        instagramAccountId: $('instagram-account-id').value.trim() || null,
+        threadsAccountId: $('threads-account-id').value.trim() || null,
+      },
+      credentials: {},
     };
+    const selectedTimeZone = $('timezone').value || '';
+    if (selectedTimeZone !== syncedTimeZone) {
+      payload.timezone = selectedTimeZone || null;
+      if (selectedTimeZone) payload.timezoneSource = 'user';
+    }
+    for (const input of document.querySelectorAll('input[id^="cred-"]')) {
+      const value = input.value.trim();
+      if (value) payload.credentials[input.id.slice(5)] = value;
+    }
     const key = $('api-key').value.trim();
     if (key) payload.modelApiKey = key;
     const data = await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
     $('api-key').value = '';
     $('settings-message').textContent = data.message || '已儲存。';
-    renderState(data.state, { sync: true });
+    renderState(data.state, { sync: true, saved: true });
   } catch (error) {
     $('settings-message').textContent = '儲存失敗：' + error.message;
   } finally {
@@ -297,7 +1255,37 @@ $('chat-input').addEventListener('keydown', (event) => {
   }
 });
 
+$('windowsill-load').addEventListener('click', () => loadWindowsill($('windowsill-date').value || null));
+$('windowsill-prev').addEventListener('click', () => shiftWindowsillDate(-1));
+$('windowsill-next').addEventListener('click', () => shiftWindowsillDate(1));
+$('windowsill-date').addEventListener('change', () => loadWindowsill($('windowsill-date').value || null));
+$('appointment-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const value = $('appointment-at').value;
+  if (!value) {
+    $('appointment-message').textContent = '請先選時間。';
+    return;
+  }
+  try {
+    const data = await api('/api/appointments', {
+      method: 'POST',
+      body: JSON.stringify({
+        at: new Date(value).toISOString(),
+        activity: $('appointment-activity').value,
+        note: $('appointment-note').value.trim() || null,
+      }),
+    });
+    $('appointment-message').textContent = data.message || '已排入。';
+    $('appointment-at').value = '';
+    $('appointment-note').value = '';
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('appointment-message').textContent = '預約失敗：' + error.message;
+  }
+});
+
 refresh(true);
+loadWindowsill(null);
 setInterval(() => { if (!document.hidden && !busy) refresh(false); }, 4000);
 </script>
 </body>

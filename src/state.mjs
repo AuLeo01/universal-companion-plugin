@@ -5,6 +5,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Schedule } from './core.mjs';
+import { addLocalDays, getZonedParts, minuteOfDay, zonedTimeToDate } from './time.mjs';
 
 // Core state integration: on-disk state, cross-process quota ledgers, and a
 // schedule host. The core factory depends on this module directly so the core
@@ -428,6 +429,11 @@ function validateQuotaPayload(payload, path) {
  * Every operation is a locked read-modify-write with atomic replace, so
  * several host processes share one YouTube counter set and one X budget.
  * Keys are credential fingerprints only; credentials never reach disk.
+ * Implements the six-method custom quotaStore interface used by the
+ * adapters: youtubeSpend, youtubeSnapshot, xReserve, xSettle, xCancel, and
+ * xSnapshot, plus quarantine(). xCancel releases an unsettled reservation
+ * without charging the day; adapters use it only when a host write guard
+ * refuses dispatch after reservation but before any HTTP request is sent.
  */
 export class FileQuotaStore {
   #directory;
@@ -660,6 +666,22 @@ export class FileQuotaStore {
       return true;
     });
   }
+
+  // Release a reservation without charging the day. Used only when a host
+  // write guard refuses dispatch after reservation but before any request
+  // was sent.
+  xCancel(fingerprint, reservationId) {
+    requireFingerprint(fingerprint);
+    if (typeof reservationId !== 'string' || reservationId === '') {
+      throw new TypeError('reservationId is required');
+    }
+    return this.#transact((payload) => {
+      const ledger = this.#xLedger(payload, fingerprint);
+      if (!Object.hasOwn(ledger.reservations, reservationId)) return false;
+      delete ledger.reservations[reservationId];
+      return true;
+    });
+  }
 }
 
 /**
@@ -724,28 +746,38 @@ export class SchedulerHost {
   // Identifies the current window occurrence so one window wakes at most
   // once, even though the host polls repeatedly inside it.
   #windowKey(date) {
-    const minute = date.getHours() * 60 + date.getMinutes();
+    const timeZone = this.#schedule.timezone;
+    const minute = minuteOfDay(date, timeZone);
     for (const { start, startMinute, endMinute } of this.#schedule.windows) {
       const inside = startMinute < endMinute
         ? minute >= startMinute && minute < endMinute
         : minute >= startMinute || minute < endMinute;
       if (!inside) continue;
-      const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
       // Overnight window after midnight belongs to yesterday's occurrence.
-      if (startMinute > endMinute && minute < endMinute) day.setDate(day.getDate() - 1);
-      return `${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}@${start}`;
+      const day = startMinute > endMinute && minute < endMinute
+        ? addLocalDays(date, -1, timeZone)
+        : date;
+      const parts = getZonedParts(day, timeZone);
+      return `${parts.year}-${parts.month}-${parts.day}@${start}`;
     }
     return null;
   }
 
   nextWindowStart(from = this.#checkedNow()) {
+    const timeZone = this.#schedule.timezone;
     let best = null;
     for (const { startMinute } of this.#schedule.windows) {
       for (const dayOffset of [0, 1]) {
-        const candidate = new Date(
-          from.getFullYear(), from.getMonth(), from.getDate() + dayOffset,
-          Math.floor(startMinute / 60), startMinute % 60, 0, 0,
-        );
+        const day = addLocalDays(from, dayOffset, timeZone);
+        const parts = getZonedParts(day, timeZone);
+        const candidate = zonedTimeToDate({
+          year: parts.year,
+          month: parts.month,
+          day: parts.day,
+          hour: Math.floor(startMinute / 60),
+          minute: startMinute % 60,
+          second: 0,
+        }, timeZone);
         if (candidate > from && (best === null || candidate < best)) best = candidate;
       }
     }
