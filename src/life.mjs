@@ -1,4 +1,5 @@
 import { MoodState, SafetyGate, Schedule, ShareDesire, validateSourceUrl } from './core.mjs';
+import { ERROR_SURFACES, createErrorRecord, normalizeErrorCategoryLabel } from './safe-errors.mjs';
 import {
   addLocalDays, getZonedParts, isMinuteInRange, localDateKey as zonedLocalDateKey,
   minuteOfDay, requireTimeZone, zonedTimeToDate,
@@ -142,6 +143,63 @@ export const TASTE_POLICY = Object.freeze({
   responseMoodDelta: Object.freeze({ like: 0.2, dislike: -0.2, ignore: -0.05 }),
   responseTopicDelta: Object.freeze({ like: 1, dislike: -1, ignore: -0.2 }),
 });
+const TASTE_POLICY_KEYS = Object.freeze(Object.keys(TASTE_POLICY));
+
+function normalizeTastePolicy(input = null) {
+  if (input === null || input === undefined) return TASTE_POLICY;
+  if (!isPlainObject(input)) throw new TypeError('taste policy must be an object');
+  for (const key of Object.keys(input)) {
+    if (!TASTE_POLICY_KEYS.includes(key)) throw new TypeError(`unknown taste policy key: ${key}`);
+  }
+  const number = (key, min, max, { integer = false } = {}) => {
+    const value = input[key] ?? TASTE_POLICY[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      throw new TypeError(`taste policy ${key} must be ${min} to ${max}`);
+    }
+    if (integer && !Number.isInteger(value)) {
+      throw new TypeError(`taste policy ${key} must be an integer`);
+    }
+    return value;
+  };
+  const delta = (key, min, max) => {
+    const raw = input[key] ?? {};
+    if (!isPlainObject(raw)) throw new TypeError(`taste policy ${key} must be an object`);
+    for (const name of Object.keys(raw)) {
+      if (!['like', 'dislike', 'ignore'].includes(name)) {
+        throw new TypeError(`unknown taste policy ${key} key: ${name}`);
+      }
+    }
+    const result = {};
+    for (const name of ['like', 'dislike', 'ignore']) {
+      const value = raw[name] ?? TASTE_POLICY[key][name];
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+        throw new TypeError(`taste policy ${key}.${name} must be ${min} to ${max}`);
+      }
+      result[name] = value;
+    }
+    return Object.freeze(result);
+  };
+  const topicScoreMin = number('topicScoreMin', -100, 0);
+  const topicScoreMax = number('topicScoreMax', 0, 100);
+  if (topicScoreMin > topicScoreMax) {
+    throw new TypeError('taste policy topicScoreMin must not exceed topicScoreMax');
+  }
+  return Object.freeze({
+    baseScore: number('baseScore', 0, 100),
+    likedKeywordBonus: number('likedKeywordBonus', 0, 100),
+    likedKeywordMaxMatches: number('likedKeywordMaxMatches', 1, 20, { integer: true }),
+    likedAccountBonus: number('likedAccountBonus', 0, 100),
+    topicScoreStep: number('topicScoreStep', 0, 100),
+    topicScoreMin,
+    topicScoreMax,
+    shareDesireBonusMax: number('shareDesireBonusMax', 0, 100),
+    moodBonusMax: number('moodBonusMax', 0, 100),
+    freshnessBonusMax: number('freshnessBonusMax', 0, 100),
+    freshnessHalfLifeDays: number('freshnessHalfLifeDays', 0.01, 365),
+    responseMoodDelta: delta('responseMoodDelta', -1, 1),
+    responseTopicDelta: delta('responseTopicDelta', -10, 10),
+  });
+}
 
 export const LIFE_DEFAULTS = Object.freeze({
   proactive: PROACTIVE_DEFAULTS,
@@ -492,6 +550,7 @@ function itemAccount(item) {
  */
 export class TasteProfile {
   #gate;
+  #policy;
   #likedKeywords;
   #dislikedKeywords;
   #likedAccounts;
@@ -500,10 +559,11 @@ export class TasteProfile {
 
   constructor({
     likedKeywords = [], dislikedKeywords = [], likedAccounts = [], dislikedAccounts = [],
-    topicScores = {}, safetyGate = new SafetyGate(),
+    topicScores = {}, safetyGate = new SafetyGate(), policy = null,
   } = {}) {
     if (!(safetyGate instanceof SafetyGate)) throw new TypeError('safetyGate is required');
     this.#gate = safetyGate;
+    this.#policy = normalizeTastePolicy(policy);
     this.#likedKeywords = normalizeList(likedKeywords, 'likedKeywords', safetyGate);
     this.#dislikedKeywords = normalizeList(dislikedKeywords, 'dislikedKeywords', safetyGate);
     this.#likedAccounts = normalizeList(likedAccounts, 'likedAccounts', safetyGate);
@@ -514,6 +574,8 @@ export class TasteProfile {
       this.#topicScores.set(key, requireFiniteNumber(value, 'topicScores value'));
     }
   }
+
+  get policy() { return this.#policy; }
 
   get settings() {
     return Object.freeze({
@@ -528,7 +590,8 @@ export class TasteProfile {
     return Object.freeze(Object.fromEntries(this.#topicScores));
   }
 
-  update({ likedKeywords, dislikedKeywords, likedAccounts, dislikedAccounts } = {}) {
+  update({ likedKeywords, dislikedKeywords, likedAccounts, dislikedAccounts, policy } = {}) {
+    if (policy !== undefined) this.#policy = normalizeTastePolicy(policy);
     if (likedKeywords !== undefined) {
       this.#likedKeywords = normalizeList(likedKeywords, 'likedKeywords', this.#gate);
     }
@@ -587,10 +650,10 @@ export class TasteProfile {
         matchedTopics: Object.freeze([]),
       });
     }
-    let score = TASTE_POLICY.baseScore;
-    score += Math.min(matches.likedKeywords.length, TASTE_POLICY.likedKeywordMaxMatches)
-      * TASTE_POLICY.likedKeywordBonus;
-    if (matches.likedAccounts.length > 0) score += TASTE_POLICY.likedAccountBonus;
+    let score = this.#policy.baseScore;
+    score += Math.min(matches.likedKeywords.length, this.#policy.likedKeywordMaxMatches)
+      * this.#policy.likedKeywordBonus;
+    if (matches.likedAccounts.length > 0) score += this.#policy.likedAccountBonus;
     const topics = [];
     let topicTotal = 0;
     for (const keyword of matches.likedKeywords) {
@@ -603,8 +666,8 @@ export class TasteProfile {
       topics.push(key);
       topicTotal += this.#topicScores.get(key) ?? 0;
     }
-    score += clamp(topicTotal * TASTE_POLICY.topicScoreStep,
-      TASTE_POLICY.topicScoreMin, TASTE_POLICY.topicScoreMax);
+    score += clamp(topicTotal * this.#policy.topicScoreStep,
+      this.#policy.topicScoreMin, this.#policy.topicScoreMax);
     return Object.freeze({
       filtered: false,
       score: clamp(Math.round(score), SHARE_POLICY.scoreMin, SHARE_POLICY.scoreMax),
@@ -624,7 +687,7 @@ export class TasteProfile {
     }
     if (!isPlainObject(item)) throw new TypeError('item is required');
     const matches = this.#matches(item);
-    const delta = TASTE_POLICY.responseTopicDelta[response];
+    const delta = this.#policy.responseTopicDelta[response];
     const keys = [];
     for (const keyword of matches.likedKeywords) keys.push(keyword.toLowerCase());
     for (const account of matches.likedAccounts) keys.push(`account:${normalizeAccount(account)}`);
@@ -636,7 +699,7 @@ export class TasteProfile {
     }
     return Object.freeze({
       response,
-      moodDelta: TASTE_POLICY.responseMoodDelta[response],
+      moodDelta: this.#policy.responseMoodDelta[response],
       topicDelta: delta,
       updatedTopics: Object.freeze([...new Set(keys)]),
     });
@@ -956,11 +1019,26 @@ export class LifeMemory {
 
 function copyFootprintEntry(entry) {
   if (!entry) return null;
-  return Object.freeze({
+  const copy = {
     ...entry,
     ...(entry.source ? { source: { ...entry.source } } : {}),
     ...(Array.isArray(entry.topics) ? { topics: [...entry.topics] } : {}),
-  });
+  };
+  // Older callers still read `readError` / `readErrorAt` / `readErrorSurface`.
+  // Keep those readable without adding them to the serialized four columns.
+  if (typeof copy.errorCategory === 'string') {
+    for (const [alias, key] of [
+      ['readError', 'errorCategory'],
+      ['readErrorAt', 'errorAt'],
+      ['readErrorSurface', 'errorSurface'],
+    ]) {
+      Object.defineProperty(copy, alias, {
+        enumerable: false,
+        get() { return this[key]; },
+      });
+    }
+  }
+  return Object.freeze(copy);
 }
 
 /**
@@ -1015,7 +1093,7 @@ export class WindowsillBook {
 
   recordSeen({
     at = null, platform, title, url = null, whyShare, source,
-    limited = false, limitedReason = null, score = null, topics = [],
+    limited = false, limitedReason = null, score = null, topics = [], readError = null,
   } = {}) {
     const now = this.#checkedNow(at);
     const normalizedPlatform = requireText(platform, 'platform').toLowerCase();
@@ -1035,6 +1113,13 @@ export class WindowsillBook {
     if (!Array.isArray(topics)) throw new TypeError('topics must be an array');
     const safeTopics = Object.freeze(topics.map((topic) =>
       this.#gate.assertSafeText(requireText(topic, 'topic'))));
+    const safeReadError = normalizeErrorCategoryLabel(readError);
+    const readErrorRecord = safeReadError === null ? null : createErrorRecord({
+      category: safeReadError,
+      at: now,
+      platform: normalizedPlatform,
+      surface: ERROR_SURFACES.windowsill,
+    });
     const entry = Object.freeze({
       id: this.#newId(),
       at: now.toISOString(),
@@ -1047,6 +1132,7 @@ export class WindowsillBook {
       limitedReason: safeLimitedReason,
       score: score ?? null,
       topics: safeTopics,
+      ...(readErrorRecord ?? {}),
     });
     this.#bucket(now).seen.push(entry);
     this.#onChange?.();
@@ -1256,6 +1342,13 @@ export class WindowsillBook {
         if (typeof raw.limited !== 'boolean') throw new TypeError('windowsill seen limited must be a boolean');
         const topics = raw.topics ?? [];
         if (!Array.isArray(topics)) throw new TypeError('windowsill seen topics must be an array');
+        const readError = normalizeErrorCategoryLabel(raw.errorCategory ?? raw.readError);
+        const readErrorRecord = readError === null ? null : createErrorRecord({
+          category: readError,
+          at: raw.errorAt ?? raw.readErrorAt ?? at,
+          platform: raw.errorPlatform ?? raw.readErrorPlatform ?? platform,
+          surface: raw.errorSurface ?? raw.readErrorSurface ?? ERROR_SURFACES.windowsill,
+        });
         return Object.freeze({
           id: raw.id,
           at: at.toISOString(),
@@ -1271,6 +1364,7 @@ export class WindowsillBook {
             ? null : requireFiniteNumber(raw.score, 'seen.score'),
           topics: Object.freeze(topics.map((topic) =>
             this.#gate.assertSafeText(requireText(topic, 'topic')))),
+          ...(readErrorRecord ?? {}),
         });
       });
       const thoughts = rawDay.thoughts.map((raw) => {
@@ -2012,6 +2106,7 @@ export class LifeLoop {
   #pushSettings;
   #writeMode;
   #sharePolicy;
+  #tastePolicy;
   #writeLimits;
   #fetchLimits;
   #appointmentPolicy;
@@ -2045,6 +2140,7 @@ export class LifeLoop {
     memoryPolicy = null,
     proactivePolicy = null,
     wakePolicy = null,
+    tastePolicy = null,
     timezone = null,
     onChange = null,
   } = {}) {
@@ -2105,7 +2201,12 @@ export class LifeLoop {
         quietHours: resolvedQuietHours,
       });
     }
-    this.#taste = taste ?? new TasteProfile({ safetyGate });
+    this.#tastePolicy = normalizeTastePolicy(
+      tastePolicy ?? (taste instanceof TasteProfile ? taste.policy : null));
+    if (taste !== null && tastePolicy !== null && tastePolicy !== undefined) {
+      taste.update({ policy: this.#tastePolicy });
+    }
+    this.#taste = taste ?? new TasteProfile({ safetyGate, policy: this.#tastePolicy });
     this.#memory = memory ?? new LifeMemory({ safetyGate, now, onChange, policy: memoryPolicy });
     this.#windowsill = windowsill ?? new WindowsillBook({
       safetyGate, now, onChange, timezone: resolvedTimezone,
@@ -2126,6 +2227,7 @@ export class LifeLoop {
 
   get schedule() { return this.#schedule; }
   get taste() { return this.#taste; }
+  get tastePolicy() { return this.#tastePolicy; }
   get memory() { return this.#memory; }
   get windowsill() { return this.#windowsill; }
   get proactive() { return this.#proactive; }
@@ -2156,6 +2258,7 @@ export class LifeLoop {
       appointments: this.#appointmentPolicy,
       memory: this.#memory.policy,
       proactive: this.#proactive.policy,
+      taste: this.#tastePolicy,
     });
   }
 
@@ -2523,8 +2626,9 @@ export class LifeLoop {
       captionsObtained = raw.captionsObtained;
     }
     let readError = null;
-    if (raw.readError !== null && raw.readError !== undefined) {
-      readError = this.#gate.assertSafeText(requireText(raw.readError, 'item.readError'));
+    const rawReadError = raw.errorCategory ?? raw.readError;
+    if (rawReadError !== null && rawReadError !== undefined) {
+      readError = this.#gate.assertSafeText(requireText(rawReadError, 'item.readError'));
     }
     let limitedReason = null;
     if (raw.limitedReason !== null && raw.limitedReason !== undefined) {
@@ -2719,13 +2823,13 @@ export class LifeLoop {
         : '此內容只取得部分資訊，已標示';
     }
     const desireRatio = clamp(this.#shareDesire.score / this.#shareDesire.threshold, 0, 1);
-    const desireBonus = Math.round(desireRatio * TASTE_POLICY.shareDesireBonusMax);
-    const moodBonus = Math.round(clamp(this.#mood.value, -1, 1) * TASTE_POLICY.moodBonusMax);
+    const desireBonus = Math.round(desireRatio * this.#tastePolicy.shareDesireBonusMax);
+    const moodBonus = Math.round(clamp(this.#mood.value, -1, 1) * this.#tastePolicy.moodBonusMax);
     let freshnessBonus = 0;
     if (item.publishedAt !== null) {
       const ageDays = Math.max(0, (now.getTime() - new Date(item.publishedAt).getTime()) / DAY_MS);
       freshnessBonus = Math.round(
-        TASTE_POLICY.freshnessBonusMax * 0.5 ** (ageDays / TASTE_POLICY.freshnessHalfLifeDays),
+        this.#tastePolicy.freshnessBonusMax * 0.5 ** (ageDays / this.#tastePolicy.freshnessHalfLifeDays),
       );
     }
     const score = clamp(
@@ -2953,8 +3057,8 @@ export class LifeLoop {
     } else {
       tasteResult = Object.freeze({
         response,
-        moodDelta: TASTE_POLICY.responseMoodDelta[response],
-        topicDelta: TASTE_POLICY.responseTopicDelta[response],
+        moodDelta: this.#tastePolicy.responseMoodDelta[response],
+        topicDelta: this.#tastePolicy.responseTopicDelta[response],
         updatedTopics: Object.freeze([]),
       });
     }

@@ -4,6 +4,8 @@
 // core write disclosure (first run and settings), one-click write disable,
 // per-platform credential fields (password inputs, never echoed), life-loop
 // settings, and the windowsill footprint view.
+import { ERROR_CATEGORY_ADVICE, ERROR_CATEGORY_TITLES, ERROR_REMINDER } from './safe-errors.mjs';
+
 // JSON embedded in a <script> block must not be able to close the element or
 // break the script parser. Escaping <, >, & and the two JavaScript line
 // separators keeps the value identical as a JSON string while preventing
@@ -19,6 +21,9 @@ export function safeInlineScriptJson(value) {
 
 export function renderLocalHostHtml({ token, nonce = '' }) {
   const safeToken = safeInlineScriptJson(String(token));
+  const safeErrorReminder = safeInlineScriptJson(ERROR_REMINDER);
+  const safeErrorTitles = safeInlineScriptJson(ERROR_CATEGORY_TITLES);
+  const safeErrorAdvice = safeInlineScriptJson(ERROR_CATEGORY_ADVICE);
   const safeNonce = String(nonce).replace(/[^A-Za-z0-9+/=_-]/g, '');
   const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
   return `<!doctype html>
@@ -322,6 +327,70 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
         <input id="life-writes-total-limit" type="number" min="0" max="100" step="1">
       </label>
     </div>
+    <details class="guide">
+      <summary>口味權重（進階，通常不用改；數值說明見 docs/persona/README.md）</summary>
+      <div class="row">
+        <label>基本分（0–100）
+          <input id="life-taste-base-score" type="number" min="0" max="100" step="1">
+        </label>
+        <label>喜歡關鍵字每次加分（0–100）
+          <input id="life-taste-liked-keyword-bonus" type="number" min="0" max="100" step="1">
+        </label>
+        <label>喜歡關鍵字最多計次（1–20）
+          <input id="life-taste-liked-keyword-max-matches" type="number" min="1" max="20" step="1">
+        </label>
+        <label>喜歡帳號加分（0–100）
+          <input id="life-taste-liked-account-bonus" type="number" min="0" max="100" step="1">
+        </label>
+      </div>
+      <div class="row">
+        <label>主題分數倍率（0–100）
+          <input id="life-taste-topic-score-step" type="number" min="0" max="100" step="1">
+        </label>
+        <label>主題分數下限（-100–0）
+          <input id="life-taste-topic-score-min" type="number" min="-100" max="0" step="1">
+        </label>
+        <label>主題分數上限（0–100）
+          <input id="life-taste-topic-score-max" type="number" min="0" max="100" step="1">
+        </label>
+      </div>
+      <div class="row">
+        <label>分享慾望最高加分（0–100）
+          <input id="life-taste-share-desire-bonus-max" type="number" min="0" max="100" step="1">
+        </label>
+        <label>心情最高加分（0–100）
+          <input id="life-taste-mood-bonus-max" type="number" min="0" max="100" step="1">
+        </label>
+        <label>新鮮度最高加分（0–100）
+          <input id="life-taste-freshness-bonus-max" type="number" min="0" max="100" step="1">
+        </label>
+        <label>新鮮度半衰期（天，0.01–365）
+          <input id="life-taste-freshness-half-life-days" type="number" min="0.01" max="365" step="0.5">
+        </label>
+      </div>
+      <div class="row">
+        <label>按「喜歡」時心情變化（-1–1）
+          <input id="life-taste-response-mood-like" type="number" min="-1" max="1" step="0.05">
+        </label>
+        <label>按「不喜歡」時心情變化（-1–1）
+          <input id="life-taste-response-mood-dislike" type="number" min="-1" max="1" step="0.05">
+        </label>
+        <label>忽略時心情變化（-1–1）
+          <input id="life-taste-response-mood-ignore" type="number" min="-1" max="1" step="0.05">
+        </label>
+      </div>
+      <div class="row">
+        <label>按「喜歡」時主題分數變化（-10–10）
+          <input id="life-taste-response-topic-like" type="number" min="-10" max="10" step="0.5">
+        </label>
+        <label>按「不喜歡」時主題分數變化（-10–10）
+          <input id="life-taste-response-topic-dislike" type="number" min="-10" max="10" step="0.5">
+        </label>
+        <label>忽略時主題分數變化（-10–10）
+          <input id="life-taste-response-topic-ignore" type="number" min="-10" max="10" step="0.5">
+        </label>
+      </div>
+    </details>
     <div class="row spaced">
       <label class="check"><input id="life-recall-shortTerm" type="checkbox"> 聊天時召回短期記憶</label>
       <label class="check"><input id="life-recall-longTerm" type="checkbox"> 聊天時召回長期記憶</label>
@@ -485,6 +554,14 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       <button id="save-settings" type="button">儲存設定</button>
       <span id="settings-message" class="hint"></span>
     </div>
+    <h3>連線自檢（不發文）</h3>
+    <p class="hint">先儲存上面的憑據，再按平台按鈕測試。自檢只讀取、不發文、不建立留言或按讚；X 自檢只讀取 users/me，費用上限 US$0.010，會占用 X 每日預算。結果會用白話分成憑據錯誤、額度用完、權限不足、網路問題等類別。</p>
+    <div class="row spaced">
+      <button id="self-test-youtube" type="button" class="secondary">測試 YouTube 連線</button>
+      <button id="self-test-x" type="button" class="secondary">測試 X 連線</button>
+      <button id="self-test-meta" type="button" class="secondary">測試 Meta 連線</button>
+    </div>
+    <div id="self-test-result" class="hint"></div>
     <p class="hint warning spaced">費用提醒：本機模型免費、沒有額度，但需要你自己先安裝並開啟本機模型服務。雲端模型與 X 等平台可能有免費額度或按用量計費；用完或超量時，服務商可能要求你付款。這個宿主不會替你綁卡，也不會自動扣款，請自行到服務商網站確認。</p>
   </details>
 
@@ -528,6 +605,58 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
 </main>
 <script${nonceAttr}>
 const TOKEN = ${safeToken};
+const ERROR_REMINDER = ${safeErrorReminder};
+const ERROR_TITLES = ${safeErrorTitles};
+const ERROR_ADVICE = ${safeErrorAdvice};
+const ERROR_ADVICE_BY_TITLE = {
+  [ERROR_TITLES.credentials]: ERROR_ADVICE.credentials,
+  [ERROR_TITLES.permission]: ERROR_ADVICE.permission,
+  [ERROR_TITLES.quota]: ERROR_ADVICE.quota,
+  [ERROR_TITLES.network]: ERROR_ADVICE.network,
+  [ERROR_TITLES.other]: ERROR_ADVICE.other,
+};
+function errorTitleFor(value) {
+  if (typeof value === 'string' && ERROR_TITLES[value]) return ERROR_TITLES[value];
+  if (typeof value === 'string' && Object.values(ERROR_TITLES).includes(value)) return value;
+  return ERROR_TITLES.other;
+}
+function errorAdviceFor(value) {
+  if (typeof value === 'string' && ERROR_ADVICE[value]) return ERROR_ADVICE[value];
+  return ERROR_ADVICE_BY_TITLE[errorTitleFor(value)] || ERROR_ADVICE.other;
+}
+function appendErrorReminder(text) {
+  const base = String(text || '').trim();
+  if (!base) return ERROR_REMINDER;
+  return base.includes(ERROR_REMINDER) ? base : base + '\\n' + ERROR_REMINDER;
+}
+function errorDisplayText(value, prefix) {
+  const title = errorTitleFor(value);
+  const advice = errorAdviceFor(value);
+  const lead = typeof prefix === 'string' && prefix.trim() !== '' ? prefix.trim() + '：' : '';
+  return appendErrorReminder(lead + title + '：' + advice);
+}
+function safeErrorText(error, prefix) {
+  const info = error && error.safe ? error.safe : null;
+  const code = info ? (info.category || info.title) : 'other';
+  return errorDisplayText(code, prefix);
+}
+function showNotice(element, data) {
+  if (!element) return;
+  if (!data) {
+    element.textContent = '';
+    return;
+  }
+  const kind = data.noticeKind
+    || (data.noticeCategory || data.errorCategory ? 'error' : 'info');
+  if (kind === 'error') {
+    element.textContent = errorDisplayText(
+      data.noticeCategory || data.errorCategory || data.noticeTitle || 'other',
+      data.noticePrefix || null,
+    );
+  } else {
+    element.textContent = data.notice || data.message || '';
+  }
+}
 const $ = (id) => document.getElementById(id);
 let settingsSynced = false;
 let busy = false;
@@ -537,21 +666,99 @@ let lastNotifiedAt = null;
 let syncedTimeZone = '';
 let browserTimeZoneTried = false;
 const QUIET_FIELD_IDS = ['life-proactive-quiet-start', 'life-proactive-quiet-end'];
+const SETTINGS_FIELD_IDS = [
+  'provider', 'model', 'base-url', 'allow-custom', 'api-key',
+  'sleep-request-enabled', 'daily-request-enabled', 'enable-confirm', 'write-mode',
+  'proactive-frequency', 'timezone',
+  'life-proactive-quiet-start', 'life-proactive-quiet-end', 'life-proactive-daily-limit',
+  'life-proactive-min-interval', 'life-proactive-cooldown', 'life-proactive-long-silence',
+  'life-proactive-ignore-after',
+  'life-share-threshold', 'life-share-record-threshold', 'life-share-topic-cooldown',
+  'life-wake-windows', 'life-wake-max-per-window', 'life-wake-max-per-day',
+  'life-wake-avoid-top', 'life-wake-skip-chance',
+  'life-fetch-per-platform', 'life-fetch-youtube-search-keywords', 'life-fetch-youtube-results',
+  'life-fetch-youtube-subscription-videos', 'life-fetch-youtube-comments-per-video',
+  'life-fetch-youtube-max-videos-comments', 'life-fetch-youtube-daily-units',
+  'life-fetch-youtube-daily-searches', 'life-fetch-x-tracked', 'life-fetch-x-keywords',
+  'life-fetch-meta-per-platform',
+  'life-memory-short-retention', 'life-memory-short-recall', 'life-memory-long-entries',
+  'life-memory-long-recall', 'life-memory-diary-retention', 'life-memory-diary-recall',
+  'life-appointments-max-pending', 'life-appointments-min-interval',
+  'life-writes-platform-limit', 'life-writes-total-limit',
+  'life-recall-shortTerm', 'life-recall-longTerm', 'life-recall-diary',
+  'life-taste-base-score', 'life-taste-liked-keyword-bonus', 'life-taste-liked-keyword-max-matches',
+  'life-taste-liked-account-bonus', 'life-taste-topic-score-step', 'life-taste-topic-score-min',
+  'life-taste-topic-score-max', 'life-taste-share-desire-bonus-max', 'life-taste-mood-bonus-max',
+  'life-taste-freshness-bonus-max', 'life-taste-freshness-half-life-days',
+  'life-taste-response-mood-like', 'life-taste-response-mood-dislike', 'life-taste-response-mood-ignore',
+  'life-taste-response-topic-like', 'life-taste-response-topic-dislike', 'life-taste-response-topic-ignore',
+  'taste-liked-keywords', 'taste-disliked-keywords', 'taste-liked-accounts', 'taste-disliked-accounts',
+  'push-browser', 'push-email', 'push-webhook',
+  'x-budget', 'x-cost-post', 'x-cost-reply', 'x-cost-like', 'x-cost-post-url', 'x-cost-reply-url',
+  'youtube-keywords', 'x-keywords', 'x-tracked', 'facebook-page-id', 'instagram-account-id',
+  'threads-account-id',
+  'cred-youtubeApiKey', 'cred-youtubeAccessToken', 'cred-youtubeClientId', 'cred-youtubeClientSecret',
+  'cred-youtubeRefreshToken', 'cred-xBearerToken', 'cred-xClientId', 'cred-xClientSecret',
+  'cred-xRefreshToken', 'cred-metaFacebookPageToken', 'cred-metaInstagramAccessToken',
+  'cred-metaThreadsAccessToken', 'cred-metaAccessToken',
+];
 const quietFieldDirty = new Set();
-for (const id of QUIET_FIELD_IDS) {
+const settingsFieldDirty = new Set();
+const lastSentSettings = new Map();
+const STATE_RESPONSE_SEQUENCE = Symbol('stateResponseSequence');
+let stateRequestSequence = 0;
+let latestRenderedStateSequence = 0;
+let stateResponseFloor = 0;
+const confirmedQuietHours = new Map();
+let selfTestBusy = false;
+function clearSettingsFieldDirty(id) {
+  settingsFieldDirty.delete(id);
+  if (QUIET_FIELD_IDS.includes(id)) quietFieldDirty.delete(id);
+}
+function shouldPreserveSettingsField(id, input, saved) {
+  const dirty = settingsFieldDirty.has(id) || (QUIET_FIELD_IDS.includes(id) && quietFieldDirty.has(id));
+  if (!dirty) return !saved && document.activeElement === input;
+  if (!saved) return true;
+  if (!lastSentSettings.has(id)) return false;
+  const sent = lastSentSettings.get(id);
+  return input.value !== sent.value || Boolean(input.checked) !== Boolean(sent.checked);
+}
+for (const id of SETTINGS_FIELD_IDS) {
   const input = $(id);
   if (!input) continue;
-  input.addEventListener('input', () => { quietFieldDirty.add(id); });
-  input.addEventListener('change', () => { quietFieldDirty.add(id); });
+  const markDirty = () => {
+    settingsFieldDirty.add(id);
+    if (QUIET_FIELD_IDS.includes(id)) quietFieldDirty.add(id);
+  };
+  input.addEventListener('input', markDirty);
+  input.addEventListener('change', markDirty);
 }
 
 async function api(path, options) {
+  const requestSequence = ++stateRequestSequence;
   const response = await fetch(path, {
     ...options,
     headers: { 'content-type': 'application/json', 'x-ucp-token': TOKEN, ...(options && options.headers ? options.headers : {}) },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+  if (!response.ok) {
+    const info = data && typeof data === 'object' ? data : {};
+    const code = info.errorCategory || info.errorTitle || 'other';
+    const title = errorTitleFor(code);
+    const advice = errorAdviceFor(code);
+    const message = title + '：' + advice;
+    const error = new Error(message);
+    error.safe = { category: info.errorCategory || null, title, advice, message };
+    throw error;
+  }
+  if (data && typeof data === 'object') {
+    try {
+      Object.defineProperty(data, STATE_RESPONSE_SEQUENCE, { value: requestSequence, enumerable: false });
+      if (data.state && typeof data.state === 'object') {
+        Object.defineProperty(data.state, STATE_RESPONSE_SEQUENCE, { value: requestSequence, enumerable: false });
+      }
+    } catch (error) { /* non-extensible payload: render without ordering */ }
+  }
   return data;
 }
 
@@ -572,7 +779,29 @@ function renderMessages(messages) {
     const tag = message.kind ? ' · ' + message.kind : '';
     meta.textContent = labelForRole(message.role) + tag + (message.at ? ' · ' + new Date(message.at).toLocaleString() : '');
     const text = document.createElement('div');
-    text.textContent = message.text;
+    let content = message.text;
+    const storedCategory = typeof message.errorCategory === 'string' && message.errorCategory.trim() !== ''
+      ? message.errorCategory
+      : (typeof message.error === 'string' && message.error.trim() !== '' ? message.error : null);
+    const setupNeedsConfig = message.role !== 'user' && message.kind === 'setup'
+      && (!storedCategory || storedCategory === ERROR_TITLES.other
+        || storedCategory === 'other' || storedCategory === 'config');
+    if (setupNeedsConfig) {
+      content = errorDisplayText('config');
+    } else if (storedCategory) {
+      content = errorDisplayText(storedCategory);
+    } else if (message.role !== 'user' && message.kind === 'blocked') {
+      const raw = String(message.text || '');
+      let code = 'other';
+      for (const key of ['credentials', 'permission', 'quota', 'network', 'other']) {
+        if (raw.includes(ERROR_TITLES[key])) { code = key; break; }
+      }
+      if (code === 'other' && /模型還沒準備好|尚未設定可用的模型|尚未設定模型|憑據/.test(raw)) {
+        code = 'config';
+      }
+      content = errorDisplayText(code);
+    }
+    text.textContent = content;
     item.append(meta, text);
     box.append(item);
   }
@@ -659,6 +888,25 @@ function renderDisclosure(element, disclosure) {
   element.append(location);
 }
 
+function formatCostValue(kind, amount) {
+  if (kind === 'x-usd') return 'US$' + Number(amount || 0).toFixed(3);
+  if (kind === 'youtube-units') return String(Number(amount || 0)) + ' units';
+  return '無本機費用';
+}
+function formatCostPair(estimate, actual) {
+  const est = estimate
+    ? '預估 ' + formatCostValue(estimate.kind, estimate.amount)
+    : '預估 尚未記錄';
+  let act = '實際 尚未記錄';
+  if (actual) {
+    const sourceLabel = actual.source === 'not-dispatched' ? '尚未送出，未計費'
+      : actual.source === 'local-ledger' ? '本機帳本估算，平台未回報'
+      : actual.source === 'platform-not-reported' ? '平台未回報'
+      : actual.source === 'unknown' ? '結果不明，暫依本機帳本' : String(actual.source || '');
+    act = '實際 ' + formatCostValue(actual.kind, actual.amount) + '（' + sourceLabel + '）';
+  }
+  return '費用：' + est + '｜' + act;
+}
 function renderDrafts(write) {
   const box = $('draft-list');
   box.replaceChildren();
@@ -676,6 +924,18 @@ function renderDrafts(write) {
     meta.textContent = (draft.platform || '') + ' · ' + (draft.action || 'post') + ' · ' + (draft.status || '');
     const text = document.createElement('div');
     text.textContent = draft.text || '';
+    const cost = document.createElement('div');
+    cost.className = 'hint';
+    cost.textContent = formatCostPair(draft.costEstimate, draft.actualUsage);
+    const draftError = draft.errorCategory || draft.error;
+    if (typeof draftError === 'string' && draftError.trim() !== '') {
+      const errorBox = document.createElement('div');
+      errorBox.className = 'warning';
+      errorBox.textContent = errorDisplayText(draftError, '草稿尚未送出');
+      item.append(meta, text, cost, errorBox);
+    } else {
+      item.append(meta, text, cost);
+    }
     const row = document.createElement('div');
     row.className = 'row spaced';
     const confirm = document.createElement('button');
@@ -690,7 +950,7 @@ function renderDrafts(write) {
     discard.dataset.action = 'discard';
     discard.dataset.id = draft.id;
     row.append(confirm, discard);
-    item.append(meta, text, row);
+    item.append(row);
     box.append(item);
   }
   for (const draft of unknown) {
@@ -699,7 +959,14 @@ function renderDrafts(write) {
     const note = document.createElement('div');
     note.className = 'warning';
     note.textContent = '結果不明的草稿（' + (draft.platform || '') + '）：' + (draft.text || '') + '　— 永不自動重發，請先到平台人工核對。';
-    item.append(note);
+    const errorBox = document.createElement('div');
+    errorBox.className = 'warning';
+    errorBox.textContent = errorDisplayText(
+      draft.errorCategory || draft.error || 'other', '結果不明');
+    const cost = document.createElement('div');
+    cost.className = 'hint';
+    cost.textContent = formatCostPair(draft.costEstimate, draft.actualUsage);
+    item.append(note, errorBox, cost);
     box.append(item);
   }
 }
@@ -721,8 +988,16 @@ function renderWrite(data) {
   renderDrafts(write);
 }
 
-function syncSettings(data) {
+function syncSettings(data, { saved = false } = {}) {
   if (settingsSynced) return;
+  const preservedSettings = new Map();
+  for (const id of SETTINGS_FIELD_IDS) {
+    const input = $(id);
+    if (!input) continue;
+    if (shouldPreserveSettingsField(id, input, saved)) {
+      preservedSettings.set(id, { value: input.value, checked: Boolean(input.checked) });
+    }
+  }
   const model = data.model || {};
   $('provider').value = model.provider || 'local';
   $('model').value = model.model || '';
@@ -841,6 +1116,24 @@ function syncSettings(data) {
   const lwr = life.writes || {};
   setField('life-writes-platform-limit', lwr.dailyPlatformPostLimit);
   setField('life-writes-total-limit', lwr.dailyTotalPostLimit);
+  const lt = life.taste || {};
+  setField('life-taste-base-score', lt.baseScore);
+  setField('life-taste-liked-keyword-bonus', lt.likedKeywordBonus);
+  setField('life-taste-liked-keyword-max-matches', lt.likedKeywordMaxMatches);
+  setField('life-taste-liked-account-bonus', lt.likedAccountBonus);
+  setField('life-taste-topic-score-step', lt.topicScoreStep);
+  setField('life-taste-topic-score-min', lt.topicScoreMin);
+  setField('life-taste-topic-score-max', lt.topicScoreMax);
+  setField('life-taste-share-desire-bonus-max', lt.shareDesireBonusMax);
+  setField('life-taste-mood-bonus-max', lt.moodBonusMax);
+  setField('life-taste-freshness-bonus-max', lt.freshnessBonusMax);
+  setField('life-taste-freshness-half-life-days', lt.freshnessHalfLifeDays);
+  setField('life-taste-response-mood-like', lt.responseMoodLike);
+  setField('life-taste-response-mood-dislike', lt.responseMoodDislike);
+  setField('life-taste-response-mood-ignore', lt.responseMoodIgnore);
+  setField('life-taste-response-topic-like', lt.responseTopicLike);
+  setField('life-taste-response-topic-dislike', lt.responseTopicDislike);
+  setField('life-taste-response-topic-ignore', lt.responseTopicIgnore);
   const recall = (data.life && data.life.recallEnabled) || life.recall || {};
   $('life-recall-shortTerm').checked = recall.shortTerm !== false;
   $('life-recall-longTerm').checked = recall.longTerm !== false;
@@ -867,6 +1160,17 @@ function syncSettings(data) {
     input.value = '';
     input.placeholder = credentials[key] ? '已設定（不回顯；留空不更改）' : '尚未設定';
   }
+  for (const [id, savedValue] of preservedSettings) {
+    const input = $(id);
+    if (!input) continue;
+    input.value = savedValue.value;
+    input.checked = savedValue.checked;
+  }
+  if (saved) {
+    for (const id of SETTINGS_FIELD_IDS) {
+      if (!preservedSettings.has(id)) clearSettingsFieldDirty(id);
+    }
+  }
   settingsSynced = true;
   updateProviderFields();
 }
@@ -877,10 +1181,19 @@ function updateProviderFields() {
   $('cloud-only').classList.toggle('hidden', local);
 }
 
-function syncQuietHoursFields(data, { saved = false } = {}) {
+function syncQuietHoursFields(data, { saved = false, poll = false, chat = false } = {}) {
   const life = data && data.settings && data.settings.life;
   const proactive = life && life.proactive;
   if (!proactive) return;
+  const responseSequence = data && data[STATE_RESPONSE_SEQUENCE];
+  const quietChangedInChat = chat && !saved && !poll
+    && Array.isArray(data && data.messages)
+    && data.messages.length > 0
+    && data.messages[data.messages.length - 1].kind === 'quiet-hours-updated'
+    && typeof responseSequence === 'number'
+    && responseSequence > stateResponseFloor
+    && responseSequence === latestRenderedStateSequence;
+  const sequencedResponse = typeof responseSequence === 'number';
   for (const [id, value] of [
     ['life-proactive-quiet-start', proactive.quietStart],
     ['life-proactive-quiet-end', proactive.quietEnd],
@@ -889,18 +1202,35 @@ function syncQuietHoursFields(data, { saved = false } = {}) {
     if (!input) continue;
     if (value === null || value === undefined) continue;
     const next = String(value);
+    if (shouldPreserveSettingsField(id, input, saved)) continue;
     if (saved) {
       input.value = next;
-      quietFieldDirty.delete(id);
+      clearSettingsFieldDirty(id);
+      confirmedQuietHours.set(id, next);
+      continue;
+    }
+    if (poll) {
+      input.value = next;
+      clearSettingsFieldDirty(id);
+      confirmedQuietHours.set(id, next);
+      continue;
+    }
+    const confirmed = confirmedQuietHours.get(id);
+    if (sequencedResponse && confirmed !== undefined && input.value === confirmed
+        && next !== confirmed && !quietChangedInChat) {
+      // A chat/self-test response can carry a snapshot older than a save
+      // that finished first. Keep the confirmed value and let the next poll
+      // or an explicit quiet-hours chat update apply the newer server value.
       continue;
     }
     if (input.value === next) {
-      quietFieldDirty.delete(id);
+      clearSettingsFieldDirty(id);
+      confirmedQuietHours.set(id, next);
       continue;
     }
-    if (document.activeElement === input || quietFieldDirty.has(id)) continue;
     input.value = next;
-    quietFieldDirty.delete(id);
+    clearSettingsFieldDirty(id);
+    confirmedQuietHours.set(id, next);
   }
 }
 
@@ -919,7 +1249,13 @@ function renderQuietHoursHint(quietHours) {
     + (timezone ? '（時區：' + timezone + '）' : '（未設定時區，依本機時間）');
 }
 
-function renderState(data, { sync = false, saved = false } = {}) {
+function renderState(data, { sync = false, saved = false, poll = false, chat = false } = {}) {
+  const responseSequence = data && data[STATE_RESPONSE_SEQUENCE];
+  if (typeof responseSequence === 'number') {
+    if (poll && (responseSequence <= stateResponseFloor
+        || responseSequence < latestRenderedStateSequence)) return;
+    latestRenderedStateSequence = Math.max(latestRenderedStateSequence, responseSequence);
+  }
   if (sync) settingsSynced = false;
   const sleeping = Boolean(data.sleep && data.sleep.sleeping);
   const pill = $('status-pill');
@@ -945,8 +1281,8 @@ function renderState(data, { sync = false, saved = false } = {}) {
       try { new Notification('陪伴角色', { body: lastPush.summary || '有一則新通知。' }); } catch (error) { /* ignore */ }
     }
   }
-  syncSettings(data);
-  syncQuietHoursFields(data, { saved });
+  syncSettings(data, { saved });
+  syncQuietHoursFields(data, { saved, poll, chat });
   const hintLife = (data.settings && data.settings.life) || {};
   const hintQuiet = hintLife.proactive || {};
   const hintTimezone = (data.timezone && data.timezone.value)
@@ -961,9 +1297,9 @@ function renderState(data, { sync = false, saved = false } = {}) {
 async function refresh(sync = false) {
   try {
     const data = await api('/api/state');
-    renderState(data, { sync });
+    renderState(data, { sync, poll: true });
   } catch (error) {
-    $('chat-error').textContent = '讀取狀態失敗：' + error.message;
+    $('chat-error').textContent = safeErrorText(error, '讀取狀態失敗');
   }
 }
 
@@ -985,6 +1321,10 @@ function renderWindowsill(payload) {
       if (entry.whyShare) parts.push('為什麼值得分享：' + entry.whyShare);
       parts.push('來源：' + sourceLabel(entry));
       if (entry.limited) parts.push('只取得部分資訊：' + (entry.limitedReason || 'limited'));
+      if (entry.errorCategory || entry.readError) {
+        return parts.join('\\n') + '\\n'
+          + errorDisplayText(entry.errorCategory || entry.readError, '讀取失敗');
+      }
       return parts.join('\\n');
     }],
     ['預約的事', day.appointments, (entry) => {
@@ -995,13 +1335,23 @@ function renderWindowsill(payload) {
     ['想說的話（未到門檻）', day.thoughts, (entry) => (entry.text || '')
       + (entry.url ? '\\n' + entry.url : '') + '\\n來源：' + sourceLabel(entry)],
     ['日記摘要', day.diary, (entry) => (entry.text || '') + '\\n來源：' + sourceLabel(entry)],
+    ['寫入足跡（預估與實際分開）', payload.writes || [], (entry) => {
+      const text = entry.text ? '：' + entry.text.slice(0, 120) : '';
+      let line = (entry.platform || '') + ' · ' + (entry.action || '') + ' · ' + (entry.status || '')
+        + text + '\\n' + formatCostPair(entry.costEstimate, entry.actualUsage);
+      const code = entry.errorCategory || entry.error;
+      return code ? line + '\\n' + errorDisplayText(code, '錯誤') : line;
+    }],
   ];
   for (const [title, entries, format] of sections) {
     const list = Array.isArray(entries) ? entries : (entries ? [entries] : []);
     const sub = document.createElement('div');
     sub.className = 'item';
     const strong = document.createElement('strong');
-    strong.textContent = title + '（' + list.length + '）';
+    const total = Number.isInteger(payload.writesTotal) ? payload.writesTotal : list.length;
+    strong.textContent = title.startsWith('寫入足跡') && total > list.length
+      ? title + '（顯示 ' + list.length + ' / 共 ' + total + ' 筆）'
+      : title + '（' + list.length + '）';
     sub.append(strong);
     for (const entry of list) {
       const line = document.createElement('div');
@@ -1023,7 +1373,7 @@ async function loadWindowsill(date) {
     }
     renderWindowsill(payload);
   } catch (error) {
-    $('windowsill-view').textContent = '讀取窗台失敗：' + error.message;
+    $('windowsill-view').textContent = safeErrorText(error, '讀取窗台失敗');
   }
 }
 
@@ -1047,7 +1397,7 @@ async function writeControl(action, confirmNotice) {
       $('enable-writes').disabled = true;
     }
   } catch (error) {
-    $('settings-message').textContent = '操作失敗：' + error.message;
+    $('settings-message').textContent = safeErrorText(error, '操作失敗');
   }
 }
 
@@ -1069,10 +1419,40 @@ $('draft-list').addEventListener('click', async (event) => {
     $('settings-message').textContent = data.message || '已處理。';
     renderState(data.state, { sync: false });
   } catch (error) {
-    $('settings-message').textContent = '草稿處理失敗：' + error.message;
+    $('settings-message').textContent = safeErrorText(error, '草稿處理失敗');
   }
 });
 
+async function runSelfTest(platform) {
+  if (selfTestBusy) return;
+  selfTestBusy = true;
+  const buttons = ['self-test-youtube', 'self-test-x', 'self-test-meta'].map((id) => $(id));
+  for (const button of buttons) button.disabled = true;
+  const box = $('self-test-result');
+  box.textContent = '自檢中…（只讀取，不發文）';
+  try {
+    const data = await api('/api/self-test', {
+      method: 'POST', body: JSON.stringify({ platform }),
+    });
+    const result = data.result || {};
+    const resultCode = result.category || result.title;
+    const failed = result.ok === false || (result.category && result.category !== 'ok');
+    let text = failed
+      ? errorDisplayText(resultCode, result.prefix)
+      : (result.message || errorTitleFor(resultCode));
+    if (result.costNote) text += '　' + result.costNote;
+    box.textContent = text;
+    if (data.state) renderState(data.state, { sync: false });
+  } catch (error) {
+    box.textContent = safeErrorText(error, '自檢失敗');
+  } finally {
+    selfTestBusy = false;
+    for (const button of buttons) button.disabled = false;
+  }
+}
+$('self-test-youtube').addEventListener('click', () => runSelfTest('youtube'));
+$('self-test-x').addEventListener('click', () => runSelfTest('x'));
+$('self-test-meta').addEventListener('click', () => runSelfTest('meta'));
 $('save-settings').addEventListener('click', async () => {
   const button = $('save-settings');
   button.disabled = true;
@@ -1142,6 +1522,25 @@ $('save-settings').addEventListener('click', async () => {
         dailyPlatformPostLimit: requiredNumber('life-writes-platform-limit'),
         dailyTotalPostLimit: requiredNumber('life-writes-total-limit'),
       },
+      taste: {
+        baseScore: requiredNumber('life-taste-base-score'),
+        likedKeywordBonus: requiredNumber('life-taste-liked-keyword-bonus'),
+        likedKeywordMaxMatches: requiredNumber('life-taste-liked-keyword-max-matches'),
+        likedAccountBonus: requiredNumber('life-taste-liked-account-bonus'),
+        topicScoreStep: requiredNumber('life-taste-topic-score-step'),
+        topicScoreMin: requiredNumber('life-taste-topic-score-min'),
+        topicScoreMax: requiredNumber('life-taste-topic-score-max'),
+        shareDesireBonusMax: requiredNumber('life-taste-share-desire-bonus-max'),
+        moodBonusMax: requiredNumber('life-taste-mood-bonus-max'),
+        freshnessBonusMax: requiredNumber('life-taste-freshness-bonus-max'),
+        freshnessHalfLifeDays: requiredNumber('life-taste-freshness-half-life-days'),
+        responseMoodLike: requiredNumber('life-taste-response-mood-like'),
+        responseMoodDislike: requiredNumber('life-taste-response-mood-dislike'),
+        responseMoodIgnore: requiredNumber('life-taste-response-mood-ignore'),
+        responseTopicLike: requiredNumber('life-taste-response-topic-like'),
+        responseTopicDislike: requiredNumber('life-taste-response-topic-dislike'),
+        responseTopicIgnore: requiredNumber('life-taste-response-topic-ignore'),
+      },
       recall: {
         shortTerm: $('life-recall-shortTerm').checked,
         longTerm: $('life-recall-longTerm').checked,
@@ -1201,12 +1600,20 @@ $('save-settings').addEventListener('click', async () => {
     }
     const key = $('api-key').value.trim();
     if (key) payload.modelApiKey = key;
+    lastSentSettings.clear();
+    for (const id of SETTINGS_FIELD_IDS) {
+      const input = $(id);
+      if (input) lastSentSettings.set(id, { value: input.value, checked: Boolean(input.checked) });
+    }
     const data = await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
     $('api-key').value = '';
     $('settings-message').textContent = data.message || '已儲存。';
     renderState(data.state, { sync: true, saved: true });
+    // Block any poll that was already in flight when the save finished,
+    // including polls started while the save request was pending.
+    stateResponseFloor = Math.max(stateResponseFloor, stateRequestSequence);
   } catch (error) {
-    $('settings-message').textContent = '儲存失敗：' + error.message;
+    $('settings-message').textContent = safeErrorText(error, '儲存失敗');
   } finally {
     button.disabled = false;
   }
@@ -1217,10 +1624,10 @@ $('wake-button').addEventListener('click', async () => {
   button.disabled = true;
   try {
     const data = await api('/api/wake', { method: 'POST', body: '{}' });
-    $('chat-error').textContent = data.message || '';
+    showNotice($('chat-error'), data);
     renderState(data.state, { sync: false });
   } catch (error) {
-    $('chat-error').textContent = '無法叫醒：' + error.message;
+    $('chat-error').textContent = safeErrorText(error, '無法叫醒');
   } finally {
     button.disabled = false;
   }
@@ -1238,10 +1645,10 @@ $('chat-form').addEventListener('submit', async (event) => {
   try {
     const data = await api('/api/chat', { method: 'POST', body: JSON.stringify({ text }) });
     input.value = '';
-    if (data.notice) $('chat-error').textContent = data.notice;
-    renderState(data.state, { sync: false });
+    showNotice($('chat-error'), data);
+    renderState(data.state, { sync: false, chat: true });
   } catch (error) {
-    $('chat-error').textContent = '送出失敗：' + error.message;
+    $('chat-error').textContent = safeErrorText(error, '送出失敗');
   } finally {
     busy = false;
     $('send-button').disabled = false;
@@ -1280,7 +1687,7 @@ $('appointment-form').addEventListener('submit', async (event) => {
     $('appointment-note').value = '';
     renderState(data.state, { sync: false });
   } catch (error) {
-    $('appointment-message').textContent = '預約失敗：' + error.message;
+    $('appointment-message').textContent = safeErrorText(error, '預約失敗');
   }
 });
 

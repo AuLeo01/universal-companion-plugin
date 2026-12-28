@@ -418,18 +418,143 @@ function validateHeaders(headers) {
   return validated;
 }
 
+// Shared redaction for platform error excerpts and self-test details.
+// Masks caller-supplied credential values (raw and URL-encoded), common
+// key=value / JSON / URL-encoded secret fields, Authorization and x-api-key
+// style headers, and well-known token shapes. It intentionally leaves
+// ordinary text such as "Invalid API key" alone when no value or recognized
+// token is present.
+const REDACT_KEY_NAMES = '(?:(?:[A-Za-z0-9]+-)*x-(?:goog-)?)?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|client[_-]?id|password|secret|token|key)';
+const REDACT_KEY_VALUE = new RegExp(
+  String.raw`((?<![A-Za-z0-9_-])(?:%22)?["']?(?:${REDACT_KEY_NAMES})["']?(?:%22)?\s*(?:=|%3D|:|%3A)\s*)(?:%22[^%\s]*?%22|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&]+)`,
+  'gi',
+);
+const REDACT_ESCAPED_JSON_KEY_VALUE = new RegExp(
+  String.raw`(\\+["'](?:${REDACT_KEY_NAMES})\\+["']\s*:\s*)(?<!\\)(\\+["'])((?:\\.|[^\\])*?)(?<!\\)\2(?=\s*(?:[,}\]]|$))`,
+  'gi',
+);
+// Compatibility fallback retained from the previous round: a value ending in
+// a literal backslash can miss the backreference rule above. This is the same
+// existing escaped-JSON rule, not a new shape scan.
+const REDACT_ESCAPED_JSON_KEY_VALUE_FALLBACK = new RegExp(
+  String.raw`(\\+["'](?:${REDACT_KEY_NAMES})\\+["']\s*:\s*)(\\+["'])((?:\\.|[^\\])*?)(\\+["'])(?=\s*(?:[,}\]]|$))`,
+  'gi',
+);
+const REDACT_TOKEN_SHAPES = [
+  /\bAIza[0-9A-Za-z_-]{16,}\b/g,
+  /\bya29\.[0-9A-Za-z._-]{8,}\b/g,
+  /\bEAA[A-Za-z0-9._-]{10,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
+  /\bxox[a-z]-[A-Za-z0-9-]{8,}\b/gi,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+];
+
+export function redactSecrets(value, secrets = [], { maxLength = null } = {}) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  let text = String(value)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return null;
+  const values = new Set();
+  const addValue = (value) => {
+    if (typeof value !== 'string' || value.length < 4) return;
+    values.add(value);
+    try {
+      values.add(encodeURIComponent(value));
+    } catch { /* ignore values that cannot be URI-encoded */ }
+  };
+  for (const secret of Array.isArray(secrets) ? secrets : []) {
+    if (typeof secret !== 'string') continue;
+    const trimmed = secret.trim();
+    if (trimmed.length < 4) continue;
+    for (const value of trimmed === secret ? [trimmed] : [trimmed, secret]) {
+      addValue(value);
+      // Platform messages may embed JSON once or twice escaped, so a
+      // credential containing quotes or backslashes can appear escaped.
+      let escaped = value;
+      for (let level = 0; level < 2; level += 1) {
+        try {
+          escaped = JSON.stringify(escaped).slice(1, -1);
+        } catch { break; }
+        if (escaped && escaped !== value) addValue(escaped);
+        const singleQuoted = escaped.replace(/'/g, "\\'");
+        if (singleQuoted !== escaped) addValue(singleQuoted);
+      }
+    }
+  }
+  for (const secret of [...values].sort((a, b) => b.length - a.length)) {
+    if (secret && text.includes(secret)) text = text.split(secret).join('[redacted]');
+  }
+  text = text
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+    // Platform messages sometimes embed JSON with escaped quotes, such as
+    // {\"refresh_token\":\"...\"}. Redact only those key/value fragments so
+    // ordinary backslashes elsewhere in the excerpt keep their exact text.
+    .replace(REDACT_ESCAPED_JSON_KEY_VALUE,
+      (match, prefix, open) => `${prefix}${open}[redacted]${open}`)
+    .replace(REDACT_ESCAPED_JSON_KEY_VALUE_FALLBACK,
+      (match, prefix, open, _value, close) => `${prefix}${open}[redacted]${close}`)
+    .replace(REDACT_KEY_VALUE, '$1[redacted]');
+  for (const pattern of REDACT_TOKEN_SHAPES) text = text.replace(pattern, '[redacted]');
+  if (Number.isInteger(maxLength) && maxLength > 0 && text.length > maxLength) {
+    text = `${text.slice(0, maxLength)}…`;
+  }
+  return text;
+}
+
+function cleanErrorText(value, maxLength = 500) {
+  return redactSecrets(value, [], { maxLength });
+}
+
+// Extract only the small, known error fields platforms return, so a host can
+// show a plain-language reason without persisting arbitrary response bodies.
+export function extractPlatformError(value, status = null) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const error = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+    ? value.error : null;
+  const first = Array.isArray(value.errors) && value.errors.length > 0
+    && value.errors[0] && typeof value.errors[0] === 'object' ? value.errors[0] : null;
+  const detail = error ?? first ?? {};
+  const pick = (...values) => {
+    for (const item of values) {
+      if (item === null || item === undefined) continue;
+      if (typeof item === 'string' || typeof item === 'number') {
+        const cleaned = cleanErrorText(item);
+        if (cleaned) return cleaned;
+      }
+    }
+    return null;
+  };
+  const code = pick(detail.code, detail.status, error?.status);
+  const reason = pick(detail.reason, detail.type, first?.type, value.type);
+  const message = pick(
+    detail.message, error?.message, first?.message, value.detail, value.error_description, value.message);
+  const title = pick(detail.title, first?.title, value.title);
+  if (!code && !reason && !message && !title) return null;
+  return Object.freeze({
+    status: Number.isInteger(status) ? status : null,
+    code,
+    reason,
+    message,
+    title,
+  });
+}
+
 export class TransportError extends Error {
   // kind: 'http' (platform answered; status set), 'timeout', 'network',
   // 'invalid-response' (response-stage failure), or 'local-refusal'
   // (pre-dispatch refusal; nothing was sent). Write callers use this to tell a definite rejection
   // (4xx) from an uncertain outcome (timeout/network/5xx/bad body), which
   // must be recorded as unknown and never auto-retried.
-  constructor(message, { kind, status = null, retryAfterMs = null } = {}) {
+  constructor(message, { kind, status = null, retryAfterMs = null, platformError = null } = {}) {
     super(message);
     this.name = 'TransportError';
     this.kind = kind;
     this.status = status;
     this.retryAfterMs = retryAfterMs;
+    this.platformError = platformError;
   }
 }
 
@@ -522,9 +647,22 @@ export async function fetchJsonWithMethod(url, {
       }
       if (!response.ok) {
         const retryAfterMs = parseRetryAfterMs(response);
-        await cancelBody(response);
+        let platformError = null;
+        try {
+          const text = await readLimitedText(
+            response, Math.min(maxResponseBytes, 16_384), controller.signal);
+          if (text.trim() !== '') {
+            try {
+              platformError = extractPlatformError(JSON.parse(text), response.status);
+            } catch {
+              platformError = null;
+            }
+          }
+        } catch {
+          await cancelBody(response);
+        }
         throw new TransportError(`request failed: HTTP ${response.status}`, {
-          kind: 'http', status: response.status, retryAfterMs,
+          kind: 'http', status: response.status, retryAfterMs, platformError,
         });
       }
       // Some official write endpoints (for example YouTube videos.rate)

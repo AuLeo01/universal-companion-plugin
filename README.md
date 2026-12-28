@@ -30,6 +30,14 @@
 - **發文互動**：X、Facebook 粉專、Instagram 商業帳號、Threads、
   YouTube 都能發文、回覆、按讚，走官方 API。
 - **額度用完會睡覺**：先跟你說一聲再睡，不假裝回覆，醒來報平安。
+- **連線自檢與費用透明**：設定頁一鍵測平台連線（只讀不發文，
+  X 自檢上限 US$0.010）；自檢、窗台、設定、聊天／叫醒與聊天紀錄的錯誤
+  都由同一個共用錯誤模組輸出，只顯示白話分類（憑據錯誤／權限不足／
+  額度用完／網路問題／其他問題）與下一步建議，不顯示平台或模型原始錯誤，
+  並固定附上提醒「⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。」；
+  正常互動（聊天回覆、主動聯繫、分享留言、醒來報平安）不附提醒；
+  本機紀錄只存分類、時間、平台與發生畫面（自檢／窗台／設定／聊天／叫醒／聊天紀錄）四欄；
+  發文前顯示預估、發文後記實際用量，草稿與窗台分開標示。
 - **人設自己捏**：個性、作息、興趣、地雷話題，看
   [人設模板](docs/persona/README.md)。
 
@@ -75,8 +83,8 @@ cookie logins, no scraping.
 
 ### Quick start
 
-1. Open the [beginner guide](INSTALL-ME-FIRST_zh-TW.md) (Traditional
-   Chinese) and download the launcher for your system.
+1. Open the [beginner guide](INSTALL-ME-FIRST_en.md) (English;
+   [Traditional Chinese](INSTALL-ME-FIRST_zh-TW.md) also available) and download the launcher for your system.
 2. Double-click it and follow the questions (keys and persona can
    wait until later).
 3. When install finishes, a local web page opens. Pick a model and
@@ -103,11 +111,22 @@ required.
   official APIs.
 - **Sleeps when out of quota**: says goodnight first, never fakes a
   reply, checks in when it wakes.
+- **Connection self-test and cost transparency**: one-click platform
+  checks in settings (read-only, no posts; X self-test capped at
+  US$0.010). Self-test, windowsill, settings, chat/wake, and chat-log
+  errors all use one shared error module: they show only a plain-language
+  category (憑據錯誤／權限不足／額度用完／網路問題／其他問題) and next-step
+  advice, never the platform's or model's raw error, plus the fixed reminder
+  「⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。」;
+  normal interactions (chat replies, proactive contacts, shared notes, wake
+  check-ins) carry no reminder. Local records keep only four fields:
+  category, time, platform, and surface (自檢／窗台／設定／聊天／叫醒／聊天紀錄).
+  Estimated and actual post costs are shown separately on drafts and the windowsill.
 - **Your persona**: personality, schedule, interests, and off-limit
   topics — see the [persona templates](docs/persona/README.md).
 
 Details and every adjustable value live in the
-[beginner guide](INSTALL-ME-FIRST_zh-TW.md) and the
+[beginner guide](INSTALL-ME-FIRST_en.md) and the
 [persona / life-loop docs](docs/persona/README.md), not crammed here.
 
 ### Getting platform API access

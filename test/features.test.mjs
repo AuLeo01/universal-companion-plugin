@@ -168,7 +168,8 @@ test('open breaker refuses reads and degrades auto writes to pending', async () 
   const held = await c.writes.submit(
     { platform: 'facebook', action: 'post', accountId: '123', text: 'three' });
   assert.equal(held.status, 'pending');
-  assert.match(held.error, /circuit breaker open/);
+  assert.equal(held.error, '其他問題');
+  assert.doesNotMatch(held.error, /circuit breaker/);
   assert.equal(calls, 2);
   // Reads for the same platform are refused too.
   await assert.rejects(() => c.meta.getFacebookPage('123'), /circuit breaker open/);

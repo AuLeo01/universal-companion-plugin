@@ -550,7 +550,8 @@ test('R2 host pre-dispatch guard holds a draft as pending and sends nothing when
   assert.equal(draft.status, 'pending');
   const held = await c.writes.confirm(draft.id);
   assert.equal(held.status, 'pending');
-  assert.match(held.error, /sleeping/);
+  assert.equal(held.error, '其他問題');
+  assert.doesNotMatch(held.error, /sleeping|blocked/);
   assert.equal(calls, 0);
   allowed = true;
   const sent = await c.writes.confirm(draft.id);
@@ -580,7 +581,8 @@ test('R2 a refusal after the asynchronous image URL check keeps the draft pendin
   assert.equal(draft.status, 'pending');
   const held = await c.writes.confirm(draft.id);
   assert.equal(held.status, 'pending');
-  assert.match(held.error, /sleeping/);
+  assert.equal(held.error, '其他問題');
+  assert.doesNotMatch(held.error, /sleeping|blocked/);
   assert.equal(calls, 0);
 });
 
@@ -597,9 +599,218 @@ test('Z2 factory passes the host guard into X dispatch and a late refusal keeps 
   assert.equal(draft.status, 'pending');
   const held = await c.writes.confirm(draft.id);
   assert.equal(held.status, 'pending');
-  assert.match(held.error, /host guard/);
+  assert.equal(held.error, '其他問題');
+  assert.doesNotMatch(held.error, /host guard|blocked/);
   assert.equal(fetches, 0);
   assert.equal(c.x.spentUsd, 0);
   assert.equal(c.x.reservedUsd, 0);
   assert.equal(guardCalls, 2);
+});
+
+test('billing: estimate and actual usage stay separate for pending, sent, and refused writes', async () => {
+  const { actualUsageFor } = await import('../src/writes.mjs');
+  assert.equal(actualUsageFor(null), null);
+  const estimate = { kind: 'x-usd', amount: 0.015, note: 'estimated' };
+  assert.deepEqual(actualUsageFor(estimate), {
+    kind: 'x-usd', amount: 0, source: 'not-dispatched',
+    note: 'not dispatched; no usage counted',
+  });
+  assert.equal(actualUsageFor(estimate, { dispatched: true }).source, 'local-ledger');
+  assert.equal(actualUsageFor(estimate, { dispatched: true }).amount, 0.015);
+  assert.equal(actualUsageFor(estimate, { dispatched: true, uncertain: true }).source, 'unknown');
+  assert.equal(actualUsageFor({ kind: 'none', amount: 0 }, { dispatched: true }).source,
+    'platform-not-reported');
+
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    if (calls === 1) return jsonResponse({ data: { id: 'tweet-1' } });
+    if (calls === 2) return jsonResponse({ id: '123_1' });
+    throw new TypeError('fetch failed');
+  };
+  const c = companion({
+    fetchImpl,
+    config: {
+      write: { enabled: true, mode: 'pending' },
+      x: { enabled: true, dailyBudgetUsd: 1, ownedReadsOnly: false },
+    },
+    credentials: { xBearerToken: 'x-billing-token' },
+  });
+  // Pending X post: estimate stored, actual usage is zero until dispatched.
+  const pending = await c.writes.submit({ platform: 'x', action: 'post', text: 'hello billing' });
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.costEstimate.kind, 'x-usd');
+  assert.equal(pending.costEstimate.amount, 0.015);
+  assert.equal(pending.actualUsage.amount, 0);
+  assert.equal(pending.actualUsage.source, 'not-dispatched');
+  const sent = await c.writes.confirm(pending.id);
+  assert.equal(sent.status, 'sent');
+  assert.equal(sent.costEstimate.amount, 0.015);
+  assert.equal(sent.actualUsage.amount, 0.015);
+  assert.equal(sent.actualUsage.source, 'local-ledger');
+  assert.match(sent.actualUsage.note, /platform did not report/);
+
+  // Meta has no local quota ledger: dispatched writes are marked not reported.
+  const meta = await c.writes.submit(
+    { platform: 'facebook', action: 'post', accountId: '123', text: 'meta billing' });
+  await c.writes.confirm(meta.id);
+  const sentMeta = c.writes.get(meta.id);
+  assert.equal(sentMeta.costEstimate.kind, 'none');
+  assert.equal(sentMeta.costEstimate.amount, 0);
+  assert.equal(sentMeta.actualUsage.kind, 'none');
+  assert.equal(sentMeta.actualUsage.amount, 0);
+  assert.equal(sentMeta.actualUsage.source, 'platform-not-reported');
+
+  // A network failure after dispatch is uncertain: estimate is not presented as fact.
+  const unknown = await c.writes.submit({ platform: 'x', action: 'post', text: 'maybe billing' });
+  await c.writes.confirm(unknown.id);
+  const uncertain = c.writes.get(unknown.id);
+  assert.equal(uncertain.status, 'unknown');
+  assert.equal(uncertain.actualUsage.source, 'unknown');
+  assert.equal(uncertain.actualUsage.amount, 0.015);
+
+  // A local refusal before dispatch counts no usage at all.
+  const refused = companion({
+    fetchImpl: async () => { throw new Error('must not fetch'); },
+    config: {
+      write: { enabled: true, mode: 'auto' },
+      x: { enabled: true, dailyBudgetUsd: 0.005, ownedReadsOnly: false },
+    },
+    credentials: { xBearerToken: 'x-refused-token' },
+  });
+  const refusedRecord = await refused.writes.submit({ platform: 'x', action: 'post', text: 'too costly' });
+  assert.equal(refusedRecord.status, 'failed');
+  assert.equal(refusedRecord.actualUsage.amount, 0);
+  assert.equal(refusedRecord.actualUsage.source, 'not-dispatched');
+});
+
+test('billing: X OAuth refresh failure before dispatch counts no usage and matches the adapter ledger', async () => {
+  const c = companion({
+    fetchImpl: async () => jsonResponse({}),
+    config: { x: { enabled: true, dailyBudgetUsd: 1, ownedReadsOnly: false } },
+    credentials: {
+      xClientId: 'b-ref-c',
+      xClientSecret: 'b-ref-s',
+      xRefreshToken: 'b-ref-t',
+    },
+  });
+  const record = await c.writes.submit({
+    platform: 'x', action: 'post', text: 'refresh failure billing',
+  });
+  const result = await c.writes.confirm(record.id);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.actualUsage.amount, 0);
+  assert.equal(result.actualUsage.source, 'not-dispatched');
+  assert.equal(c.x.spentUsd, 0);
+  assert.equal(c.x.reservedUsd, 0);
+});
+
+test('billing: X OAuth refresh HTTP 401 invalid_grant and timeout are failed with zero usage and no secret leak', async () => {
+  const cases = [
+    {
+      label: 'http401',
+      fetchImpl: async () => jsonResponse({
+        error: 'invalid_grant',
+        error_description: 'refresh rejected for b-401-r',
+      }, 401),
+      config: { x: { enabled: true, dailyBudgetUsd: 1, ownedReadsOnly: false } },
+      credentials: {
+        xClientId: 'b-401-c', xClientSecret: 'b-401-s', xRefreshToken: 'b-401-r',
+      },
+    },
+    {
+      label: 'timeout',
+      fetchImpl: () => new Promise(() => {}),
+      config: {
+        network: { timeoutMs: 5 },
+        x: { enabled: true, dailyBudgetUsd: 1, ownedReadsOnly: false },
+      },
+      credentials: {
+        xClientId: 'b-to-c', xClientSecret: 'b-to-s', xRefreshToken: 'b-to-r',
+      },
+    },
+  ];
+  for (const item of cases) {
+    const c = companion({
+      fetchImpl: item.fetchImpl,
+      config: item.config,
+      credentials: item.credentials,
+    });
+    const record = await c.writes.submit({
+      platform: 'x', action: 'post', text: `refresh failure ${item.label}`,
+    });
+    const result = await c.writes.confirm(record.id);
+    assert.equal(result.status, 'failed', item.label);
+    assert.equal(result.actualUsage.amount, 0, item.label);
+    assert.equal(result.actualUsage.source, 'not-dispatched', item.label);
+    assert.equal(c.x.spentUsd, 0, item.label);
+    assert.equal(c.x.reservedUsd, 0, item.label);
+    const serialized = JSON.stringify(result);
+    for (const secret of Object.values(item.credentials)) {
+      assert.equal(serialized.includes(secret), false, `${item.label} leaked a credential`);
+    }
+  }
+});
+
+test('billing: journal validates cost fields, restores old records, and marks crash as uncertain', () => {
+  const journal = new WriteJournal({ safetyGate: new SafetyGate() });
+  const record = journal.create({
+    platform: 'x', action: 'post', text: 'hello', targetId: null, accountId: null, imageUrl: null,
+  }, { costEstimate: { kind: 'x-usd', amount: 0.015, note: 'preview' } });
+  assert.equal(record.costEstimate.amount, 0.015);
+  assert.equal(record.actualUsage.source, 'not-dispatched');
+  assert.throws(
+    () => journal.create({
+      platform: 'x', action: 'post', text: 'hello', targetId: null, accountId: null, imageUrl: null,
+    }, { costEstimate: { kind: 'x-usd', amount: -1 } }),
+    /non-negative/);
+  assert.throws(
+    () => journal.update(record.id, { actualUsage: { kind: 'x-usd', amount: 0.015, source: 'made-up' } }),
+    /source is invalid/);
+  assert.throws(
+    () => journal.update(record.id, { actualUsage: { kind: 'x-usd', amount: 0.015, source: 'local-ledger', extra: true } }),
+    /unknown actualUsage key/);
+  assert.throws(
+    () => journal.update(record.id, { costEstimate: { kind: 'x-usd', amount: 1 } }),
+    /not patchable/);
+  const updated = journal.update(record.id, {
+    actualUsage: { kind: 'x-usd', amount: 0.015, source: 'local-ledger', note: 'ledger' },
+  });
+  assert.equal(updated.actualUsage.source, 'local-ledger');
+  const snapshot = journal.snapshot();
+  const restored = new WriteJournal({ safetyGate: new SafetyGate() });
+  restored.restore(snapshot);
+  assert.equal(restored.get(record.id).costEstimate.amount, 0.015);
+  assert.equal(restored.get(record.id).actualUsage.source, 'local-ledger');
+
+  // Old state without the new fields restores as null instead of failing.
+  const legacy = new WriteJournal({ safetyGate: new SafetyGate() });
+  legacy.restore({
+    records: [{
+      id: 'write-legacy', platform: 'x', action: 'post', text: 'hi',
+      targetId: null, accountId: null, imageUrl: null, status: 'sent',
+      remoteId: '1', containerId: null, error: null, verification: null,
+      createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z',
+    }],
+  });
+  assert.equal(legacy.get('write-legacy').costEstimate, null);
+  assert.equal(legacy.get('write-legacy').actualUsage, null);
+
+  // Crash while dispatching keeps the estimate but labels actual usage unknown.
+  const crashed = new WriteJournal({ safetyGate: new SafetyGate() });
+  crashed.restore({
+    records: [{
+      id: 'write-crash-bill', platform: 'x', action: 'post', text: 'hi',
+      targetId: null, accountId: null, imageUrl: null, status: 'dispatching',
+      remoteId: null, containerId: null, error: null, verification: null,
+      costEstimate: { kind: 'x-usd', amount: 0.015, note: null },
+      actualUsage: { kind: 'x-usd', amount: 0, source: 'not-dispatched', note: null },
+      createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z',
+    }],
+  });
+  const crashRecord = crashed.get('write-crash-bill');
+  assert.equal(crashRecord.status, 'unknown');
+  assert.equal(crashRecord.costEstimate.amount, 0.015);
+  assert.equal(crashRecord.actualUsage.source, 'unknown');
+  assert.equal(crashRecord.actualUsage.amount, 0.015);
 });

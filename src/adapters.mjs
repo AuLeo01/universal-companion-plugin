@@ -292,6 +292,7 @@ export class YouTubeAdapter {
   }
   get dailyUnitLimit() { return this.#config.youtube.dailyUnitLimit; }
   get dailySearchLimit() { return this.#config.youtube.dailySearchLimit; }
+  get hasOAuth() { return Boolean(this.#oauth || this.#accessToken); }
 
   // Monotonic, matching FileQuotaStore: only a strictly newer Pacific
   // date resets the counters. A regressed date (clock rollback, stale
@@ -370,7 +371,6 @@ export class YouTubeAdapter {
   async #get(path, params, quota, { oauth = false } = {}) {
     this.#gate.authorize({ action: 'read' });
     return guarded(this.#breaker, async () => {
-      this.#spend(quota);
       const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
       for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
       const headers = {};
@@ -382,6 +382,9 @@ export class YouTubeAdapter {
         if (!this.#apiKey) throw new TypeError('apiKey is required for public YouTube reads');
         url.searchParams.set('key', this.#apiKey);
       }
+      // Charge quota only after credentials were resolved, immediately before
+      // the HTTP read is dispatched. A local config/OAuth failure costs nothing.
+      this.#spend(quota);
       return fetchJsonWithMethod(url, {
         fetchImpl: this.#fetchImpl,
         headers,
@@ -496,6 +499,12 @@ export class YouTubeAdapter {
     return this.#get('commentThreads', {
       part: 'snippet', videoId: value, maxResults: boundedCount(maxResults, 20, 100),
     }, { units: 1 });
+  }
+
+  // Public read probe used by the API-key-only connection self-test. One
+  // videos.list unit; never posts and does not require OAuth.
+  async checkPublicRead() {
+    return this.#get('videos', { part: 'snippet', chart: 'mostPopular', maxResults: 1 }, { units: 1 });
   }
 
   // OAuth reads: the authenticated user's channel and subscriptions, and
@@ -989,7 +998,18 @@ export class XAdapter {
           maxResponseBytes: this.#config.network.maxResponseBytes,
         });
       } catch (error) {
-        if (!dispatched && error?.kind === 'pre-dispatch-hold') reservation.cancel();
+        // Nothing reached the X endpoint before `dispatched` is set: local
+        // failures, host holds, and OAuth refresh failures (including HTTP
+        // 401 invalid_grant or a timeout on the token endpoint) must release
+        // the reservation. Mark the error so the write service records the
+        // outcome as failed / not-dispatched with zero actual usage instead
+        // of charging the local ledger for a write that never left the host.
+        if (!dispatched) {
+          reservation.cancel();
+          if (error && typeof error === 'object') {
+            try { error.notDispatched = true; } catch { /* keep original error if frozen */ }
+          }
+        }
         throw error;
       } finally {
         reservation.settle();

@@ -82,6 +82,122 @@ Meta context is kept in the host's `pendingMeta` map. A write whose result
 is `unknown` is recorded in the diary and never auto-resent; an open circuit
 breaker holds auto writes as pending instead of dropping them.
 
+## Connection self-test and billing transparency
+
+The local host settings page exposes a "連線自檢（不發文）" section with one
+button per platform. A self-test is a read-only probe through the same
+allowlisted adapters used by normal reads: it never posts, replies,
+comments, or likes, and it does not create a write-journal record. All
+user-facing error displays — self-test results, the windowsill, settings,
+chat/wake error notices, and system errors in the chat log — are produced
+by the same shared `src/safe-errors.mjs` module; the UI never shows the
+platform's or model's raw error message. A failed self-test shows only one
+of five plain-language categories — 憑據錯誤, 權限不足, 額度用完, 網路問題,
+or 其他問題 — with fixed next-step advice and the fixed reminder
+`⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`;
+normal interactions — chat replies, proactive contacts, shared notes, and
+wake check-ins — are not errors: their content is unchanged and no reminder
+is appended. A successful probe shows 連線成功. Local records (the write
+journal, windowsill and write records, host state files, local-host diary
+entries, chat-log system messages, and windowsill read-failure records)
+store only four fields for an error: category, time, platform, and surface
+(發生畫面), never the platform's or model's raw message. The surface is a
+plain-text label, not a screenshot or screen content, fixed to one of six
+values: 自檢, 窗台, 設定, 聊天, 叫醒, 聊天紀錄. All local records store the
+canonical four fields `errorCategory` / `errorAt` / `errorPlatform` /
+`errorSurface`: write journal records, local-host diary failure entries,
+windowsill read-failure records, host-state system errors, and chat-log
+system errors. Serialized JSON contains only those four fields. Journal read
+views keep a non-enumerable `error` getter and windowsill read views keep
+non-enumerable `readError` / `readErrorAt` / `readErrorSurface` getters for
+older callers; the getters are not serialized. Older saved shapes are
+migrated to the canonical four fields on load. Normal diary entries keep
+`{at, kind, text}`; failure entries use the four-field shape. In settings,
+pending drafts that carry an error and unknown drafts show the shared error
+block (category, next-step advice, and the fixed reminder) without raw
+platform text; unknown drafts keep their draft text and the
+never-auto-resend note. The existing
+`redactSecrets()` defense
+(Bearer/Basic tokens, query and key-name secrets including escaped JSON keys
+and quoted/escaped values, headers such as `x-api-key` / `x-goog-api-key`
+including hyphenated prefixes such as `proxy-x-api-key`, and configured
+credential values; ordinary text such as `x-request-id` stays intact) is
+not weakened, and no new shape-scanning rules were added.
+
+| Category | Meaning / examples | What the UI says |
+| --- | --- | --- |
+| `ok` | The probe read succeeded. | 連線成功 |
+| `credentials` | HTTP 401; OAuth `invalid_grant` / `invalid_token` / `invalid_client` / `unauthorized_client` / expired token; Graph code 190; HTTP 400 whose body mentions credential, token, OAuth, grant, auth, or key (for example YouTube `API key not valid`). | 憑據錯誤：請重新產生 API key／OAuth 授權或存取權杖。 |
+| `quota` | HTTP 402 or 429; `quotaExceeded` / `rateLimitExceeded` / `dailyLimitExceeded` / `usageLimitExceeded` / `insufficient_quota` / `resource_exhausted`; local refusal mentioning budget/quota/daily limit. | 額度用完：請等額度重置、調高每日預算或稍後再試。 |
+| `permission` | HTTP 403. | 權限不足：請確認憑據有讀取該帳號或內容的權限。 |
+| `network` | timeout/network error, `fetch failed`, `ECONN*`, `ENOTFOUND`, `EAI_AGAIN`, socket errors. | 網路問題：請檢查網路或防火牆後再試。 |
+| `config` | missing credential/adapter/account ID; local refusal without quota wording; OAuth identity mismatch (`ownUserId`, `no valid user id`, `identity does not match`); unsupported platform. A YouTube setup with only an API key is not a config error: the probe uses a public read. | 其他問題：請補上缺少的憑據、OAuth 授權、帳號 ID 或設定欄位。 |
+| `other` | any other HTTP or malformed-response failure. | 其他問題：請稍後再試；若持續失敗，請確認平台設定與憑據狀態。 |
+
+Every user-facing error message (including failed self-tests, chat/wake errors, and chat-log system errors) appends the fixed reminder
+`⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`
+
+Precedence in `classifySelfTestError`: network → local refusal (quota vs
+config) → 401/402 → 429/quota keywords → credential keywords (including
+Graph code 190) → 403 → 400 credential-like → other HTTP/invalid response
+→ missing/invalid config (including identity mismatch) → other.
+
+Platform probes:
+
+- YouTube: with OAuth configured, `getMyChannel()` (`channels.list` with
+  `mine=true`, 1 quota unit). With only an API key, the probe calls
+  `checkPublicRead()` (`videos.list` with `chart=mostPopular`, 1 quota
+  unit), so the key itself is tested; quota is charged only after
+  credentials resolve and immediately before the HTTP read, so a local
+  configuration failure costs no units.
+- X: `verifyOwnIdentity()` (`GET /2/users/me`). The probe is capped at
+  **US$0.010** (official user-lookup read price, estimate; not measured)
+  and occupies the X daily budget; X must be enabled with a positive daily
+  budget. It never posts.
+- Meta: reads basic objects for each configured account ID
+  (`facebookPageId`, `instagramAccountId`, `threadsAccountId`) via
+  `getFacebookPage`, `getInstagramProfessionalAccount`, and
+  `getThreadsProfile`; needs a credential and at least one account ID.
+  Meta reads have no local quota ledger.
+
+No real platform credential has been used to run these probes; tests use
+mocked transports only.
+
+### Estimated vs actual cost
+
+Each journal record keeps two separate fields:
+
+- `costEstimate`: written before dispatch,
+  `{ kind: 'x-usd' | 'youtube-units' | 'none', amount, note }`.
+  `writes.preview(draft)` and `{ dryRun: true }` show this estimate without
+  dispatching or recording anything.
+- `actualUsage`: written after dispatch settles,
+  `{ kind, amount, source: 'not-dispatched' | 'local-ledger' |
+  'platform-not-reported' | 'unknown', note }`.
+
+`actualUsageFor(estimate, { dispatched, uncertain })` never copies the
+estimate into actual usage before dispatch:
+
+- not dispatched (pending, held by the sleep guard, local refusal, or
+  failed before sending): `amount: 0`, `source: 'not-dispatched'`.
+- dispatched with `kind: 'none'` (Meta): `amount: 0`,
+  `source: 'platform-not-reported'`; there is no local Meta quota ledger.
+- dispatched X/YouTube: `amount` equals the local-ledger estimate and
+  `source: 'local-ledger'`, because the platforms do not report a
+  per-write bill to this host; if the outcome is uncertain (`unknown`, or
+  a `dispatching` record restored after a crash), `source: 'unknown'` and
+  the amount is marked as a local-ledger estimate only.
+
+The UI formats both fields separately as
+`費用：預估 …｜實際 …（來源）` on pending/unknown drafts and on the
+windowsill footprint (`windowsillDay().writes` / `writesTotal`). The
+estimate and actual amount are never merged into one number. In `auto`
+mode eligible writes dispatch without a pre-send confirmation screen; the
+estimate is still recorded in the write journal and shown on the windowsill
+footprint. The pre-send estimate view belongs to the pending / dry-run flow.
+Real billing has not been measured; actual X/YouTube figures are
+local-ledger estimates, not platform invoices.
+
 ## Surfaces
 
 | Platform | Actions | Official endpoint shape | Local accounting |
@@ -357,6 +473,50 @@ Unicode IDN 頂級網域（`example.公司`、`example.台灣`、`example.みん
 設定頁可調五項成本，五項都必須是 0.001–1000 美元）；YouTube
 寫入計入配額帳本（官方配額表估計 50 units），讀留言列表每次 1 unit
 且每次醒來有上限。兩者皆未以真實憑據實測，目前僅 mock 驗證。
+平台連線自檢在本地宿主設定頁「連線自檢（不發文）」，三顆按鈕各自只讀不寫、
+不建立 journal 紀錄。自檢結果、窗台足跡、設定頁、聊天／叫醒錯誤通知與聊天
+紀錄系統錯誤全部走 `src/safe-errors.mjs` 同一個共用錯誤模組輸出，不各畫面
+自寫一份，也不顯示平台或模型原始錯誤訊息；失敗時只顯示五類白話之一：憑據錯誤（401、OAuth invalid_grant／
+invalid_token、Graph 190、400 含憑據字樣）、權限不足（403）、額度用完（402／429、
+quota／rate limit、本機預算拒絕）、網路問題（逾時、fetch failed、ECONN*、
+EAI_AGAIN、socket）、其他問題（含設定不完整、缺憑據／帳號 ID、OAuth 身分不符
+與未預期回應），並附固定的下一步建議。每則失敗訊息固定附上提醒：
+`⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`
+正常互動（聊天回覆、主動聯繫、分享留言、醒來報平安）不算錯誤，內容不變且不附提醒。
+成功時顯示連線成功。本機紀錄（journal、writes 紀錄、狀態檔、local-host 日記、
+聊天紀錄系統訊息與窗台讀取失敗紀錄）對錯誤只存四欄：分類、時間、平台、發生畫面，
+不存平台或模型原始訊息；發生畫面是純文字標籤、不是截圖也不存畫面內容，固定六個值：
+自檢、窗台、設定、聊天、叫醒、聊天紀錄。本機紀錄一律以正規四欄
+`errorCategory`／`errorAt`／`errorPlatform`／`errorSurface` 儲存：journal、local-host
+日記失敗條目、窗台讀取失敗、狀態檔系統錯誤與聊天紀錄系統錯誤；序列化 JSON 只輸出
+這四欄。為相容舊呼叫端，journal 讀取檢視另有非枚舉的 `error` getter 回傳分類，
+窗台讀取檢視另有非枚舉的 `readError`／`readErrorAt`／`readErrorSurface` getter，
+這些 getter 不會被序列化。舊格式紀錄（journal 的 `error`、窗台的 `readError*`
+或自由文字錯誤）載入時遷移為正規四欄，舊自由文字錯誤正規化為其他問題。正常日記
+仍是 `{at, kind, text}`，只有失敗條目用四欄。設定頁的待確認草稿若有錯誤，以及
+結果不明的草稿，都用共用錯誤區塊顯示分類、下一步建議與固定提醒，不顯示平台原文；
+結果不明的草稿保留草稿文字與「永不自動重發，請先到平台人工核對」。既有
+`redactSecrets()` 遮罩規則保留（Bearer／Basic 權杖、查詢字串與
+鍵名密鑰含反斜線跳脫 JSON 鍵名與引號／跳脫值、`x-api-key`／`x-goog-api-key`
+（含 `proxy-x-api-key` 等連字號前綴）標頭、設定中填入的憑據值本身；一般文字如
+`x-request-id` 不誤遮），遮罩不弱化，也不新增形狀掃描規則。
+YouTube 有 OAuth 時自檢讀 `channels.list(mine=true)`（1 配額單位）；只有 API key 時
+改讀 `videos.list(chart=mostPopular)` 公開資料（1 配額單位），不再回報設定不完整；
+配額在憑據解析完成、實際送出讀取前才扣，設定失敗不扣配額。
+X 自檢讀 `GET /2/users/me`，費用上限 **US$0.010**、占用 X 每日預算且需每日預算
+大於 0；Meta 依已填的粉專／Instagram／Threads 帳號 ID 讀基本資料，無本機配額
+帳本。自檢不發文、不建立留言或按讚，也不會寫入發文 journal。以上全部只以 mock
+測試，尚未以真實憑據實測。
+發文費用透明：journal 紀錄把送出前預估 `costEstimate`（`{ kind: 'x-usd' | 'youtube-units' | 'none', amount, note }`）與送出後實際 `actualUsage`
+（`{ kind, amount, source, note }`）分開存放，不混寫。`writes.preview`／dry-run
+只顯示預估、不派送也不留紀錄；`auto` 模式不經送出前確認畫面直接派送，預估仍記在
+journal 並在窗台足跡可見，送出前預估畫面僅屬於 pending／dry-run 流程。未派送（pending、睡眠守門擋下、本機拒絕、送出前
+失敗）的實際用量是 0、來源 `not-dispatched`；Meta 派送成功來源
+`platform-not-reported`（沒有本機配額帳本）；X／YouTube 派送成功以本機帳本估算
+為實際量、來源 `local-ledger`，平台不回報單次費用，結果不明時來源 `unknown`
+並標示只是本機帳本估算。UI 在草稿與窗台足跡分開顯示「費用：預估 …｜實際 …
+（來源）」，窗台資料含 `writes`／`writesTotal`。尚未以真實帳單實測，X／YouTube
+的「實際」是本機帳本估算，不是平台帳單。
 X OAuth 的每日預算帳本以 `x-oauth-quota` 加 OAuth clientId 為穩定指紋，
 refresh token 輪替或宿主重啟後仍延續同一日花費與上限（`bdd123b` 曾用 `x`
 加 refresh token 的舊指紋且從未推送；若沿用該版本的本機舊狀態升級，第一次

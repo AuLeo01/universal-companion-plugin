@@ -90,6 +90,9 @@ Both JSON files share one envelope:
       "text": "...", "targetId": null, "accountId": "123", "imageUrl": null,
       "status": "pending", "remoteId": null, "containerId": null,
       "error": null, "verification": null,
+      "costEstimate": { "kind": "x-usd", "amount": 0.015, "note": "estimated before dispatch" },
+      "actualUsage": { "kind": "x-usd", "amount": 0, "source": "not-dispatched",
+        "note": "not dispatched; no usage counted" },
       "createdAt": "...", "updatedAt": "..." }
   ] },
   "circuitBreakers": {
@@ -120,6 +123,35 @@ Rules:
   IDs, never credentials. A record persisted as `dispatching` means the
   process stopped mid-request; on load it is restored as `unknown` and
   is never auto-resent (see `docs/write/platform-writes.md`).
+- Every local record's error fields store only four fields: category, time,
+  platform, and surface (發生畫面), never the platform's or model's raw
+  error message. The canonical field names are `errorCategory` (憑據錯誤,
+  權限不足, 額度用完, 網路問題, or 其他問題), `errorAt`, `errorPlatform`,
+  and `errorSurface`. The surface is a plain-text label, not a screenshot
+  or screen content, fixed to one of six values: 自檢, 窗台, 設定, 聊天,
+  叫醒, 聊天紀錄. Write journal records, local-host diary failure entries,
+  windowsill read-failure records, host-state system error messages, and
+  chat-log system errors (`role: 'system'`, empty `text`, kind `setup` or
+  `blocked`) all store these four canonical fields; serialized JSON contains
+  only them. For older callers, journal read views expose a non-enumerable
+  `error` getter returning the category, and windowsill read views expose
+  non-enumerable `readError` / `readErrorAt` / `readErrorSurface` getters;
+  these getters are not serialized. Normal diary entries keep
+  `{at, kind, text}`; only failure entries use the four-field shape. Older
+  saved shapes (journal `error`, windowsill `readError*`, or free-form error
+  text) are migrated to the canonical four fields on load or update, with
+  older free-form error text normalized to 其他問題, and missing surfaces
+  default to a safe label. All user-facing error displays use the shared
+  `src/safe-errors.mjs` output; normal interactions (chat replies,
+  proactive contacts, shared notes, wake check-ins) carry no reminder.
+- Each write record keeps `costEstimate` (what was predicted before
+  dispatch) and `actualUsage` (what can be said after settlement) as
+  separate fields; they are never merged. `actualUsage.source` is one of
+  `not-dispatched`, `local-ledger`, `platform-not-reported`, or `unknown`.
+  Records written before these fields existed load with both set to `null`;
+  a restored `dispatching` record with an estimate gets `actualUsage` with
+  `source: 'unknown'` and a local-ledger estimate only. Read-only platform
+  self-tests never create a write journal record.
 - Circuit breaker state persists so a restart does not clear an active
   cooldown. A half-open probe in flight at shutdown is not resumed.
 - Discovery `seen` keys are `platform:id` and normalized-title keys.
@@ -476,7 +508,23 @@ own data under `stateDir` in two separate subdirectories:
   手工竄改塞入的秘密或無來源內容會被拒絕，不會被信任。
 - **寫入與熔斷**：寫入紀錄只含過 SafetyGate 的文字與平台 ID，不含憑據；
   落盤為 `dispatching` 表示派送中程序中斷，載入時還原為 `unknown` 且永不
-  自動重發。熔斷狀態落盤，重啟不清除冷卻；半開探測不跨重啟續跑。
+  自動重發。寫入紀錄與本地宿主的日記、窗台讀取失敗、狀態檔系統錯誤訊息與
+  聊天紀錄系統錯誤，對錯誤只存四欄：分類、時間、平台、發生畫面，不存平台
+  或模型原始錯誤訊息。分類是白話標籤（憑據錯誤／權限不足／額度用完／網路
+  問題／其他問題）；發生畫面是純文字標籤、不是截圖也不存畫面內容，固定六
+  個值：自檢、窗台、設定、聊天、叫醒、聊天紀錄。所有本機紀錄都用正規四欄
+  `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`：journal、本地宿主
+  日記失敗條目、窗台讀取失敗、狀態檔系統錯誤與聊天紀錄系統錯誤
+  （`role: 'system'`、`text` 為空、kind 為 `setup` 或 `blocked`）；序列化 JSON
+  只輸出這四欄。為相容舊呼叫端，journal 讀取檢視另有非枚舉的 `error` getter
+  回傳分類，窗台讀取檢視另有非枚舉的 `readError`／`readErrorAt`／
+  `readErrorSurface` getter，這些 getter 不會被序列化。正常日記仍是
+  `{at, kind, text}`，只有失敗條目用四欄。舊格式（journal 的 `error`、窗台的
+  `readError*` 或自由文字錯誤）在載入或更新時遷移為正規四欄，舊自由文字錯誤
+  正規化為「其他問題」，缺少發生畫面時補上安全標籤。所有使用者錯誤
+  顯示走 `src/safe-errors.mjs` 共用輸出；正常互動（聊天回覆、主動聯繫、分享
+  留言、醒來報平安）不附提醒。熔斷狀態落盤，重啟不清除冷卻；半開探測不跨
+  重啟續跑。
   `writes`／`circuitBreakers`／`discovery` 為 0.2.0 在 schema v1 內新增
   欄位，0.1.0 舊檔缺欄位時以空紀錄／熔斷關閉／無歷史載入。
 - **自訂 quotaStore 介面**：宿主可傳入自訂 `quotaStore`；必須提供

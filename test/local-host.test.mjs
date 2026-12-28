@@ -10,8 +10,9 @@ import {
   writeLocalEnvironmentValue, writeLocalEnvironmentValues, writeLocalEnvironmentValuesQueued,
 } from '../src/local-host.mjs';
 import { DEFAULT_CONFIG } from '../src/config.mjs';
-import { buildFetchPlan } from '../src/life.mjs';
+import { buildFetchPlan, LifeLoop } from '../src/life.mjs';
 import { StateStore } from '../src/state.mjs';
+import { ERROR_REMINDER } from '../src/safe-errors.mjs';
 import { renderLocalHostHtml, safeInlineScriptJson } from '../src/local-host-ui.mjs';
 import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, SLEEP_REQUEST_LINES,
@@ -179,9 +180,15 @@ function makePageDom() {
   return { document, elements };
 }
 
-async function runPageScript(script, state) {
+async function runPageScript(script, state, { fetchExtra = null } = {}) {
   const dom = makePageDom();
-  const fetchStub = async (path) => {
+  const fetchCalls = [];
+  const fetchStub = async (path, options = {}) => {
+    fetchCalls.push({ path, options });
+    if (fetchExtra) {
+      const custom = await fetchExtra(path, options);
+      if (custom) return custom;
+    }
     if (path === '/api/state') return { ok: true, status: 200, json: async () => state };
     if (path.startsWith('/api/windowsill')) {
       const quiet = state.settings.life.proactive;
@@ -199,10 +206,12 @@ async function runPageScript(script, state) {
   };
   const page = new Function(
     'document', 'window', 'fetch', 'setInterval', 'Notification',
-    script + '\nreturn { syncQuietHoursFields, renderState, renderQuietHoursHint, quietFieldDirty };',
+    script + '\nreturn { syncSettings, syncQuietHoursFields, renderState, renderQuietHoursHint,'
+      + ' quietFieldDirty, settingsFieldDirty, lastSentSettings, shouldPreserveSettingsField,'
+      + ' clearSettingsFieldDirty, renderDrafts, renderMessages, renderWindowsill, formatCostPair, runSelfTest, refresh };',
   )(dom.document, {}, fetchStub, () => 0, undefined);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return { ...dom, page };
+  return { ...dom, page, fetchCalls };
 }
 
 const OFFICIAL_GUIDE_HOSTS = new Set([
@@ -1134,14 +1143,14 @@ test('stage-2 local host HTTP endpoints require the token and the page shows dis
   assert.ok(script);
   assert.doesNotThrow(() => new Function(script));
   assert.ok(html.includes('id="windowsill-quiet-hours"'));
-  assert.ok(script.includes('function syncQuietHoursFields(data, { saved = false } = {})'));
+  assert.ok(script.includes('function syncQuietHoursFields(data, { saved = false, poll = false, chat = false } = {})'));
   assert.ok(script.includes('quietFieldDirty'));
   assert.ok(script.includes("addEventListener('input'"));
   assert.ok(script.includes('document.activeElement === input'));
   assert.ok(script.includes('function renderQuietHoursHint(quietHours)'));
   assert.ok(script.includes('const overnight = String(start) > String(end);'));
   assert.ok(script.includes('renderQuietHoursHint(payload && payload.quietHours)'));
-  assert.ok(script.includes('syncQuietHoursFields(data, { saved });'));
+  assert.ok(script.includes('syncQuietHoursFields(data, { saved, poll, chat });'));
   const page = await runPageScript(script, quietPageState('22:30', '07:30'));
   const startField = page.document.getElementById('life-proactive-quiet-start');
   const endField = page.document.getElementById('life-proactive-quiet-end');
@@ -2881,5 +2890,1791 @@ test('a host cross-midnight wake window produces only one wake across calendar d
   const wakeMessagesAfterLater = host.snapshot().messages.filter((message) =>
     message.kind === 'wake-check-in' || message.kind === 'life-share').length;
   assert.equal(wakeMessagesAfterLater, wakeMessagesAfterFirst);
+  host.close();
+});
+
+function nodeText(node) {
+  if (!node) return '';
+  const own = node.textContent || '';
+  const children = (node.children || []).map(nodeText).join('');
+  return own + children;
+}
+
+test('host self-test runs read-only platform probes and reports plain-language success', async (t) => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    calls.push({ host: parsed.hostname, path: parsed.pathname, method: options.method || 'GET' });
+    if (parsed.hostname === 'www.googleapis.com' && parsed.pathname.endsWith('/channels')) {
+      return response({ items: [{ snippet: { title: 'Panda Channel' } }] });
+    }
+    if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/users/me') {
+      return response({ data: { id: '42' } });
+    }
+    if (parsed.hostname === 'graph.facebook.com' && parsed.pathname.endsWith('/12345')) {
+      return response({ id: '12345', name: 'Panda Page' });
+    }
+    return response({ error: { message: 'unexpected self-test request' } }, 500);
+  };
+  const { host } = makeHost(t, { fetchImpl });
+  await host.updateSettings({
+    credentials: {
+      youtubeApiKey: 'u-yt-selftest',
+      youtubeAccessToken: 'u-yt-access',
+      xBearerToken: 'u-x-selftest',
+      metaAccessToken: 'u-meta-selftest',
+    },
+    platforms: { xDailyBudgetUsd: 1, facebookPageId: '12345' },
+  });
+  const beforeWrites = host.companion.writeJournal.size;
+  const youtube = await host.selfTest('youtube');
+  assert.equal(youtube.result.ok, true);
+  assert.equal(youtube.result.category, 'ok');
+  assert.match(youtube.result.message, /Panda Channel/);
+  assert.match(youtube.result.costNote, /不發文/);
+  assert.equal(youtube.state.write.pendingDrafts.length, 0);
+
+  const x = await host.selfTest('x');
+  assert.equal(x.result.ok, true);
+  assert.match(x.result.message, /US\$0\.010/);
+  assert.match(x.result.message, /不發文/);
+  assert.equal(host.companion.x.spentUsd, 0.01);
+
+  const meta = await host.selfTest('meta');
+  assert.equal(meta.result.ok, true);
+  assert.match(meta.result.message, /Facebook 粉專/);
+  assert.match(meta.result.costNote, /不發文/);
+
+  assert.equal(calls.every((call) => call.method === 'GET'), true);
+  assert.equal(host.companion.writeJournal.size, beforeWrites);
+  await assert.rejects(() => host.selfTest('tiktok'), /不支援的自檢平台/);
+  assert.doesNotMatch(JSON.stringify([youtube, x, meta]), /u-yt-selftest|u-x-selftest|u-meta-selftest/);
+});
+
+test('host self-test classifies a bad credential without echoing the secret', async (t) => {
+  const fetchImpl = async () => response({
+    error: { code: 401, message: 'Invalid API key u-yt-bad' },
+  }, 401);
+  const { host } = makeHost(t, { fetchImpl });
+  await host.updateSettings({ credentials: { youtubeApiKey: 'u-yt-bad', youtubeAccessToken: 'u-yt-bad-access' } });
+  const result = await host.selfTest('youtube');
+  assert.equal(result.result.ok, false);
+  assert.equal(result.result.category, 'credentials');
+  assert.equal(result.result.title, '憑據錯誤');
+  assert.equal('detail' in result.result, false);
+  assert.equal(result.result.reminder, ERROR_REMINDER);
+  assert.match(result.result.message, /請重新產生/);
+  assert.doesNotMatch(JSON.stringify(result), /u-yt-bad|Invalid API key/);
+});
+test('host self-test redacts X bearer and Meta access token values echoed by platform errors', async (t) => {
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'api.x.com') {
+      return response({ title: 'Unauthorized', detail: 'Invalid token u-x-bad' }, 401);
+    }
+    if (parsed.hostname === 'graph.facebook.com') {
+      return response({ error: { message: 'Invalid OAuth access token u-meta-bad' } }, 401);
+    }
+    return response({ error: { message: 'unexpected' } }, 500);
+  };
+  const { host } = makeHost(t, { fetchImpl });
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-bad', metaAccessToken: 'u-meta-bad' },
+    platforms: { xDailyBudgetUsd: 1, facebookPageId: '12345' },
+  });
+  const x = await host.selfTest('x');
+  assert.equal(x.result.category, 'credentials');
+  assert.equal('detail' in x.result, false);
+  assert.equal(x.result.reminder, ERROR_REMINDER);
+  assert.doesNotMatch(JSON.stringify(x), /u-x-bad|Invalid token/);
+  const meta = await host.selfTest('meta');
+  assert.equal(meta.result.category, 'credentials');
+  assert.equal('detail' in meta.result, false);
+  assert.equal(meta.result.reminder, ERROR_REMINDER);
+  assert.doesNotMatch(JSON.stringify(meta), /u-meta-bad|Invalid OAuth/);
+});
+test('host self-test with only a YouTube API key probes the key and leaves the journal unchanged', async (t) => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    calls.push({ path: parsed.pathname, method: options.method || 'GET', query: parsed.searchParams });
+    return response({ items: [{ snippet: { title: 'Public Panda' } }] });
+  };
+  const { host } = makeHost(t, { fetchImpl });
+  await host.updateSettings({ credentials: { youtubeApiKey: 'u-yt-host-key' } });
+  const beforeJournal = host.companion.writeJournal.size;
+  const result = await host.selfTest('youtube');
+  assert.equal(result.result.ok, true);
+  assert.equal(result.result.category, 'ok');
+  assert.notEqual(result.result.title, '設定不完整');
+  assert.match(result.result.message, /公開影片/);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].path, /\/videos$/);
+  assert.equal(calls[0].query.get('chart'), 'mostPopular');
+  assert.equal(host.companion.youtube.unitsUsed, 1);
+  assert.equal(host.companion.writeJournal.size, beforeJournal);
+  assert.equal(result.state.write.pendingDrafts.length, 0);
+});
+
+test('local host HTTP self-test route requires the token and returns a result', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-local-host-'));
+  let server;
+  t.after(async () => {
+    try { await server?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'www.googleapis.com') {
+      return response({ items: [{ snippet: { title: 'HTTP Channel' } }] });
+    }
+    return response({ error: 'unexpected' }, 500);
+  };
+  server = await startLocalHost({
+    root: dir, stateDir: join(dir, 'state'), envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl, proactiveIntervalMs: 0, requestChance: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  const token = server.host.token;
+  const html = await (await fetch(`${base}/`)).text();
+  for (const id of ['self-test-youtube', 'self-test-x', 'self-test-meta', 'self-test-result']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  for (const id of [
+    'life-taste-base-score', 'life-taste-liked-keyword-bonus',
+    'life-taste-liked-keyword-max-matches', 'life-taste-liked-account-bonus',
+    'life-taste-topic-score-step', 'life-taste-topic-score-min', 'life-taste-topic-score-max',
+    'life-taste-share-desire-bonus-max', 'life-taste-mood-bonus-max',
+    'life-taste-freshness-bonus-max', 'life-taste-freshness-half-life-days',
+    'life-taste-response-mood-like', 'life-taste-response-mood-dislike',
+    'life-taste-response-mood-ignore', 'life-taste-response-topic-like',
+    'life-taste-response-topic-dislike', 'life-taste-response-topic-ignore',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  assert.ok(script.includes('async function runSelfTest(platform)'));
+  assert.ok(script.includes('self-test-result'));
+
+  const denied = await fetch(`${base}/api/self-test`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ platform: 'youtube' }),
+  });
+  assert.equal(denied.status, 403);
+  await server.host.updateSettings({ credentials: { youtubeApiKey: 'u-yt-http', youtubeAccessToken: 'test-token' } });
+  const ok = await fetch(`${base}/api/self-test`, {
+    method: 'POST',
+    headers: { 'x-ucp-token': token, 'content-type': 'application/json' },
+    body: JSON.stringify({ platform: 'youtube' }),
+  });
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.equal(body.result.ok, true);
+  assert.match(body.result.message, /HTTP Channel/);
+  assert.ok(body.state);
+});
+
+test('host taste weights are saved, validated, and applied to the life loop', async (t) => {
+  const { host } = makeHost(t);
+  const updated = await host.updateSettings({
+    life: {
+      taste: {
+        baseScore: 12,
+        likedKeywordBonus: 8,
+        likedKeywordMaxMatches: 5,
+        likedAccountBonus: 9,
+        topicScoreStep: 3,
+        topicScoreMin: -10,
+        topicScoreMax: 10,
+        shareDesireBonusMax: 7,
+        moodBonusMax: 4,
+        freshnessBonusMax: 6,
+        freshnessHalfLifeDays: 1.5,
+        responseMoodLike: 0.3,
+        responseMoodDislike: -0.4,
+        responseMoodIgnore: 0,
+        responseTopicLike: 2,
+        responseTopicDislike: -2,
+        responseTopicIgnore: -0.5,
+      },
+    },
+  });
+  assert.equal(updated.state.settings.life.taste.baseScore, 12);
+  assert.equal(updated.state.settings.life.taste.responseMoodLike, 0.3);
+  assert.equal(updated.state.settings.life.taste.freshnessHalfLifeDays, 1.5);
+  assert.equal(host.snapshot().settings.life.taste.likedKeywordMaxMatches, 5);
+  await assert.rejects(
+    () => host.updateSettings({ life: { taste: { baseScore: -1 } } }),
+    /口味基本分/);
+  await assert.rejects(
+    () => host.updateSettings({ life: { taste: { topicScoreMax: -1 } } }),
+    /主題分數上限/);
+  await assert.rejects(
+    () => host.updateSettings({ life: { taste: { responseMoodLike: 2 } } }),
+    /喜歡時心情變化/);
+  await assert.rejects(
+    () => host.updateSettings({ life: { taste: { unknownKey: 1 } } }),
+    /不支援的生活設定：taste.unknownKey/);
+  // The effective loop policy reflects the saved values.
+  const life = host.snapshot().life;
+  assert.equal(life.policy.taste.baseScore, 12);
+  assert.equal(life.policy.taste.responseMoodDelta.like, 0.3);
+});
+
+test('windowsill footprint includes write records with estimate and actual usage separated', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({
+    credentials: { metaAccessToken: 'test-token' },
+  });
+  const pending = await host.companion.writes.submit(
+    { platform: 'facebook', action: 'post', accountId: '123', text: 'footprint draft' });
+  assert.equal(pending.status, 'pending');
+  const payload = host.windowsillDay();
+  assert.equal(payload.writesTotal, 1);
+  assert.equal(payload.writes.length, 1);
+  assert.equal(payload.writes[0].id, pending.id);
+  assert.equal(payload.writes[0].costEstimate.kind, 'none');
+  assert.equal(payload.writes[0].actualUsage.source, 'not-dispatched');
+  assert.equal(payload.writes[0].actualUsage.amount, 0);
+  const snapshot = host.snapshot();
+  assert.equal(snapshot.write.pendingDrafts[0].costEstimate.kind, 'none');
+  assert.equal(snapshot.write.pendingDrafts[0].actualUsage.source, 'not-dispatched');
+});
+
+test('settings save race: newer edits win over a stale save response, including quiet hours', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ life: { share: { threshold: 60 } } });
+  const html = await (async () => {
+    const server = await startLocalHost({
+      root: join(tempDir(t), 'server'), stateDir: join(tempDir(t), 'state'),
+      envPath: join(tempDir(t), '.env'), personaPath: join(tempDir(t), 'missing.json'),
+      examplePersonaPath: join(tempDir(t), 'missing-example.json'),
+      fetchImpl: async () => localOk('好。'), proactiveIntervalMs: 0, requestChance: 0,
+    });
+    try {
+      return await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    } finally {
+      await server.close();
+    }
+  })();
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  state.settings.life.share = { threshold: 60, recordThreshold: 30, topicCooldownDays: 7 };
+  const page = await runPageScript(script, state);
+  const threshold = page.document.getElementById('life-share-threshold');
+  assert.equal(threshold.value, '60');
+  // User edits to 70 and presses save; the request snapshot is 70.
+  threshold.value = '70';
+  threshold.dispatch('input');
+  page.page.lastSentSettings.set('life-share-threshold', { value: '70', checked: false });
+  // While the request is in flight, the user changes it again to 80.
+  threshold.value = '80';
+  threshold.dispatch('input');
+  const stale = quietPageState('22:30', '07:30');
+  stale.settings.life.share = { threshold: 70, recordThreshold: 30, topicCooldownDays: 7 };
+  page.page.renderState(stale, { sync: true, saved: true });
+  assert.equal(threshold.value, '80');
+  assert.equal(page.page.settingsFieldDirty.has('life-share-threshold'), true);
+  // A later save whose response matches the last edit clears the dirty mark.
+  page.page.lastSentSettings.set('life-share-threshold', { value: '80', checked: false });
+  const fresh = quietPageState('22:30', '07:30');
+  fresh.settings.life.share = { threshold: 80, recordThreshold: 30, topicCooldownDays: 7 };
+  page.page.renderState(fresh, { sync: true, saved: true });
+  assert.equal(threshold.value, '80');
+  assert.equal(page.page.settingsFieldDirty.has('life-share-threshold'), false);
+
+  // Same rule for a quiet-hours field: a newer edit survives a stale response.
+  const start = page.document.getElementById('life-proactive-quiet-start');
+  start.value = '23:00';
+  start.dispatch('input');
+  page.page.lastSentSettings.set('life-proactive-quiet-start', { value: '23:00', checked: false });
+  start.value = '23:30';
+  start.dispatch('input');
+  const staleQuiet = quietPageState('23:00', '07:30');
+  page.page.renderState(staleQuiet, { sync: true, saved: true });
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), true);
+  page.page.lastSentSettings.set('life-proactive-quiet-start', { value: '23:30', checked: false });
+  const freshQuiet = quietPageState('23:30', '07:30');
+  page.page.renderState(freshQuiet, { sync: true, saved: true });
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  host.close();
+});
+
+test('UI renders self-test results and separates estimated from actual costs', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ credentials: { xBearerToken: 'u-x-ui' }, platforms: { xDailyBudgetUsd: 1 } });
+  const server = await startLocalHost({
+    root: join(tempDir(t), 'server2'), stateDir: join(tempDir(t), 'state2'),
+    envPath: join(tempDir(t), '.env2'), personaPath: join(tempDir(t), 'missing2.json'),
+    examplePersonaPath: join(tempDir(t), 'missing-example2.json'),
+    fetchImpl: async (url) => {
+      if (String(url).includes('/users/me')) return response({ data: { id: '42' } });
+      return localOk('好。');
+    },
+    proactiveIntervalMs: 0, requestChance: 0,
+  });
+  try {
+    const html = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+    const state = quietPageState('22:30', '07:30');
+    const page = await runPageScript(script, state, {
+      fetchExtra: async (path, options) => {
+        if (path === '/api/self-test') {
+          const body = JSON.parse(options.body);
+          return {
+            ok: true, status: 200,
+            json: async () => ({
+              result: {
+                platform: body.platform,
+                ok: true,
+                category: 'ok',
+                title: '連線成功',
+                message: 'X 連線成功：已確認授權帳號（ID 42）',
+                detail: null,
+                costNote: '本次費用上限 US$0.010，不發文。',
+              },
+              state,
+            }),
+          };
+        }
+        return null;
+      },
+    });
+    await page.page.runSelfTest('x');
+    const resultBox = page.document.getElementById('self-test-result');
+    assert.match(resultBox.textContent, /連線成功/);
+    assert.match(resultBox.textContent, /US\$0\.010/);
+    assert.match(resultBox.textContent, /不發文/);
+    const selfTestCall = page.fetchCalls.find((call) => call.path === '/api/self-test');
+    assert.ok(selfTestCall);
+    assert.equal(JSON.parse(selfTestCall.options.body).platform, 'x');
+
+    const pairPending = page.page.formatCostPair(
+      { kind: 'x-usd', amount: 0.015 },
+      { kind: 'x-usd', amount: 0, source: 'not-dispatched' });
+    assert.match(pairPending, /預估 US\$0\.015/);
+    assert.match(pairPending, /實際 US\$0\.000（尚未送出，未計費）/);
+    const pairSent = page.page.formatCostPair(
+      { kind: 'x-usd', amount: 0.015 },
+      { kind: 'x-usd', amount: 0.015, source: 'local-ledger' });
+    assert.match(pairSent, /預估 US\$0\.015/);
+    assert.match(pairSent, /實際 US\$0\.015（本機帳本估算，平台未回報）/);
+    assert.match(pairSent, /預估.*｜.*實際/);
+
+    page.page.renderDrafts({
+      pendingDrafts: [{
+        id: 'draft-1', platform: 'x', action: 'post', status: 'pending', text: 'hello',
+        costEstimate: { kind: 'x-usd', amount: 0.015 },
+        actualUsage: { kind: 'x-usd', amount: 0, source: 'not-dispatched' },
+      }],
+      unknownDrafts: [],
+    });
+    const draftsText = nodeText(page.document.getElementById('draft-list'));
+    assert.match(draftsText, /預估 US\$0\.015/);
+    assert.match(draftsText, /實際 US\$0\.000/);
+
+    page.page.renderWindowsill({
+      day: { date: '2026-01-01', seen: [], appointments: [], thoughts: [], diary: [] },
+      days: ['2026-01-01'],
+      quietHours: { start: '22:30', end: '07:30', timezone: 'Asia/Taipei' },
+      writes: [{
+        platform: 'x', action: 'post', status: 'sent', text: 'hello',
+        costEstimate: { kind: 'x-usd', amount: 0.015 },
+        actualUsage: { kind: 'x-usd', amount: 0.015, source: 'local-ledger' },
+      }],
+    });
+    const windowsillText = nodeText(page.document.getElementById('windowsill-view'));
+    assert.match(windowsillText, /寫入足跡（預估與實際分開）（1）/);
+    assert.match(windowsillText, /預估 US\$0\.015/);
+    assert.match(windowsillText, /實際 US\$0\.015（本機帳本估算，平台未回報）/);
+  } finally {
+    await server.close();
+    host.close();
+  }
+});
+
+test('UI ignores an older state poll that arrives after a successful settings save', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ life: { proactive: { quietStart: '22:30', quietEnd: '07:30' } } });
+  const server = await startLocalHost({
+    root: join(tempDir(t), 'server-race'), stateDir: join(tempDir(t), 'state-race'),
+    envPath: join(tempDir(t), '.env-race'), personaPath: join(tempDir(t), 'missing-race.json'),
+    examplePersonaPath: join(tempDir(t), 'missing-example-race.json'),
+    fetchImpl: async () => localOk('好。'), proactiveIntervalMs: 0, requestChance: 0,
+  });
+  let html;
+  try {
+    html = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+  } finally {
+    await server.close();
+  }
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const initial = host.snapshot();
+  const staleState = structuredClone(initial);
+  staleState.settings.life.proactive.quietStart = '22:30';
+  const savedState = structuredClone(initial);
+  savedState.settings.life.proactive.quietStart = '23:30';
+  let stateCalls = 0;
+  let resolvePoll;
+  let resolveSave;
+  const page = await runPageScript(script, initial, {
+    fetchExtra: async (path) => {
+      if (path === '/api/state') {
+        stateCalls += 1;
+        if (stateCalls === 1) return { ok: true, status: 200, json: async () => initial };
+        return new Promise((resolve) => { resolvePoll = resolve; });
+      }
+      if (path === '/api/settings') {
+        return new Promise((resolve) => { resolveSave = resolve; });
+      }
+      return null;
+    },
+  });
+  const start = page.document.getElementById('life-proactive-quiet-start');
+  assert.equal(start.value, '22:30');
+  start.value = '23:30';
+  start.dispatch('input');
+  const pollPromise = page.page.refresh(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolvePoll, 'background poll should reach /api/state');
+  page.document.getElementById('save-settings').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveSave, 'save should reach /api/settings');
+  resolveSave({ ok: true, status: 200, json: async () => ({ message: '已儲存。', state: savedState }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  resolvePoll({ ok: true, status: 200, json: async () => staleState });
+  await pollPromise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  host.close();
+});
+
+test('UI blocks a state poll started during save but accepts one started after the save response', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ life: { proactive: { quietStart: '22:30', quietEnd: '07:30' } } });
+  const server = await startLocalHost({
+    root: join(tempDir(t), 'server-poll-after-save'), stateDir: join(tempDir(t), 'state-poll-after-save'),
+    envPath: join(tempDir(t), '.env-poll-after-save'), personaPath: join(tempDir(t), 'missing-poll-after-save.json'),
+    examplePersonaPath: join(tempDir(t), 'missing-example-poll-after-save.json'),
+    fetchImpl: async () => localOk('好。'), proactiveIntervalMs: 0, requestChance: 0,
+  });
+  let html;
+  try {
+    html = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+  } finally {
+    await server.close();
+  }
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const initial = host.snapshot();
+  const staleState = structuredClone(initial);
+  const savedState = structuredClone(initial);
+  savedState.settings.life.proactive.quietStart = '23:30';
+  const laterState = structuredClone(initial);
+  laterState.settings.life.proactive.quietStart = '00:15';
+  let stateCalls = 0;
+  let resolveSave;
+  let resolvePoll;
+  let resolveLaterPoll;
+  const page = await runPageScript(script, initial, {
+    fetchExtra: async (path) => {
+      if (path === '/api/state') {
+        stateCalls += 1;
+        if (stateCalls === 1) return { ok: true, status: 200, json: async () => initial };
+        if (stateCalls === 2) return new Promise((resolve) => { resolvePoll = resolve; });
+        return new Promise((resolve) => { resolveLaterPoll = resolve; });
+      }
+      if (path === '/api/settings') return new Promise((resolve) => { resolveSave = resolve; });
+      return null;
+    },
+  });
+  const start = page.document.getElementById('life-proactive-quiet-start');
+  assert.equal(start.value, '22:30');
+  start.value = '23:30';
+  start.dispatch('input');
+  page.document.getElementById('save-settings').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveSave, 'save should reach /api/settings');
+  const pollPromise = page.page.refresh(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolvePoll, 'poll started during save should reach /api/state');
+  resolveSave({ ok: true, status: 200, json: async () => ({ message: '已儲存。', state: savedState }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  resolvePoll({ ok: true, status: 200, json: async () => staleState });
+  await pollPromise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  const laterPromise = page.page.refresh(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveLaterPoll, 'poll started after save should reach /api/state');
+  resolveLaterPoll({ ok: true, status: 200, json: async () => laterState });
+  await laterPromise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '00:15');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  host.close();
+});
+
+test('UI keeps saved quiet hours when a stale chat response ends with an old quiet-hours-updated message', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ life: { proactive: { quietStart: '22:30', quietEnd: '07:30' } } });
+  const server = await startLocalHost({
+    root: join(tempDir(t), 'server-stale-quiet-chat'), stateDir: join(tempDir(t), 'state-stale-quiet-chat'),
+    envPath: join(tempDir(t), '.env-stale-quiet-chat'), personaPath: join(tempDir(t), 'missing-stale-quiet-chat.json'),
+    examplePersonaPath: join(tempDir(t), 'missing-example-stale-quiet-chat.json'),
+    fetchImpl: async () => localOk('好。'), proactiveIntervalMs: 0, requestChance: 0,
+  });
+  let html;
+  try {
+    html = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+  } finally {
+    await server.close();
+  }
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const initial = host.snapshot();
+  const savedState = structuredClone(initial);
+  savedState.settings.life.proactive.quietStart = '23:30';
+  const staleChatState = structuredClone(initial);
+  staleChatState.messages = [
+    ...(initial.messages || []),
+    { role: 'companion', text: '安靜時段已改為 22:30–隔天07:30。', kind: 'quiet-hours-updated' },
+  ];
+  let resolveSave;
+  let resolveChat;
+  const page = await runPageScript(script, initial, {
+    fetchExtra: async (path) => {
+      if (path === '/api/settings') return new Promise((resolve) => { resolveSave = resolve; });
+      if (path === '/api/chat') return new Promise((resolve) => { resolveChat = resolve; });
+      return null;
+    },
+  });
+  const start = page.document.getElementById('life-proactive-quiet-start');
+  start.value = '23:30';
+  start.dispatch('input');
+  page.document.getElementById('save-settings').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveSave, 'save should reach /api/settings');
+  const chatInput = page.document.getElementById('chat-input');
+  chatInput.value = '嗨';
+  page.document.getElementById('chat-form').dispatch('submit');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveChat, 'chat should reach /api/chat');
+  resolveSave({ ok: true, status: 200, json: async () => ({ message: '已儲存。', state: savedState }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  resolveChat({ ok: true, status: 200, json: async () => ({ state: staleChatState }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  host.close();
+});
+
+test('UI renders a chat reply sent during save without overwriting the saved quiet hours', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ life: { proactive: { quietStart: '22:30', quietEnd: '07:30' } } });
+  const server = await startLocalHost({
+    root: join(tempDir(t), 'server-chat-race'), stateDir: join(tempDir(t), 'state-chat-race'),
+    envPath: join(tempDir(t), '.env-chat-race'), personaPath: join(tempDir(t), 'missing-chat-race.json'),
+    examplePersonaPath: join(tempDir(t), 'missing-example-chat-race.json'),
+    fetchImpl: async () => localOk('好。'), proactiveIntervalMs: 0, requestChance: 0,
+  });
+  let html;
+  try {
+    html = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+  } finally {
+    await server.close();
+  }
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const initial = host.snapshot();
+  const savedState = structuredClone(initial);
+  savedState.settings.life.proactive.quietStart = '23:30';
+  const chatState = structuredClone(initial);
+  chatState.messages = [
+    { role: 'user', text: '嗨', kind: 'chat' },
+    { role: 'companion', text: '哈囉，我在。', kind: 'chat' },
+  ];
+  let resolveSave;
+  let resolveChat;
+  const page = await runPageScript(script, initial, {
+    fetchExtra: async (path) => {
+      if (path === '/api/settings') return new Promise((resolve) => { resolveSave = resolve; });
+      if (path === '/api/chat') return new Promise((resolve) => { resolveChat = resolve; });
+      return null;
+    },
+  });
+  const start = page.document.getElementById('life-proactive-quiet-start');
+  const end = page.document.getElementById('life-proactive-quiet-end');
+  start.value = '23:30';
+  start.dispatch('input');
+  page.document.getElementById('save-settings').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveSave, 'save should reach /api/settings');
+  const chatInput = page.document.getElementById('chat-input');
+  chatInput.value = '嗨';
+  page.document.getElementById('chat-form').dispatch('submit');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveChat, 'chat should reach /api/chat');
+  resolveSave({ ok: true, status: 200, json: async () => ({ message: '已儲存。', state: savedState }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(start.value, '23:30');
+  assert.equal(end.value, '07:30');
+  resolveChat({ ok: true, status: 200, json: async () => ({ state: chatState }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(nodeText(page.document.getElementById('messages')), /哈囉，我在。/);
+  assert.equal(start.value, '23:30');
+  assert.equal(end.value, '07:30');
+  assert.equal(page.page.quietFieldDirty.has('life-proactive-quiet-start'), false);
+  host.close();
+});
+
+test('UI disables self-test buttons while a probe runs and reports the total writes count', async (t) => {
+  const { host } = makeHost(t);
+  const server = await startLocalHost({
+    root: join(tempDir(t), 'server-ui'), stateDir: join(tempDir(t), 'state-ui'),
+    envPath: join(tempDir(t), '.env-ui'), personaPath: join(tempDir(t), 'missing-ui.json'),
+    examplePersonaPath: join(tempDir(t), 'missing-example-ui.json'),
+    fetchImpl: async () => localOk('好。'), proactiveIntervalMs: 0, requestChance: 0,
+  });
+  let html;
+  try {
+    html = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+  } finally {
+    await server.close();
+  }
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  let resolveSelfTest;
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path) => {
+      if (path === '/api/self-test') {
+        return new Promise((resolve) => { resolveSelfTest = resolve; });
+      }
+      return null;
+    },
+  });
+  const buttons = ['self-test-youtube', 'self-test-x', 'self-test-meta']
+    .map((id) => page.document.getElementById(id));
+  const resultBox = page.document.getElementById('self-test-result');
+  const running = page.page.runSelfTest('x');
+  assert.equal(buttons.every((button) => button.disabled), true);
+  assert.match(resultBox.textContent, /自檢中/);
+  const before = page.fetchCalls.filter((call) => call.path === '/api/self-test').length;
+  await page.page.runSelfTest('meta');
+  assert.equal(page.fetchCalls.filter((call) => call.path === '/api/self-test').length, before);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(resolveSelfTest, 'self-test request should reach /api/self-test');
+  resolveSelfTest({
+    ok: true, status: 200,
+    json: async () => ({
+      result: { ok: true, category: 'ok', title: '連線成功', message: 'X 連線成功' },
+      state,
+    }),
+  });
+  await running;
+  assert.equal(buttons.every((button) => !button.disabled), true);
+  assert.match(resultBox.textContent, /連線成功/);
+
+  page.page.renderWindowsill({
+    day: { date: '2026-01-01', seen: [], appointments: [], thoughts: [], diary: [] },
+    days: ['2026-01-01'],
+    quietHours: { start: '22:30', end: '07:30', timezone: 'Asia/Taipei' },
+    writes: [{
+      platform: 'x', action: 'post', status: 'sent', text: 'hello',
+      costEstimate: { kind: 'x-usd', amount: 0.015 },
+      actualUsage: { kind: 'x-usd', amount: 0.015, source: 'local-ledger' },
+    }],
+    writesTotal: 250,
+  });
+  const windowsillText = nodeText(page.document.getElementById('windowsill-view'));
+  assert.match(windowsillText, /寫入足跡（預估與實際分開）（顯示 1 \/ 共 250 筆）/);
+  host.close();
+});
+
+test('UI self-test failure shows only the plain-language category, advice, and fixed reminder', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const raw = '401 Invalid API key raw-platform-secret';
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path) => {
+      if (path === '/api/self-test') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            result: {
+              platform: 'youtube',
+              ok: false,
+              category: 'credentials',
+              title: '憑據錯誤',
+              message: 'YouTube 憑據錯誤或已失效：請重新產生 API key／OAuth 授權。',
+              detail: raw,
+              reminder: ERROR_REMINDER,
+              costNote: '只讀取，不發文、不建立留言或按讚。',
+            },
+            state,
+          }),
+        };
+      }
+      return null;
+    },
+  });
+  await page.page.runSelfTest('youtube');
+  const text = page.document.getElementById('self-test-result').textContent;
+  assert.match(text, /憑據錯誤/);
+  assert.match(text, /請重新產生 API key/);
+  assert.ok(text.includes(ERROR_REMINDER));
+  assert.doesNotMatch(text, /raw-platform-secret|Invalid API key/);
+});
+
+test('UI windowsill errors show only safe categories and the fixed reminder', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const page = await runPageScript(script, state);
+  page.page.renderWindowsill({
+    day: {
+      date: '2026-01-01',
+      seen: [
+        { platform: 'youtube', title: '讀取失敗範例', readError: '憑據錯誤' },
+        { platform: 'x', title: '舊資料範例', readError: 'raw-platform-secret' },
+      ],
+      appointments: [],
+      thoughts: [],
+      diary: [],
+    },
+    days: ['2026-01-01'],
+    quietHours: { start: '22:30', end: '07:30', timezone: 'Asia/Taipei' },
+    writes: [
+      {
+        platform: 'x', action: 'post', status: 'failed', error: '其他問題',
+        costEstimate: null, actualUsage: null,
+      },
+      {
+        platform: 'meta', action: 'comment', status: 'failed', error: 'raw-platform-secret',
+        costEstimate: null, actualUsage: null,
+      },
+    ],
+  });
+  const text = nodeText(page.document.getElementById('windowsill-view'));
+  assert.match(text, /讀取失敗：憑據錯誤：請重新產生 API key/);
+  assert.match(text, /讀取失敗：其他問題：請稍後再試/);
+  assert.match(text, /錯誤：其他問題：請稍後再試/);
+  assert.ok(text.includes(ERROR_REMINDER));
+  assert.doesNotMatch(text, /raw-platform-secret/);
+});
+
+test('UI settings save failure hides raw server and platform error text', async (t) => {
+  const { host } = makeHost(t);
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = host.snapshot();
+  const raw = 'raw-platform-secret Invalid API key';
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path) => {
+      if (path === '/api/settings') {
+        return {
+          ok: false, status: 400,
+          json: async () => ({
+            error: raw,
+            errorCategory: 'credentials',
+            errorTitle: '憑據錯誤',
+            errorAdvice: raw,
+            errorReminder: ERROR_REMINDER,
+          }),
+        };
+      }
+      return null;
+    },
+  });
+  page.document.getElementById('save-settings').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const text = page.document.getElementById('settings-message').textContent;
+  assert.match(text, /儲存失敗/);
+  assert.match(text, /憑據錯誤/);
+  assert.match(text, /請重新產生 API key/);
+  assert.ok(text.includes(ERROR_REMINDER));
+  assert.doesNotMatch(text, /raw-platform-secret|Invalid API key/);
+  host.close();
+});
+
+test('local host HTTP error payloads carry safe categories and no raw platform text', async (t) => {
+  const dir = tempDir(t);
+  const raw = 'Invalid API key raw-platform-secret';
+  const fetchImpl = async () => response({
+    error: { code: 401, message: raw },
+  }, 401);
+  const server = await startLocalHost({
+    root: join(dir, 'server'), stateDir: join(dir, 'state'), envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl, proactiveIntervalMs: 0, requestChance: 0,
+  });
+  try {
+    await server.host.updateSettings({
+      credentials: { youtubeApiKey: 'u-yt-raw', youtubeAccessToken: 'u-yt-raw-acc' },
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    const token = server.host.token;
+    const selfTest = await fetch(`${base}/api/self-test`, {
+      method: 'POST',
+      headers: { 'x-ucp-token': token, 'content-type': 'application/json' },
+      body: JSON.stringify({ platform: 'youtube' }),
+    });
+    assert.equal(selfTest.status, 200);
+    const selfTestBody = await selfTest.json();
+    assert.equal(selfTestBody.result.category, 'credentials');
+    assert.equal(selfTestBody.result.reminder, ERROR_REMINDER);
+    assert.equal('detail' in selfTestBody.result, false);
+    assert.doesNotMatch(JSON.stringify(selfTestBody), /raw-platform-secret|Invalid API key/);
+
+    const badRequest = await fetch(`${base}/api/self-test`, {
+      method: 'POST',
+      headers: { 'x-ucp-token': token, 'content-type': 'application/json' },
+      body: JSON.stringify({ platform: 'raw-platform-secret' }),
+    });
+    assert.equal(badRequest.status, 400);
+    const badBody = await badRequest.json();
+    assert.equal(typeof badBody.errorCategory, 'string');
+    assert.equal(typeof badBody.errorTitle, 'string');
+    assert.equal(typeof badBody.errorAdvice, 'string');
+    assert.equal(badBody.errorReminder, ERROR_REMINDER);
+    assert.doesNotMatch(JSON.stringify(badBody), /raw-platform-secret/);
+
+    const safe = server.host.errorMessage(new Error(raw));
+    assert.match(safe, /其他問題/);
+    assert.doesNotMatch(safe, /raw-platform-secret|Invalid API key/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('host write failures keep only category labels in journal, footprint, and state files', async (t) => {
+  const now = new Date(2026, 11, 15, 10, 17);
+  const raw = 'platform rejected raw-platform-secret';
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+        && options.method === 'POST') {
+      return response({ title: 'Bad Request', detail: raw }, 400);
+    }
+    return failure(429);
+  };
+  const { host, dir } = makeHost(t, { fetchImpl, now: () => now });
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-raw-record' },
+    platforms: { xDailyBudgetUsd: 5 },
+  }, { now });
+  const draft = await host.companion.writes.submit(
+    { platform: 'x', action: 'post', text: '失敗紀錄測試' }, { mode: 'pending' });
+  const confirmed = await host.confirmDraft(draft.id, { now: new Date(now.getTime() + 1000) });
+  assert.equal(confirmed.record.status, 'failed');
+  assert.equal(confirmed.record.error, '其他問題');
+  assert.equal(host.companion.writes.get(draft.id).error, '其他問題');
+  const windowsill = host.windowsillDay('2026-12-15');
+  const write = windowsill.writes.find((entry) => entry.id === draft.id);
+  assert.ok(write);
+  assert.equal(write.error, '其他問題');
+  assert.ok(Number.isFinite(Date.parse(write.errorAt)));
+  assert.equal(write.errorPlatform, 'x');
+  assert.equal(write.errorSurface, '窗台');
+  assert.equal(write.errorCategory, '其他問題');
+  const hostStateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+  const coreStateText = readFileSync(join(dir, 'state', 'core', 'state.json'), 'utf8');
+  for (const text of [
+    hostStateText, coreStateText, JSON.stringify(host.snapshot()), JSON.stringify(windowsill),
+  ]) {
+    assert.doesNotMatch(text, /raw-platform-secret/);
+  }
+  assert.match(coreStateText, /"errorPlatform": "x"/);
+  assert.match(coreStateText, /"errorSurface": "窗台"/);
+  host.close();
+});
+
+test('chat and wake model failures show safe category, advice, and fixed reminder without raw text', async (t) => {
+  const raw = 'raw-model-secret Invalid API key';
+  const fetchImpl = async () => response({ error: { message: raw } }, 401);
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  const { host } = makeHost(t, { fetchImpl, now: () => now });
+  const reply = await host.chat('嗨', { now });
+  assert.equal(reply.noticeKind, 'error');
+  assert.equal(reply.noticeCategory, 'credentials');
+  assert.equal(reply.noticeReminder, ERROR_REMINDER);
+  assert.match(reply.notice, /憑據錯誤/);
+  assert.match(reply.notice, /請重新產生 API key/);
+  assert.ok(reply.notice.includes(ERROR_REMINDER));
+  assert.equal(reply.errorCategory, '憑據錯誤');
+  assert.equal(reply.errorPlatform, 'local');
+  assert.equal(reply.errorSurface, '聊天');
+  assert.ok(Number.isFinite(Date.parse(reply.errorAt)));
+  assert.doesNotMatch(JSON.stringify(reply), /raw-model-secret|Invalid API key/);
+
+  const wake = await host.wake({ now: new Date(now.getTime() + 60_000) });
+  assert.equal(wake.woke, false);
+  assert.equal(wake.noticeKind, 'error');
+  assert.equal(wake.noticeCategory, 'credentials');
+  assert.match(wake.notice, /憑據錯誤/);
+  assert.match(wake.notice, /請重新產生 API key/);
+  assert.ok(wake.notice.includes(ERROR_REMINDER));
+  assert.equal(wake.errorSurface, '叫醒');
+  assert.doesNotMatch(JSON.stringify(wake), /raw-model-secret|Invalid API key/);
+  host.close();
+});
+
+test('chat setup and blocked errors write four-column system records without raw error text', async (t) => {
+  const { host, dir } = makeHost(t);
+  await host.updateSettings({ provider: 'openai', model: 'gpt-4o-mini' });
+  const setupReply = await host.chat('嗨');
+  const setupMessage = setupReply.state.messages.at(-1);
+  assert.equal(setupMessage.kind, 'setup');
+  assert.equal(setupMessage.text, '');
+  assert.equal(setupMessage.errorCategory, '其他問題');
+  assert.ok(Number.isFinite(Date.parse(setupMessage.errorAt)));
+  assert.equal(setupMessage.errorPlatform, 'openai');
+  assert.equal(setupMessage.errorSurface, '聊天紀錄');
+  assert.equal(setupReply.noticeKind, 'error');
+  assert.ok(setupReply.notice.includes(ERROR_REMINDER));
+  assert.match(setupReply.notice, /模型還沒準備好/);
+  const setupStateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+  assert.match(setupStateText, /"errorSurface": "聊天紀錄"/);
+  assert.doesNotMatch(setupStateText, /raw-model-secret/);
+  host.close();
+
+  const secretText = 'sk-' + '1234567890abcdef1234';
+  const { host: blockedHost, dir: blockedDir } = makeHost(t, {
+    fetchImpl: async () => localOk(secretText),
+  });
+  const blocked = await blockedHost.chat('嗨');
+  const blockedMessage = blocked.state.messages.at(-1);
+  assert.equal(blockedMessage.kind, 'blocked');
+  assert.equal(blockedMessage.text, '');
+  assert.equal(blockedMessage.errorCategory, '其他問題');
+  assert.ok(Number.isFinite(Date.parse(blockedMessage.errorAt)));
+  assert.equal(blockedMessage.errorPlatform, 'local');
+  assert.equal(blockedMessage.errorSurface, '聊天紀錄');
+  assert.equal(blocked.noticeKind, 'error');
+  assert.ok(blocked.notice.includes(ERROR_REMINDER));
+  assert.equal(JSON.stringify(blocked).includes(secretText), false);
+  const blockedStateText = readFileSync(join(blockedDir, 'state', 'host', 'state.json'), 'utf8');
+  assert.equal(blockedStateText.includes(secretText), false);
+  blockedHost.close();
+});
+
+test('normal chat replies, wake greetings, and info notices carry no error reminder', async (t) => {
+  const { host } = makeHost(t, { fetchImpl: async () => localOk('正常回覆。') });
+  const reply = await host.chat('嗨');
+  assert.equal(reply.notice, null);
+  assert.equal(reply.state.messages.at(-1).text, '正常回覆。');
+  assert.equal(JSON.stringify(reply).includes(ERROR_REMINDER), false);
+
+  host.state.sleep.sleeping = true;
+  host.state.sleep.since = '2026-01-01T11:00:00.000Z';
+  const wake = await host.wake();
+  assert.equal(wake.woke, true);
+  assert.equal(wake.noticeKind, 'info');
+  assert.equal(wake.notice, '角色醒了。');
+  assert.equal(wake.state.messages.at(-1).kind, 'wake-greeting');
+  assert.equal(JSON.stringify(wake).includes(ERROR_REMINDER), false);
+
+  host.state.sleep.sleeping = true;
+  host.state.sleep.lastProbeAt = '2026-01-01T12:00:00.000Z';
+  const sleeping = await host.chat('嗨', { now: new Date('2026-01-01T12:00:01.000Z') });
+  assert.equal(sleeping.noticeKind, 'info');
+  assert.equal(sleeping.notice, '角色正在睡覺，現在沒有回覆。');
+  assert.equal(sleeping.notice.includes(ERROR_REMINDER), false);
+  host.close();
+});
+
+test('legacy windowsill read errors become four safe columns and raw text is not kept', async (t) => {
+  const { host, dir } = makeHost(t);
+  host.close();
+  const payload = readHostState(dir);
+  payload.lifeLoop = {
+    ...(payload.lifeLoop ?? {}),
+    windowsill: {
+      nextId: 2,
+      days: {
+        '2026-01-01': {
+          seen: [{
+            id: 'life-1',
+            at: '2026-01-01T00:00:00.000Z',
+            platform: 'youtube',
+            title: '舊資料範例',
+            url: null,
+            whyShare: '值得分享',
+            source: {
+              platform: 'youtube',
+              id: 'legacy-video',
+              url: null,
+              observedAt: '2026-01-01T00:00:00.000Z',
+            },
+            limited: true,
+            limitedReason: 'read-failed',
+            score: null,
+            topics: [],
+            readError: 'raw-platform-secret',
+            readErrorPlatform: 'x',
+          }],
+          appointments: [],
+          thoughts: [],
+          diary: null,
+        },
+      },
+    },
+  };
+  new StateStore({ directory: join(dir, 'state', 'host') }).save(payload);
+  const restarted = new LocalCompanionHost({
+    root: dir,
+    stateDir: join(dir, 'state'),
+    envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('好。'),
+    now: () => new Date('2026-01-01T12:00:00.000Z'),
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  try {
+    const day = restarted.windowsillDay('2026-01-01');
+    const seen = day.day.seen[0];
+    assert.equal(seen.readError, '其他問題');
+    assert.equal(seen.errorCategory, '其他問題');
+    assert.ok(Number.isFinite(Date.parse(seen.errorAt)));
+    assert.equal(seen.errorPlatform, 'youtube');
+    assert.equal(seen.errorSurface, '窗台');
+    assert.equal(Object.keys(seen).includes('readErrorPlatform'), false);
+    assert.doesNotMatch(JSON.stringify(day), /raw-platform-secret|readErrorPlatform/);
+    restarted.save();
+    const stateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+    assert.doesNotMatch(stateText, /raw-platform-secret|readErrorPlatform/);
+    assert.match(stateText, /"errorSurface": "窗台"/);
+  } finally {
+    restarted.close();
+  }
+});
+
+test('UI chat and wake errors use the shared notice format while normal replies carry no reminder', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const raw = 'raw-platform-secret Invalid API key';
+  const errorPayload = {
+    noticeKind: 'error',
+    noticeCategory: 'credentials',
+    noticeTitle: '憑據錯誤',
+    noticeAdvice: '請重新產生 API key／OAuth 授權或存取權杖。',
+    noticeReminder: ERROR_REMINDER,
+    noticePrefix: '模型還沒準備好',
+    notice: '模型還沒準備好：憑據錯誤：請重新產生 API key／OAuth 授權或存取權杖。\\n' + ERROR_REMINDER,
+    state,
+  };
+  let wakeCalls = 0;
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path, options) => {
+      if (path === '/api/chat') {
+        const body = JSON.parse(options.body);
+        if (body.text === '正常') {
+          return {
+            ok: true, status: 200,
+            json: async () => ({
+              notice: null,
+              state: {
+                ...state,
+                messages: [
+                  { role: 'user', text: '正常', kind: 'chat' },
+                  { role: 'companion', text: '正常回覆。', kind: 'chat' },
+                ],
+              },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => errorPayload };
+      }
+      if (path === '/api/wake') {
+        wakeCalls += 1;
+        if (wakeCalls === 1) {
+          return { ok: true, status: 200, json: async () => ({ ...errorPayload, noticePrefix: '無法叫醒' }) };
+        }
+        return {
+          ok: true, status: 200,
+          json: async () => ({ noticeKind: 'info', notice: '角色醒了。', state }),
+        };
+      }
+      return null;
+    },
+  });
+  const chatInput = page.document.getElementById('chat-input');
+  chatInput.value = '嗨';
+  page.document.getElementById('chat-form').dispatch('submit');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let chatError = page.document.getElementById('chat-error').textContent;
+  assert.match(chatError, /模型還沒準備好/);
+  assert.match(chatError, /憑據錯誤/);
+  assert.match(chatError, /請重新產生 API key/);
+  assert.ok(chatError.includes(ERROR_REMINDER));
+  assert.doesNotMatch(chatError, /raw-platform-secret|Invalid API key/);
+
+  chatInput.value = '正常';
+  page.document.getElementById('chat-form').dispatch('submit');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  chatError = page.document.getElementById('chat-error').textContent;
+  assert.equal(chatError, '');
+  const messagesText = nodeText(page.document.getElementById('messages'));
+  assert.match(messagesText, /正常回覆。/);
+  assert.equal(messagesText.includes(ERROR_REMINDER), false);
+
+  page.document.getElementById('wake-button').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  chatError = page.document.getElementById('chat-error').textContent;
+  assert.match(chatError, /無法叫醒/);
+  assert.match(chatError, /憑據錯誤/);
+  assert.match(chatError, /請重新產生 API key/);
+  assert.ok(chatError.includes(ERROR_REMINDER));
+  assert.doesNotMatch(chatError, /raw-platform-secret|Invalid API key/);
+
+  page.document.getElementById('wake-button').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  chatError = page.document.getElementById('chat-error').textContent;
+  assert.equal(chatError, '角色醒了。');
+  assert.equal(chatError.includes(ERROR_REMINDER), false);
+});
+
+test('UI chat record system errors show safe category, advice, and fixed reminder without raw text', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  state.messages = [
+    { role: 'user', text: '嗨', kind: 'chat' },
+    {
+      role: 'system',
+      text: 'raw-platform-secret Invalid API key',
+      kind: 'setup',
+      errorCategory: '憑據錯誤',
+      errorAt: '2026-01-01T12:00:00.000Z',
+      errorPlatform: 'openai',
+      errorSurface: '聊天紀錄',
+    },
+    { role: 'companion', text: '正常回覆。', kind: 'chat' },
+  ];
+  const page = await runPageScript(script, state);
+  page.page.renderState(state, { sync: false });
+  const text = nodeText(page.document.getElementById('messages'));
+  assert.match(text, /憑據錯誤/);
+  assert.match(text, /請重新產生 API key/);
+  assert.ok(text.includes(ERROR_REMINDER));
+  assert.match(text, /正常回覆。/);
+  assert.doesNotMatch(text, /raw-platform-secret|Invalid API key/);
+});
+test('B1 host diary failure entries use exactly the four safe columns', async (t) => {
+  const now = new Date(2026, 11, 15, 10, 17);
+  const raw = 'raw-diary-secret Invalid API key';
+  const assertDiaryEntry = (entry, { platform = 'x', surface = '窗台' } = {}) => {
+    assert.deepEqual(
+      Object.keys(entry).sort(),
+      ['errorAt', 'errorCategory', 'errorPlatform', 'errorSurface'],
+    );
+    assert.ok(['憑據錯誤', '權限不足', '額度用完', '網路問題', '其他問題']
+      .includes(entry.errorCategory));
+    assert.ok(Number.isFinite(Date.parse(entry.errorAt)));
+    assert.equal(entry.errorPlatform, platform);
+    assert.equal(entry.errorSurface, surface);
+    assert.equal(JSON.stringify(entry).includes('raw-diary-secret'), false);
+    assert.equal('text' in entry, false);
+    assert.equal('kind' in entry, false);
+    assert.equal('at' in entry, false);
+  };
+
+  const unknownHost = makeHost(t, {
+    now: () => now,
+    fetchImpl: async (url, options = {}) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+          && options.method === 'POST') {
+        return response({ title: 'Server Error', detail: raw }, 500);
+      }
+      return failure(429);
+    },
+  });
+  await unknownHost.host.updateSettings({
+    credentials: { xBearerToken: 'u-x-diary-unk' },
+    platforms: { xDailyBudgetUsd: 5 },
+  }, { now });
+  const unknownDraft = await unknownHost.host.companion.writes.submit(
+    { platform: 'x', action: 'post', text: '結果不明日記測試' }, { mode: 'pending' });
+  const confirmed = await unknownHost.host.confirmDraft(
+    unknownDraft.id, { now: new Date(now.getTime() + 1000) });
+  assert.equal(confirmed.record.status, 'unknown');
+  assertDiaryEntry(unknownHost.host.state.diary.at(-1));
+  assertDiaryEntry(readHostState(unknownHost.dir).diary.at(-1));
+  unknownHost.host.close();
+
+  const runAutoPost = async (status) => {
+    const made = makeHost(t, {
+      now: () => now,
+      random: () => 0,
+      fetchImpl: async (url, options = {}) => {
+        const parsed = new URL(String(url));
+        if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/users/456/tweets') {
+          return response({
+            data: [{
+              id: '555', text: '熊貓 竹子 第一則',
+              created_at: '2026-12-15T09:55:00Z', author_id: '456',
+            }],
+          });
+        }
+        if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+            && options.method === 'POST') {
+          return response({ title: 'Platform Error', detail: raw }, status);
+        }
+        return failure(429);
+      },
+    });
+    await made.host.updateSettings({
+      credentials: { xBearerToken: 'u-x-diary-auto' },
+      platforms: { xTrackedAccounts: ['456'], xDailyBudgetUsd: 5 },
+      taste: { likedKeywords: ['熊貓'] },
+      writeMode: 'auto',
+      life: {
+        wake: { skipChance: 0 },
+        share: { threshold: 20, recordThreshold: 0, topicCooldownDays: 0 },
+      },
+    }, { now });
+    await made.host.tickLife({ now, random: () => 0 });
+    return made;
+  };
+
+  const failed = await runAutoPost(400);
+  const failedRecord = failed.host.companion.writes.list().find((entry) => entry.status === 'failed');
+  assert.ok(failedRecord);
+  assertDiaryEntry(failed.host.state.diary.filter((entry) => 'errorCategory' in entry).at(-1));
+  assertDiaryEntry(readHostState(failed.dir).diary.filter((entry) => 'errorCategory' in entry).at(-1));
+  assert.doesNotMatch(readFileSync(join(failed.dir, 'state', 'host', 'state.json'), 'utf8'), /raw-diary-secret/);
+  failed.host.close();
+
+  const unknownAuto = await runAutoPost(500);
+  const unknownRecord = unknownAuto.host.companion.writes.list().find((entry) => entry.status === 'unknown');
+  assert.ok(unknownRecord);
+  assertDiaryEntry(unknownAuto.host.state.diary.filter((entry) => 'errorCategory' in entry).at(-1));
+  unknownAuto.host.close();
+
+  const throwing = makeHost(t, {
+    now: () => now,
+    random: () => 0,
+    fetchImpl: async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/users/456/tweets') {
+        return response({
+          data: [{
+            id: '555', text: '熊貓 竹子 第一則',
+            created_at: '2026-12-15T09:55:00Z', author_id: '456',
+          }],
+        });
+      }
+      return failure(429);
+    },
+  });
+  await throwing.host.updateSettings({
+    credentials: { xBearerToken: 'u-x-diary-throw' },
+    platforms: { xTrackedAccounts: ['456'], xDailyBudgetUsd: 5 },
+    taste: { likedKeywords: ['熊貓'] },
+    writeMode: 'auto',
+    life: {
+      wake: { skipChance: 0 },
+      share: { threshold: 20, recordThreshold: 0, topicCooldownDays: 0 },
+    },
+  }, { now });
+  throwing.host.companion.writes.submit = async () => {
+    throw new Error('raw-sync-secret');
+  };
+  await throwing.host.tickLife({ now, random: () => 0 });
+  assertDiaryEntry(throwing.host.state.diary.filter((entry) => 'errorCategory' in entry).at(-1));
+  assertDiaryEntry(readHostState(throwing.dir).diary.filter((entry) => 'errorCategory' in entry).at(-1));
+  assert.doesNotMatch(readFileSync(join(throwing.dir, 'state', 'host', 'state.json'), 'utf8'), /raw-sync-secret/);
+  throwing.host.close();
+});
+test('B2 settings draft errors use the shared category, advice, and fixed reminder without raw text', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const page = await runPageScript(script, state);
+  page.page.renderDrafts({
+    pendingDrafts: [{
+      id: 'draft-pending-error', platform: 'x', action: 'post', status: 'pending',
+      text: '待確認草稿', errorCategory: 'quota',
+      error: 'raw-platform-secret Invalid API key', raw: 'raw-platform-secret',
+    }],
+    unknownDrafts: [{
+      id: 'draft-unknown', platform: 'x', action: 'post', status: 'unknown',
+      text: '結果不明草稿', errorCategory: 'credentials',
+      error: 'raw-platform-secret Invalid API key', raw: 'raw-platform-secret',
+    }],
+  });
+  const text = nodeText(page.document.getElementById('draft-list'));
+  assert.match(text, /草稿尚未送出：額度用完：請等額度重置/);
+  assert.match(text, /結果不明：憑據錯誤：請重新產生 API key/);
+  assert.match(text, /永不自動重發，請先到平台人工核對/);
+  assert.equal(text.split(ERROR_REMINDER).length - 1, 2);
+  assert.doesNotMatch(text, /raw-platform-secret|Invalid API key/);
+});
+test('N1 self-test UI puts the cost note after the reminder and avoids duplicate success prefixes', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  let calls = 0;
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path) => {
+      if (path !== '/api/self-test') return null;
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            result: {
+              ok: false, category: 'quota', title: '額度用完',
+              message: 'raw-platform-secret Invalid API key',
+              detail: 'raw-platform-secret', costNote: 'X 費用上限 US$0.010',
+            },
+            state,
+          }),
+        };
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          result: {
+            ok: true, category: 'ok', title: '連線成功', message: 'YouTube 連線成功',
+          },
+          state,
+        }),
+      };
+    },
+  });
+  const box = page.document.getElementById('self-test-result');
+  await page.page.runSelfTest('x');
+  const failedText = box.textContent;
+  assert.match(failedText, /額度用完/);
+  assert.match(failedText, /請等額度重置/);
+  assert.ok(failedText.includes(ERROR_REMINDER));
+  assert.ok(failedText.indexOf(ERROR_REMINDER) < failedText.indexOf('X 費用上限 US$0.010'));
+  assert.doesNotMatch(failedText, /raw-platform-secret|Invalid API key/);
+  await page.page.runSelfTest('youtube');
+  assert.equal(box.textContent, 'YouTube 連線成功');
+  assert.doesNotMatch(box.textContent, /連線成功：YouTube 連線成功/);
+});
+test('N2 invalid persona warnings omit raw parser text and file contents', (t) => {
+  const dir = tempDir(t);
+  const personaPath = join(dir, 'persona.json');
+  writeFileSync(personaPath, '{"name":"raw-persona-secret", broken');
+  const host = new LocalCompanionHost({
+    root: dir,
+    stateDir: join(dir, 'state'),
+    envPath: join(dir, '.env'),
+    personaPath,
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('好。'),
+    now: () => new Date('2026-01-01T12:00:00.000Z'),
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  try {
+    assert.match(host.warning, /無法使用/);
+    assert.doesNotMatch(host.warning, /raw-persona-secret|Unexpected token|JSON at position|broken/);
+    assert.doesNotMatch(JSON.stringify(host.snapshot()), /raw-persona-secret|Unexpected token|JSON at position/);
+  } finally {
+    host.close();
+  }
+});
+test('N3 model error time stays fixed across later snapshots', async (t) => {
+  let current = new Date('2026-01-01T12:00:00.000Z');
+  const { host } = makeHost(t, { now: () => new Date(current) });
+  await host.updateSettings({ provider: 'openai', model: 'gpt-4o-mini' }, { now: current });
+  const first = host.snapshot().model.errorRecord;
+  assert.ok(first);
+  assert.equal(first.errorAt, current.toISOString());
+  assert.equal(first.errorSurface, '設定');
+  current = new Date(current.getTime() + 10 * 60_000);
+  const second = host.snapshot().model.errorRecord;
+  assert.equal(second.errorAt, first.errorAt);
+  assert.equal(second.errorCategory, first.errorCategory);
+  assert.equal(second.errorSurface, '設定');
+  current = new Date(current.getTime() + 10 * 60_000);
+  await host.updateSettings({ writeMode: 'pending' }, { now: current });
+  const rebuilt = host.snapshot().model.errorRecord;
+  assert.ok(rebuilt);
+  assert.equal(rebuilt.errorAt, first.errorAt);
+  assert.equal(rebuilt.errorCategory, first.errorCategory);
+  assert.equal(rebuilt.errorSurface, '設定');
+  host.close();
+});
+test('N4 legacy chat system errors use shared setup advice and the fixed reminder without raw text', async () => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const page = await runPageScript(script, state);
+  page.page.renderMessages([
+    { role: 'system', kind: 'setup', text: 'raw-platform-secret 模型還沒準備好' },
+    { role: 'system', kind: 'blocked', text: 'raw-platform-secret 尚未設定模型' },
+  ]);
+  const text = nodeText(page.document.getElementById('messages'));
+  assert.equal(text.split('其他問題：請補上缺少的憑據').length - 1, 2);
+  assert.equal(text.split(ERROR_REMINDER).length - 1, 2);
+  assert.doesNotMatch(text, /raw-platform-secret|模型還沒準備好|尚未設定模型/);
+});
+test('N5 journal and windowsill JSON use only the four error columns while legacy readers still work', async (t) => {
+  const now = new Date(2026, 11, 15, 10, 17);
+  const raw = 'raw-serial-secret Invalid API key';
+  const { host } = makeHost(t, {
+    now: () => now,
+    fetchImpl: async (url, options = {}) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+          && options.method === 'POST') {
+        return response({ title: 'Server Error', detail: raw }, 500);
+      }
+      return failure(429);
+    },
+  });
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-n5-serial' },
+    platforms: { xDailyBudgetUsd: 5 },
+  }, { now });
+  const draft = await host.companion.writes.submit(
+    { platform: 'x', action: 'post', text: '序列化測試' }, { mode: 'pending' });
+  await host.confirmDraft(draft.id, { now: new Date(now.getTime() + 1000) });
+  const record = host.companion.writes.get(draft.id);
+  assert.equal(record.error, record.errorCategory);
+  assert.equal(Object.keys(record).includes('error'), false);
+  const recordJson = JSON.stringify(record);
+  assert.match(recordJson, /"errorCategory"/);
+  assert.doesNotMatch(recordJson, /"error"\s*:/);
+  assert.doesNotMatch(recordJson, /raw-serial-secret/);
+  host.close();
+
+  const legacy = makeHost(t);
+  legacy.host.close();
+  const payload = readHostState(legacy.dir);
+  payload.lifeLoop = {
+    ...(payload.lifeLoop ?? {}),
+    windowsill: {
+      nextId: 2,
+      days: {
+        '2026-12-15': {
+          seen: [{
+            id: 'life-1',
+            at: '2026-12-15T00:00:00.000Z',
+            platform: 'youtube',
+            title: '舊資料範例',
+            url: null,
+            whyShare: '值得分享',
+            source: {
+              platform: 'youtube',
+              id: 'legacy-video-n5',
+              url: null,
+              observedAt: '2026-12-15T00:00:00.000Z',
+            },
+            limited: true,
+            limitedReason: 'read-failed',
+            score: null,
+            topics: [],
+            readError: 'raw-serial-secret',
+          }],
+          appointments: [],
+          thoughts: [],
+          diary: null,
+        },
+      },
+    },
+  };
+  new StateStore({ directory: join(legacy.dir, 'state', 'host') }).save(payload);
+  const restarted = new LocalCompanionHost({
+    root: legacy.dir,
+    stateDir: join(legacy.dir, 'state'),
+    envPath: join(legacy.dir, '.env'),
+    personaPath: join(legacy.dir, 'missing-persona.json'),
+    examplePersonaPath: join(legacy.dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('好。'),
+    now: () => new Date('2026-12-15T12:00:00.000Z'),
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  try {
+    const day = restarted.windowsillDay('2026-12-15');
+    const seen = day.day.seen[0];
+    assert.ok(seen);
+    assert.equal(seen.readError, seen.errorCategory);
+    assert.equal(Object.keys(seen).includes('readError'), false);
+    const seenJson = JSON.stringify(seen);
+    assert.match(seenJson, /"errorCategory"/);
+    assert.doesNotMatch(seenJson, /"readError"/);
+    assert.doesNotMatch(seenJson, /raw-serial-secret/);
+    const coreState = readFileSync(join(legacy.dir, 'state', 'core', 'state.json'), 'utf8');
+    assert.doesNotMatch(coreState, /"readError"/);
+    assert.doesNotMatch(coreState, /raw-serial-secret/);
+  } finally {
+    restarted.close();
+  }
+});
+
+
+test('serialized windowsill write errors show category, advice, and reminder only for failed and unknown writes', async (t) => {
+  const now = new Date(2026, 11, 15, 10, 17);
+  const raw = 'raw-platform-secret Bad Request';
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+        && options.method === 'POST') {
+      const body = String(options.body || '');
+      if (body.includes('失敗草稿')) return response({ title: 'Bad Request', detail: raw }, 400);
+      if (body.includes('不明草稿')) return response({ title: 'Server Error', detail: raw }, 500);
+      return response({ data: { id: '777' } });
+    }
+    return failure(429);
+  };
+  const { host } = makeHost(t, { now: () => now, fetchImpl });
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-windowsill' },
+    platforms: { xDailyBudgetUsd: 5 },
+    life: { writes: { dailyPlatformPostLimit: 10, dailyTotalPostLimit: 20 } },
+  }, { now });
+  const submit = (text) => host.companion.writes.submit(
+    { platform: 'x', action: 'post', text }, { mode: 'pending' });
+  const failedDraft = await submit('失敗草稿');
+  const failed = await host.confirmDraft(failedDraft.id, { now: new Date(now.getTime() + 1000) });
+  assert.equal(failed.record.status, 'failed');
+  const unknownDraft = await submit('不明草稿');
+  const unknown = await host.confirmDraft(unknownDraft.id, { now: new Date(now.getTime() + 2000) });
+  assert.equal(unknown.record.status, 'unknown');
+  const sentDraft = await submit('已送出草稿');
+  const sent = await host.confirmDraft(sentDraft.id, { now: new Date(now.getTime() + 3000) });
+  assert.equal(sent.record.status, 'sent');
+  await submit('待確認草稿');
+
+  const serialized = JSON.parse(JSON.stringify(host.windowsillDay('2026-12-15')));
+  const failedEntry = serialized.writes.find((entry) => entry.id === failedDraft.id);
+  assert.ok(failedEntry);
+  assert.equal('error' in failedEntry, false);
+  assert.equal(failedEntry.errorCategory, '其他問題');
+  assert.ok(Number.isFinite(Date.parse(failedEntry.errorAt)));
+  assert.equal(failedEntry.errorPlatform, 'x');
+  assert.equal(failedEntry.errorSurface, '窗台');
+  assert.doesNotMatch(JSON.stringify(serialized), /raw-platform-secret/);
+
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const page = await runPageScript(script, state);
+  page.page.renderWindowsill(serialized);
+  const box = page.document.getElementById('windowsill-view');
+  const writesSection = box.children.at(-1);
+  const lines = writesSection.children.slice(1).map((node) => node.textContent);
+  const lineFor = (text) => lines.find((line) => line.includes(text));
+  for (const text of ['失敗草稿', '不明草稿']) {
+    const line = lineFor(text);
+    assert.ok(line);
+    assert.match(line, /錯誤：其他問題：請稍後再試；若持續失敗，請確認平台設定與憑據狀態。/);
+    assert.ok(line.includes(ERROR_REMINDER));
+    assert.doesNotMatch(line, /raw-platform-secret|Bad Request/);
+  }
+  for (const text of ['已送出草稿', '待確認草稿']) {
+    const line = lineFor(text);
+    assert.ok(line);
+    assert.equal(line.includes(ERROR_REMINDER), false);
+    assert.equal(line.includes('錯誤：'), false);
+  }
+  host.close();
+});
+
+test('legacy setup chat record normalizes on restart and renders config advice with reminder', async (t) => {
+  const { host, dir } = makeHost(t);
+  host.close();
+  const payload = readHostState(dir);
+  payload.messages = [{
+    id: 'msg-legacy-setup',
+    role: 'system',
+    kind: 'setup',
+    text: '模型還沒準備好：raw-platform-secret Invalid API key',
+    at: '2026-01-01T11:00:00.000Z',
+  }];
+  new StateStore({ directory: join(dir, 'state', 'host') }).save(payload);
+  const restarted = new LocalCompanionHost({
+    root: dir,
+    stateDir: join(dir, 'state'),
+    envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('好。'),
+    now: () => new Date('2026-01-01T12:00:00.000Z'),
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  try {
+    const messages = restarted.snapshot().messages;
+    assert.equal(messages.length, 1);
+    const message = messages[0];
+    assert.equal(message.kind, 'setup');
+    assert.equal(message.text, '');
+    assert.equal(message.errorCategory, '其他問題');
+    assert.ok(Number.isFinite(Date.parse(message.errorAt)));
+    assert.equal(message.errorPlatform, 'local');
+    assert.equal(message.errorSurface, '聊天紀錄');
+    assert.doesNotMatch(JSON.stringify(message), /raw-platform-secret|Invalid API key/);
+    restarted.save();
+    const stateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+    assert.doesNotMatch(stateText, /raw-platform-secret/);
+
+    const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+    const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+    const state = quietPageState('22:30', '07:30');
+    const page = await runPageScript(script, state);
+    page.page.renderMessages(JSON.parse(JSON.stringify(messages)));
+    const text = nodeText(page.document.getElementById('messages'));
+    assert.match(text, /其他問題：請補上缺少的憑據、OAuth 授權、帳號 ID 或設定欄位。/);
+    assert.ok(text.includes(ERROR_REMINDER));
+    assert.doesNotMatch(text, /raw-platform-secret|Invalid API key|模型還沒準備好/);
+  } finally {
+    restarted.close();
+  }
+});
+
+test('legacy diary failures migrate to four columns while normal diary entries stay unchanged', async (t) => {
+  const { host, dir } = makeHost(t);
+  host.close();
+  const payload = readHostState(dir);
+  payload.diary = [
+    { at: '2026-01-01T01:00:00.000Z', kind: 'diary', text: '平台發文結果不明：raw-platform-secret' },
+    { at: '2026-01-01T02:00:00.000Z', kind: 'diary', text: '平台發文失敗：raw-platform-secret' },
+    { at: '2026-01-01T03:00:00.000Z', kind: 'diary', text: '平台同步失敗（x，其他問題）raw-platform-secret' },
+    { at: '2026-01-01T04:00:00.000Z', kind: 'diary', text: '平台同步失敗：raw-platform-secret' },
+    { at: '2026-01-01T05:00:00.000Z', kind: 'note', text: '正常日記內容' },
+  ];
+  new StateStore({ directory: join(dir, 'state', 'host') }).save(payload);
+  const restarted = new LocalCompanionHost({
+    root: dir,
+    stateDir: join(dir, 'state'),
+    envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('好。'),
+    now: () => new Date('2026-01-01T12:00:00.000Z'),
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  try {
+    const diary = restarted.state.diary;
+    assert.equal(diary.length, 5);
+    for (const entry of diary.slice(0, 4)) {
+      assert.deepEqual(
+        Object.keys(entry).sort(),
+        ['errorAt', 'errorCategory', 'errorPlatform', 'errorSurface'],
+      );
+      assert.equal(entry.errorCategory, '其他問題');
+      assert.equal(entry.errorSurface, '窗台');
+      assert.ok(Number.isFinite(Date.parse(entry.errorAt)));
+    }
+    assert.equal(diary[2].errorPlatform, 'x');
+    assert.equal(diary[0].errorPlatform, 'local');
+    assert.deepEqual(diary[4], {
+      at: '2026-01-01T05:00:00.000Z',
+      kind: 'note',
+      text: '正常日記內容',
+    });
+    assert.doesNotMatch(JSON.stringify(diary), /raw-platform-secret/);
+    restarted.save();
+    const stateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+    assert.doesNotMatch(stateText, /raw-platform-secret/);
+  } finally {
+    restarted.close();
+  }
+});
+
+test('self-test X no-budget UI keeps safe prefix, US$0.010 cap, and cost note after reminder', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-budget' },
+    platforms: { xDailyBudgetUsd: 0 },
+  });
+  const { result } = await host.selfTest('x');
+  assert.equal(result.ok, false);
+  assert.equal(result.category, 'config');
+  assert.match(result.prefix, /X 每日預算需大於 0 才能自檢/);
+  assert.match(result.prefix, /US\$0\.010/);
+  assert.ok(result.message.includes(result.prefix));
+  assert.ok(result.message.includes(ERROR_REMINDER));
+  assert.equal(result.reminder, ERROR_REMINDER);
+  assert.doesNotMatch(JSON.stringify(result), /raw-platform-secret|Invalid API key/);
+
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const state = quietPageState('22:30', '07:30');
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path) => {
+      if (path !== '/api/self-test') return null;
+      return { ok: true, status: 200, json: async () => ({ result, state }) };
+    },
+  });
+  await page.page.runSelfTest('x');
+  const text = page.document.getElementById('self-test-result').textContent;
+  assert.match(text, /X 每日預算需大於 0 才能自檢/);
+  assert.match(text, /US\$0\.010/);
+  assert.match(text, /其他問題/);
+  assert.match(text, /請補上缺少的憑據/);
+  assert.ok(text.includes(ERROR_REMINDER));
+  assert.ok(text.indexOf(ERROR_REMINDER) < text.indexOf(result.costNote));
+  host.close();
+});
+
+test('host read failures keep four safe columns and do not expose legacy readError aliases', async (t) => {
+  const now = new Date(2026, 11, 15, 10, 17);
+  const raw = 'raw-platform-secret Invalid API key';
+  const { host, dir } = makeHost(t, {
+    now: () => now,
+    random: () => 0,
+    fetchImpl: async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'www.googleapis.com' && parsed.pathname.endsWith('/search')) {
+        return response({ error: { message: raw } }, 401);
+      }
+      return failure(429);
+    },
+  });
+  await host.updateSettings({
+    credentials: { youtubeApiKey: 'u-yt-read' },
+    platforms: { youtubeKeywords: ['熊貓'] },
+    life: { wake: { skipChance: 0 } },
+  }, { now });
+  const originalDecide = LifeLoop.prototype.decideContent;
+  const captured = [];
+  LifeLoop.prototype.decideContent = function captureDecide(item, ...args) {
+    captured.push(item);
+    return originalDecide.call(this, item, ...args);
+  };
+  try {
+    const tick = await host.tickLife({ now, random: () => 0 });
+    assert.equal(tick.woke, true);
+  } finally {
+    LifeLoop.prototype.decideContent = originalDecide;
+  }
+  const readItem = captured.find((entry) => entry.title === '平台讀取失敗');
+  assert.ok(readItem);
+  assert.equal(readItem.errorCategory, '憑據錯誤');
+  assert.equal(readItem.errorPlatform, 'youtube');
+  assert.equal(readItem.errorSurface, '窗台');
+  assert.equal(readItem.errorAt, now.toISOString());
+  assert.equal(Object.keys(readItem).includes('readError'), false);
+  assert.equal(Object.keys(readItem).includes('readErrorAt'), false);
+  assert.equal(Object.keys(readItem).includes('readErrorSurface'), false);
+  assert.doesNotMatch(JSON.stringify(readItem), /readError|raw-platform-secret/);
+  const day = host.windowsillDay('2026-12-15');
+  const serialized = JSON.stringify(day);
+  assert.doesNotMatch(serialized, /"readError"|raw-platform-secret/);
+  const stateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+  assert.doesNotMatch(stateText, /"readError"|raw-platform-secret/);
   host.close();
 });

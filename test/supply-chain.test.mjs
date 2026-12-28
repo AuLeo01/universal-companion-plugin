@@ -107,6 +107,61 @@ test('documents path follows OneDrive known folder, XDG redirection, and spaces'
     '/home/a/Documents',
   );
 });
+test('Windows/macOS startup simulation handles spaces, Chinese names, sync folders, and permissions', async () => {
+  const { documentsPath, syncFolderNotice, makeInstallationDirectory } = await import('../scripts/first-run.mjs');
+  const winHome = 'C:\\Users\\王 小明';
+  const winDocs = documentsPath({
+    platform: 'win32',
+    env: { OneDrive: `${winHome}\\OneDrive` },
+    home: winHome,
+    knownFolder: () => `${winHome}\\OneDrive\\Documents`,
+  });
+  assert.equal(winDocs, `${winHome}\\OneDrive\\Documents`);
+  assert.match(
+    syncFolderNotice(`${winDocs}\\Universal-Companion-Plugin-abcdef12`, {
+      platform: 'win32', env: { OneDrive: `${winHome}\\OneDrive` }, home: winHome, exists: () => false,
+    }),
+    /OneDrive/,
+  );
+  assert.match(
+    syncFolderNotice(`${winHome}\\OneDrive - Company\\Documents\\Universal-Companion-Plugin-abcdef12`, {
+      platform: 'win32', env: {}, home: winHome, exists: () => false,
+    }),
+    /OneDrive/,
+  );
+  const macHome = '/Users/王 小明';
+  assert.equal(documentsPath({ platform: 'darwin', env: {}, home: macHome }), `${macHome}/Documents`);
+  const iCloudPath = `${macHome}/Library/Mobile Documents/com~apple~CloudDocs/Universal-Companion-Plugin-abcdef12`;
+  assert.match(
+    syncFolderNotice(iCloudPath, { platform: 'darwin', env: {}, home: macHome, exists: () => false }),
+    /iCloud/,
+  );
+  assert.match(
+    syncFolderNotice(`${macHome}/Documents/Universal-Companion-Plugin-abcdef12`, {
+      platform: 'darwin', env: {}, home: macHome,
+      exists: (candidate) => candidate.includes('com~apple~CloudDocs'),
+    }),
+    /iCloud/,
+  );
+  const sandbox = await mkdtemp(join(tmpdir(), 'ucp-startup-'));
+  try {
+    const docs = join(sandbox, '王 小明', 'My Documents');
+    const first = await makeInstallationDirectory('abcdef1234567890', { documentsDir: docs });
+    assert.equal(first, join(docs, 'Universal-Companion-Plugin-abcdef12'));
+    const second = await makeInstallationDirectory('abcdef1234567890', { documentsDir: docs });
+    assert.equal(second, join(docs, 'Universal-Companion-Plugin-abcdef12-2'));
+    const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    await assert.rejects(
+      () => makeInstallationDirectory('abcdef1234567890', {
+        documentsDir: join(sandbox, 'locked'),
+        mkdirImpl: async () => { throw denied; },
+      }),
+      /沒有權限寫入/,
+    );
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
 
 test('launchers warn on unverified Node signatures and guide states platform limits', async () => {
   const ps1 = await readFile(join(projectRoot, 'scripts/windows-launcher.ps1'), 'utf8');
@@ -156,14 +211,28 @@ test('beginner guide labels text mockups and explains the local demo host honest
   assert.match(guide, /PR（Pull Request）/);
   assert.match(guide, /SHA-1[^\n]*指紋/);
   assert.match(guide, /Git blob SHA[^\n]*指紋/);
-  assert.match(guide, /上一個階段推送到 `review\/installer` 的 `7d64260`/);
-  assert.match(guide, /run 51999821836/);
-  assert.match(guide, /遠端 `review\/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 三平台全部通過/);
-  assert.match(guide, /`ea7bd98`（run 52080697775）三平台（Ubuntu、Windows、macOS）全部通過/);
-  assert.match(guide, /c3a34ea[^\n]*52079693668[^\n]*Windows 因[^\n]*POSIX 檔案模式斷言失敗/);
-  assert.match(guide, /ea7bd98[^\n]*修正後通過/);
+  const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
+  assert.match(status, /上一個階段推送到 `review\/installer` 的 `7d64260`/);
+  assert.match(status, /run 51999821836/);
+  assert.match(status, /遠端 `review\/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 三平台全部通過/);
+  assert.match(status, /`ea7bd98`（run 52080697775）三平台（Ubuntu、Windows、macOS）全部通過/);
+  assert.match(status, /c3a34ea[^\n]*52079693668[^\n]*Windows 因[^\n]*POSIX 檔案模式斷言失敗/);
+  assert.match(status, /ea7bd98[^\n]*修正後通過/);
   assert.match(guide, /即使 CI 通過也不等於實機雙擊驗證/);
   assert.match(guide, /Windows、macOS 的安裝流程/);
+  assert.match(guide, /docs\/STATUS\.md/);
+  // Foundation-gap guidance: OS gates, paths, self-test, cost display, share flow.
+  assert.match(guide, /Windows SmartScreen/);
+  assert.match(guide, /仍要執行/);
+  assert.match(guide, /Gatekeeper/);
+  assert.match(guide, /仍要打開/);
+  assert.match(guide, /中文使用者名稱/);
+  assert.match(guide, /iCloud/);
+  assert.match(guide, /沒有權限寫入/);
+  assert.match(guide, /連線自檢（不發文）/);
+  assert.match(guide, /US\$0\.010/);
+  assert.match(guide, /費用：預估/);
+  assert.match(guide, /分享六步/);
 });
 
 test('local demo host is read-only, reports posting off, and never prints .env values', async () => {

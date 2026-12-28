@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   APPOINTMENT_POLICY, FETCH_LIMITS, LIFE_DEFAULTS, LifeLoop, LifeMemory, LifeSchedule,
   MEMORY_POLICY, MoodState, PUSH_POLICY, ProactivePolicy, PROACTIVE_DEFAULTS,
-  PROACTIVE_FREQUENCY_LEVELS, SHARE_POLICY, TasteProfile, WAKE_POLICY, WRITE_LIMITS,
+  PROACTIVE_FREQUENCY_LEVELS, SHARE_POLICY, TASTE_POLICY, TasteProfile, WAKE_POLICY, WRITE_LIMITS,
   WindowsillBook, buildFetchPlan, defaultPushSettings, updatePushSettings,
   validatePushSettings,
 } from '../src/index.mjs';
@@ -234,6 +234,13 @@ test('content decisions: silence reasons for taste filters, read failures, and l
   assert.equal(failed.reason, 'read-failed');
   assert.equal(failed.limited, true);
   assert.match(failed.notice, /不臆測/);
+  const failedByCategory = loop.decideContent(
+    youtubeItem({ id: 'd4b', title: 'Piano failed category', errorCategory: '憑據錯誤' }),
+    { at: now },
+  );
+  assert.equal(failedByCategory.action, 'silence');
+  assert.equal(failedByCategory.reason, 'read-failed');
+  assert.equal(failedByCategory.limited, true);
   loop.markInteracted({ platform: 'youtube', id: 'yt-5', title: 'Piano watched', at: now });
   assert.equal(
     loop.decideContent(youtubeItem({ id: 'yt-5', title: 'Piano watched' }), { at: now }).reason,
@@ -1469,4 +1476,105 @@ test('cross-midnight window counts accumulate while daily limits still reset by 
   const third = loop.wake({ at: at(16, 0, 32), random: () => 0 });
   assert.equal(third.woke, false);
   assert.equal(third.reason, 'window-limit');
+});
+
+
+test('taste weights are documented defaults, adjustable, validated, and exposed by the loop', () => {
+  assert.deepEqual(TASTE_POLICY, {
+    baseScore: 30,
+    likedKeywordBonus: 15,
+    likedKeywordMaxMatches: 3,
+    likedAccountBonus: 20,
+    topicScoreStep: 10,
+    topicScoreMin: -25,
+    topicScoreMax: 25,
+    shareDesireBonusMax: 15,
+    moodBonusMax: 5,
+    freshnessBonusMax: 10,
+    freshnessHalfLifeDays: 3,
+    responseMoodDelta: { like: 0.2, dislike: -0.2, ignore: -0.05 },
+    responseTopicDelta: { like: 1, dislike: -1, ignore: -0.2 },
+  });
+  assert.equal(new TasteProfile().policy, TASTE_POLICY);
+  // A partial override keeps the other defaults.
+  const partial = new TasteProfile({ policy: { baseScore: 50 } });
+  assert.equal(partial.policy.baseScore, 50);
+  assert.equal(partial.policy.likedKeywordBonus, TASTE_POLICY.likedKeywordBonus);
+  assert.deepEqual(partial.policy.responseMoodDelta, TASTE_POLICY.responseMoodDelta);
+
+  const custom = {
+    baseScore: 10,
+    likedKeywordBonus: 5,
+    likedKeywordMaxMatches: 1,
+    likedAccountBonus: 2,
+    topicScoreStep: 2,
+    topicScoreMin: -5,
+    topicScoreMax: 5,
+    shareDesireBonusMax: 8,
+    moodBonusMax: 3,
+    freshnessBonusMax: 4,
+    freshnessHalfLifeDays: 2,
+    responseMoodDelta: { like: 0.4, dislike: -0.3, ignore: 0 },
+    responseTopicDelta: { like: 2, dislike: -2, ignore: 0 },
+  };
+  const profile = new TasteProfile({
+    likedKeywords: ['piano', 'music'],
+    likedAccounts: ['goodchannel'],
+    topicScores: { piano: 2, music: 1 },
+    policy: custom,
+  });
+  const item = youtubeItem({ title: 'Piano music today', account: 'GoodChannel' });
+  // 10 base + one keyword match (maxMatches 1 => 5) + account 2 + clamped topics (3 * 2 = 6 => 5).
+  const scored = profile.scoreItem(item);
+  assert.equal(scored.filtered, false);
+  assert.equal(scored.score, 22);
+  assert.equal(scored.score, 10 + 5 + 2 + 5);
+  const liked = profile.recordResponse({ response: 'like', item });
+  assert.equal(liked.moodDelta, 0.4);
+  assert.equal(liked.topicDelta, 2);
+  assert.equal(profile.topicScores.piano, 4);
+  const ignored = profile.recordResponse({ response: 'ignore', item });
+  assert.equal(ignored.moodDelta, 0);
+  assert.equal(ignored.topicDelta, 0);
+
+  // The loop applies the policy to its taste profile and reports it.
+  const loop = new LifeLoop({
+    now: () => at(27, 10),
+    tastePolicy: custom,
+    sharePolicy: { threshold: 60, recordThreshold: 30, topicCooldownMs: 0 },
+  });
+  assert.equal(loop.tastePolicy.baseScore, 10);
+  assert.equal(loop.policy.taste.shareDesireBonusMax, 8);
+  assert.equal(loop.taste.policy.baseScore, 10);
+  // With no liked config, the item is not filtered; 10 + topic none = 10.
+  assert.equal(loop.taste.scoreItem(item).filtered, false);
+  assert.equal(loop.taste.scoreItem(item).score, 10);
+
+  // An external profile adopts an explicit loop override, not a silent mismatch.
+  const external = new TasteProfile({ likedKeywords: ['piano'] });
+  const withExternal = new LifeLoop({
+    now: () => at(27, 10),
+    taste: external,
+    tastePolicy: { baseScore: 42 },
+  });
+  assert.equal(external.policy.baseScore, 42);
+  assert.equal(withExternal.policy.taste.baseScore, 42);
+  const inherited = new LifeLoop({
+    now: () => at(27, 10),
+    taste: new TasteProfile({ policy: { baseScore: 44 } }),
+  });
+  assert.equal(inherited.tastePolicy.baseScore, 44);
+
+  for (const bad of [
+    { unknownKey: 1 },
+    { baseScore: -1 },
+    { likedKeywordMaxMatches: 1.5 },
+    { topicScoreMin: 5, topicScoreMax: 4 },
+    { freshnessHalfLifeDays: 0 },
+    { responseMoodDelta: { like: 2 } },
+    { responseTopicDelta: { maybe: 1 } },
+  ]) {
+    assert.throws(() => new TasteProfile({ policy: bad }), /taste policy/);
+    assert.throws(() => new LifeLoop({ now: () => at(27, 10), tastePolicy: bad }), /taste policy/);
+  }
 });

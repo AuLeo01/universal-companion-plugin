@@ -1,6 +1,69 @@
 # Changelog
 
 ## Unreleased
+- **依兩份獨立審查對 a7eece8 之建議修正（窗台寫入足跡錯誤回歸阻擋與 6 項非阻擋）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **阻擋：窗台寫入足跡失敗紀錄恢復分類、建議與提醒：** `renderWindowsill` 寫入足跡改讀 `entry.errorCategory || entry.error`（舊 payload 的 `error` 僅作 fallback），不再只讀非枚舉 `entry.error`；序列化後的 failed／unknown 寫入仍顯示共用錯誤分類白話、下一步建議與逐字固定提醒，sent／pending 不顯示錯誤區塊。以實際 `LocalCompanionHost` 產生 X 發文失敗／結果不明／已送出／待確認草稿，經 `JSON.parse(JSON.stringify(host.windowsillDay(...)))` 後渲染的回歸測試覆蓋，並保留舊窗台 `readError` 讀取相容。
+  - **非阻擋 1（舊 setup 系統訊息建議）：** `renderMessages` 對舊版 setup 系統訊息（缺分類或分類為「其他問題」）改用設定建議 `errorDisplayText('config')`，已帶明確分類（如憑據錯誤）的 setup 訊息仍保留該分類；舊 setup 訊息重啟正規化後渲染有回歸測試。
+  - **非阻擋 2（自檢安全前綴）：** `src/self-test.mjs` 結果新增安全的 `prefix` 欄位（失敗時經 `safeDetail` 遮罩），自檢失敗 UI 保留平台安全前綴；X 無預算自檢顯示「X 每日預算需大於 0 才能自檢（只讀取 users/me，費用上限 US$0.010）」、分類、建議、逐字提醒與接在提醒後的費用說明，有實際宿主自檢與 UI 回歸測試。
+  - **非阻擋 3（模型錯誤時間）：** `#buildCompanion` 重建 companion 時，若模型錯誤的分類、顯示文字與平台相同，沿用先前的 `errorAt`；改無關設定（如 `writeMode: 'pending'`）不再重置錯誤時間，N3 測試已補。
+  - **非阻擋 4（舊日記遷移測試）：** 補測試覆蓋舊自由文字「平台發文結果不明」「平台發文失敗」「平台同步失敗（x，其他問題）」「平台同步失敗：raw」載入後轉四欄、raw 不落地，正常 `{at, kind, text}` 日記保留。
+  - **非阻擋 5（讀取失敗項目四欄）：** `#readFailureItem` 移除可枚舉的 `readError`／`readErrorAt`／`readErrorSurface`，只留 `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`；`src/life.mjs` `#normalizeItem` 相容讀取 `errorCategory`（仍接受舊 `readError`），並補 life 與宿主讀取失敗回歸測試。
+  - **非阻擋 6（normalize 清理舊欄位）：** normalize windowsill 時一併刪除 `readErrorPlatform`，舊資料不殘留該欄位；既有舊窗台測試 fixture 加入 `readErrorPlatform` 並斷言輸出與狀態不含該欄位。
+  - **回歸測試：** 新增 5 項 `test/local-host.test.mjs` 測試（序列化窗台寫入錯誤、舊 setup 聊天紀錄重啟渲染、舊日記遷移、X 無預算自檢 UI、宿主讀取失敗四欄）並擴充 N3、舊窗台測試、`test/life.test.mjs` 與 `test/adapters.test.mjs` 斷言。既有測試全過。
+  - **驗證：** `npm run check` **306/306 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊，CI 三平台與雙複核尚未執行。
+- **依寶兒 2026-12-28 12:55 規格之修正（B1 宿主日記失敗條目四欄、B2 設定頁結果不明草稿改共用格式，並一併處理 N1–N5 與完工驗收 a–g）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **B1 宿主日記失敗條目改四欄：** `state.diary` 的失敗／結果不明／同步失敗條目改只存正規四欄 `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`，不再寫自由文字摘要；`confirmDraft` 的結果不明、自動同步的 failed／unknown 與同步例外都改走 `#appendErrorDiary`。正常日記維持 `{at, kind, text}`；舊自由文字日記在載入時正規化為四欄（舊文字歸「其他問題」），缺發生畫面時補安全標籤。
+  - **B2 設定頁草稿錯誤改共用格式：** `renderDrafts` 對帶錯誤欄位的待確認草稿顯示共用錯誤區塊（前綴「草稿尚未送出」），對結果不明草稿顯示共用錯誤區塊（前綴「結果不明」），都含分類白話、下一步建議與逐字固定提醒，不顯示平台原文；結果不明草稿仍保留草稿文字與「永不自動重發，請先到平台人工核對」。`#draftView` 回傳正規四欄並以非枚舉 `.error` getter 相容舊讀取。
+  - **N5 本機紀錄只序列化四欄：** journal、窗台讀取失敗紀錄與日記錯誤條目序列化 JSON 只輸出 `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`；舊呼叫端透過非枚舉 `error`（journal）與 `readError`／`readErrorAt`／`readErrorSurface`（窗台）getter 仍可讀取分類，getter 不落地。舊格式紀錄載入時遷移為正規四欄；同步 `SECURITY.md`、`docs/host/state-contract.md`、`docs/write/platform-writes.md` 的欄位事實（不改文本風格）。
+  - **N1–N4 與 a–g：** 自檢失敗訊息與 UI 結果改走共用 `errorDisplayText`／`formatErrorText`，`costNote` 固定接在提醒之後（N1、a）；自檢成功不再重複「連線成功」前綴（d）；人設載入警告不再輸出 parser 原文（N2）；模型錯誤的 `errorAt` 固定為首次發生時間，後續 snapshot 不變（N3）；舊版 setup／blocked 聊天系統訊息 fallback 對齊設定建議、涵蓋「尚未設定模型」並走共用格式（N4、f）；移除未用 `safeCategoryText()`（c）；補固定提醒字面字串測試，驗證開頭為 U+26A0 U+FE0F、結尾「已遺忘。」（e）；pending 草稿錯誤顯示已含在 B2（g）。
+  - **回歸測試：** 新增 7 項 `test/local-host.test.mjs` 測試（B1 日記四欄；B2 設定頁待確認／結果不明共用格式；N1 自檢順序與成功前綴；N2 人設警告；N3 錯誤時間固定；N4 舊聊天系統訊息；N5 journal／窗台序列化四欄與舊讀取相容）及 1 項 `test/adapters.test.mjs` 固定提醒字面測試。既有測試全過。
+  - **驗證：** `npm run check` **301/301 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊，CI 三平台與雙複核尚未執行。
+- **依寶兒 2026-12-28 11:51 規格之修正（聊天／叫醒錯誤通知、聊天紀錄系統錯誤、四欄紀錄與共用錯誤輸出）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **共用錯誤模組：** 所有錯誤顯示都由 `src/safe-errors.mjs` 同一套輸出：五類白話標題（憑據錯誤／權限不足／額度用完／網路問題／其他問題）、下一步建議與逐字固定提醒 `⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`。模組新增固定六個「發生畫面」純文字標籤 `ERROR_SURFACES`：自檢、窗台、設定、聊天、叫醒、聊天紀錄；並提供 `formatErrorText`、`createErrorRecord`、`normalizeErrorRecord`、`errorNotice` 共用格式化與四欄紀錄。自檢結果、窗台、設定、聊天／叫醒錯誤通知、聊天紀錄系統錯誤與 HTTP 錯誤 payload 都走同一套輸出，不各畫面自寫一份。
+  - **聊天／叫醒錯誤通知：** `/api/chat`、`/api/wake` 的模型未準備、模型呼叫失敗、模型回覆被安全閘門阻擋、叫醒探測失敗與訊息含密鑰被擋下等失敗通知，改為分類白話＋下一步建議＋固定提醒，不顯示平台或模型原始錯誤內容；伺服器以 `noticeKind` 區分錯誤與資訊，UI 改用共用 `showNotice` 顯示。睡眠中提示、安靜時段更新、喚醒成功等正常資訊不附提醒；正常聊天回覆、主動聯繫、分享留言與醒來報平安不改內容、不附提醒。
+  - **聊天紀錄系統錯誤：** setup／blocked 系統訊息不再顯示或保存原文，改存四欄且 `text` 為空；`renderMessages` 對含錯誤欄位的系統訊息與舊版 setup／blocked 訊息套用共用模組顯示分類、建議與提醒，正常聊天訊息維持原文。
+  - **本機紀錄改四欄：** journal、writes 紀錄、host state 的系統錯誤訊息、聊天紀錄系統錯誤與窗台讀取失敗紀錄只存分類、時間、平台、發生畫面四欄（`errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`；journal 沿用 `error` 欄位存分類，窗台讀取失敗另有 `readError`／`readErrorAt`／`readErrorSurface`），不存平台或模型原始訊息；舊紀錄載入時補齊四欄並把舊自由文字正規化為「其他問題」。使用者輸入以「模型還沒準備好：」等字樣開頭不再被改寫（只正規化系統訊息）。
+  - **回歸測試：** 新增 6 項 `test/local-host.test.mjs` 測試，覆蓋聊天與叫醒模型失敗通知含分類、建議與逐字提醒且無原始錯誤；setup／blocked 聊天紀錄四欄系統訊息；正常聊天、醒來報平安與睡眠提示不含提醒；舊窗台讀取失敗正規化成四欄安全標籤；UI 聊天／叫醒共用格式與正常回覆無提醒；UI 聊天紀錄系統錯誤走共用格式且無原始錯誤。既有測試全過。
+  - **驗證：** `npm run check` **293/293 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **依寶兒 2026-12-28 10:44 決定之修正（取代第四輪掃描修正）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **使用者錯誤畫面不再回顯平台原文：** 新增 `src/safe-errors.mjs` 共用固定提醒、五類白話標題（憑據錯誤／權限不足／額度用完／網路問題／其他問題）、下一步建議與分類器；自檢結果、窗台足跡與設定頁的錯誤只顯示分類白話、下一步建議與固定提醒 `⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`，不顯示平台原始錯誤訊息。自檢成功仍顯示連線成功，X 自檢 US$0.010 上限、費用透明、憑據／權限／額度／網路／其他分類與既有七項功能全部保留。
+  - **本機紀錄只存分類、時間與平台：** `src/self-test.mjs` 移除平台原始 `detail`；`src/writes.mjs`、`src/local-host.mjs` 的 journal、writes 紀錄、狀態檔、local-host 日記與窗台失敗紀錄只存分類標題，不存平台原始訊息；舊的自由文字錯誤在載入或更新時正規化為「其他問題」。`src/local-host-ui.mjs` 的 HTTP 錯誤與畫面只使用固定分類與固定建議。
+  - **遮罩不弱化、不新增形狀掃描：** 保留 `3343df8` 既有遮罩規則，並以 `d15b54c` 既有規則作為尾端字面反斜線的 fallback；不新增形狀規則，既有遮罩不低於先前版本。
+  - **回歸測試：** 更新既有測試並新增 5 項 `test/local-host.test.mjs` 回歸測試，覆蓋自檢結果、窗台足跡、設定頁錯誤畫面、HTTP 錯誤 payload 與 journal／窗台／狀態檔都不含平台原始訊息，且五類白話、下一步建議與固定提醒都在；保留路徑保真、`proxy-x-api-key`、`x-request-id` 與 `Invalid API key` 不誤遮等既有行為。
+  - **驗證：** `npm run check` **287/287 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **依寶兒同意之第三輪修正（完工驗收對 `d15b54c` 的遮罩阻擋 B1：雙層跳脫殘留後綴）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **結尾引號反斜線數量一致：** `REDACT_ESCAPED_JSON_KEY_VALUE` 的結尾引號改用捕獲群組後向引用並在頭尾加上 `(?<!\\)`，要求結尾與開頭具有相同反斜線數量、不從反斜線串中間匹配；`{\"refresh_token\":\"abc\\\",def\"}`、`{\"refresh_token\":\"abc\\\"}def\"}`、`{\"refresh_token\":\"abc\\\"]def\"}` 均完整遮成 `[redacted]`，不再留下 `,def`／`def` 後綴。替換回呼以開頭引號重建結尾引號（後向引用保證兩者相同）。未恢復全域 unescape，其他已通過行為未改動。
+  - **回歸測試：** `test/adapters.test.mjs` 新增上述三種雙層跳脫案例（直接呼叫 `redactSecrets()` 不傳設定憑據，並經 `selfTestPlatform()`），另以 `selfTestPlatform()` 傳入憑據 `abc",def` 驗證雙層跳脫錯誤不外洩 `def`；確認 `{\"refresh_token\":\"abc,def\",\"user\":\"bob\"}` 保留後方 user 欄位，並保留既有逗號／大括號／方括號／單引號、`{"refresh_token":"abc\"def"}`、`refresh_token='abc\'def'`、`password=abc,def`、`password=(abc,def)`、`proxy-x-api-key`、`x-request-id`、`Invalid API key` 不誤遮、路徑保真與既有 282 項全部測試。
+  - **驗證：** `npm run check` **282/282 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **複核阻擋 B1 修正（漏洞審查對 `69dce9f` 的遮罩問題第 2 輪／最後一輪自我修復）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **跳脫 JSON 與引號值遮罩：** `REDACT_ESCAPED_JSON_KEY_VALUE` 的值部分改為可容納逗號、大括號、方括號、單引號與 `\\.` 跳脫對，保留結尾引號與 `,`／`}`／`]`／行尾邊界；`{"refresh_token":"abc\"def"}` 不再留下 `def"` 後綴。`REDACT_KEY_VALUE` 的雙／單引號值支援 `\\.` 跳脫（如 `refresh_token='abc\'def'`），未加引號值放寬至非空白與非 `&` 字元以涵蓋逗號、括號等；不恢復全域 unescape，路徑反斜線保真不變。`redactSecrets()` 另加入憑據的單引號跳脫形式（`\'`）。
+  - **回歸測試：** `test/adapters.test.mjs` 直接呼叫 `redactSecrets()`（不傳設定憑據）並經 `selfTestPlatform()` 驗證：`{\"refresh_token\":\"abc,def\"}`、`abc}def`、`abc]def`、`abc'def`、`{"refresh_token":"abc\"def"}`、`refresh_token='abc\'def'`、`password=abc,def`、`password=(abc,def)` 均遮成 `[redacted]` 且不外洩後綴；保留 `proxy-x-api-key` 遮罩、`x-request-id` 與一般文字 `Invalid API key` 不誤遮、路徑反斜線保真，以及既有 281 項全部測試。
+  - **驗證：** `npm run check` **282/282 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **複核阻擋與非阻擋修正（兩份獨立複核對 `06a892d` 的 1 阻擋 N1 與非阻擋 A–C）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **阻擋 N1 儲存期間的背景輪詢：** 儲存成功改以處理當下的全域 `stateRequestSequence` 設 `stateResponseFloor`（不再只用儲存回應自身序號），儲存請求 pending 期間才開始的 `/api/state` 輪詢會被擋下；儲存回應之後才開始的輪詢仍可更新。補 click-level 回歸測試：儲存 pending → 啟動輪詢 → 先 resolve 儲存（23:30）→ 再 resolve 舊輪詢（22:30）欄位維持 23:30、dirty 清除；以及儲存後新輪詢可更新欄位。
+  - **非阻擋 A 跳脫 JSON 憑據：** `redactSecrets()` 在精確替換前加入憑據的 JSON-escaped 形式（含雙引號與反斜線、單層與雙層跳脫），並以專門的跳脫 JSON 鍵值規則遮罩，含引號的憑據不再留下後綴；補回歸測試。
+  - **非阻擋 B 舊 quiet-hours-updated 訊息：** 只有本次聊天動作（`chat: true`）且回應序號晚於儲存 floor、為目前最新渲染序號時，才允許聊天安靜時段更新繞過已確認值保護；儲存後才到的舊聊天快照即使最後一筆是舊 `quiet-hours-updated` 也不會覆寫已儲存欄位。補回歸測試。
+  - **非阻擋 C 遮罩保真度：** 不再全域正規化一般文字的 `\"`／`\'`，只針對跳脫 JSON 鍵值片段處理，路徑中的反斜線保留；金鑰前綴允許連字號組合（如 `proxy-x-api-key`）。補路徑保真與 `proxy-x-api-key` 回歸測試，同步更新 `SECURITY.md`、`docs/write/platform-writes.md` 中英說明。
+  - **驗證：** `npm run check` **281/281 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **複核非阻擋修正（兩份獨立複核對 `2413d11` 的 4 項非阻擋）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **X OAuth refresh 派送前失敗不記費：** `XAdapter` 在 `!dispatched` 時一律取消 reservation 並標記 `notDispatched`（含 OAuth refresh 的 HTTP 401／400 與 timeout）；`WriteService` 將此類錯誤記為 `failed`、`actualUsage.amount` 為 0、來源 `not-dispatched`，`spentUsd`／`reservedUsd` 皆為 0；真正送出後的 HTTP 500／timeout 仍照常記費。補 adapter 與 journal 回歸測試（含無外洩斷言）。
+  - **儲存 floor 只套用背景輪詢：** `stateResponseFloor` 只用於 `/api/state` 背景輪詢，儲存成功改用儲存回應自身序號；聊天、自檢等使用者動作回應一定渲染。另以已確認安靜時段值避免儲存期間的聊天舊狀態覆寫已儲存欄位；補 click-level「儲存中送出聊天、儲存先回應、聊天後回應」回歸測試。
+  - **遮罩防禦深度：** `redactSecrets()` 支援反斜線跳脫的 JSON 鍵名（如 `{\"refresh_token\":\"…\"}`）與 `x-api-key`／`x-goog-api-key` 等標頭，一般文字如 `x-request-id` 不誤遮；同步更新 `SECURITY.md`、`docs/write/platform-writes.md` 中英說明與回歸測試。
+  - **persona 文件欄位 id：** `docs/persona/README.md` 中英口味表後 6 列改為實際 `life-taste-response-*` HTML id（核心鍵欄維持 `responseMoodDelta.*`／`responseTopicDelta.*`），其餘列已核對一致。
+  - **驗證：** `npm run check` **279/279 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **第 1 輪自我修復（獨立審查 `85f0aa0` 的 2 阻擋與非阻擋）：** 本地 commit、未 push、未跑 CI，等待複查。
+  - **阻擋 1 自檢遮罩：** `redactSecrets()` 新增於 `src/allowlist.mjs`，`selfTestPlatform()` 會把設定中的實際憑據值（含 URL-encoded 形式）、Bearer／Basic 權杖、查詢／鍵名密鑰（`refresh_token`、`id_token`、`password`、`client_secret`、JSON 引號、`%3D` 等）與常見金鑰形狀遮罩為 `[redacted]`，一般錯誤如 `Invalid API key` 不誤遮；`SECURITY.md`、`docs/write/platform-writes.md` 同步說明設定憑據值也會遮罩。
+  - **阻擋 2 YouTube API key 自檢與配額：** `YouTubeAdapter.hasOAuth` 與 `checkPublicRead()`（`videos.list` 公開影片 1 unit）讓只有 API key 的自檢真正測試 key 且不再回報設定不完整；`#get()` 改在憑據解析完成、實際送出前才扣配額，設定／OAuth 失敗不扣 units；X OAuth refresh 在派送前的非傳輸錯誤會取消 reservation，不再扣款；補上 mock 回歸測試與文件（`docs/write/platform-writes.md`、`INSTALL-ME-FIRST_zh-TW.md`）。
+  - **非阻擋：** 自檢分類補 Graph code 190 與 OAuth 身分不符（config）並補測試；設定儲存回應加請求序號與 floor，晚到的舊 4 秒背景狀態輪詢不再覆寫剛儲存的安靜時段欄位（含 click-level 競態測試）；`docs/persona/README.md` 中英口味表改為 4 欄並列實際 `life-taste-*` 欄位 id；窗台足跡截斷時顯示「顯示 X / 共 N 筆」；自檢按鈕請求中停用並防重入；OneDrive 商業版資料夾（如 `OneDrive - Company`）在未設定環境變數時仍警告；`docs/write/platform-writes.md` 說明 `auto` 模式無送出前預估畫面；`CHANGELOG.md` 修正 `TASTE_POLICY`／`TasteProfile` 筆誤、`docs/STATUS.md` 加歷史 253/253 階段標記。
+  - **驗證：** `npm run check` **277/277 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
+- **地基缺口補強（真實憑據實測準備、安裝驗證、文件小債）：** 在 `review/installer` 以 `c0562a5` 為基準完成寶兒 2026-12-28 03:12 交辦的七項，本地 commit、未 push、未跑 CI，等待獨立審查。
+  - **平台連線自檢：** 新增 `src/self-test.mjs` 與設定頁「連線自檢（不發文）」三顆按鈕（YouTube／X／Meta），只讀取基本資料，不發文、不建立留言或按讚、不寫入 journal；結果分連線成功、憑據錯誤、額度用完、權限不足、網路問題、設定不完整、其他。X 自檢讀 `GET /2/users/me`、費用上限 US$0.010 且占用 X 每日預算（預算需大於 0）；YouTube 有 OAuth 時讀授權頻道、只有 API key 時讀公開影片（兩者都不發文，各 1 配額單位）；Meta 依已填帳號 ID。平台錯誤摘要只取安全欄位、遮罩 Bearer／Basic 與查詢密鑰並截短。全部 mock，未使用真實憑據。
+  - **發文帳單透明：** write journal 分開保存送出前 `costEstimate` 與送出後 `actualUsage`（來源 `not-dispatched`／`local-ledger`／`platform-not-reported`／`unknown`），舊狀態相容；草稿與窗台足跡分開顯示「費用：預估 …｜實際 …（來源）」，不混寫；X／YouTube 的實際是本機帳本估算，Meta 無本機帳本；未以真實帳單實測。
+  - **安裝驗證強化：** `scripts/first-run.mjs` 新增 OneDrive／iCloud 同步範圍警告、寫入權限不足白話訊息，安裝路徑支援含空格與中文使用者名稱；新增 Windows／macOS 啟動流程模擬測試（空格、中文、同步資料夾、權限不足）。安裝指南新增 SmartScreen 與 Gatekeeper 白話引導與文字示意（非真機截圖）；未真機驗證標示不變。
+  - **儲存往返覆蓋修復：** `src/local-host-ui.mjs` 所有設定欄位追蹤編輯／未儲存 dirty 與送出快照，快速連改以最後一次修改為準，舊回應不覆蓋正在編輯或已修改欄位，儲存成功才清除未保留欄位；含回歸測試。
+  - **文件小債清理：** 安裝指南明文列舉分享六步；`docs/persona/README.md` 新增 17 個口味權重中英對照表、可調 API 與設定頁欄位，`src/life.mjs` 的 `TASTE_POLICY`／`TasteProfile` 與設定頁可調；persona 文件「打錯字會大聲失敗」改為白話（欄位名稱打錯會直接報錯，不會默默忽略）；安裝指南的歷次驗證長紀錄移至 `docs/STATUS.md`；README、SECURITY、state-contract、platform-writes 同步更新。
+  - **安全不弱化：** 金鑰不輸出、完整性與簽章、SSRF 防護、憲章與三處拆分邊界維持不變；secret 掃描 0。
+  - **測試與文件：** 新增／擴充 `test/adapters.test.mjs`、`test/writes.test.mjs`、`test/life.test.mjs`、`test/local-host.test.mjs`、`test/supply-chain.test.mjs` 與自檢／費用／口味／儲存競態回歸測試；完整 `npm run check` 277/277 通過、secret 掃描 0、`verify-integrity` 71 檔案通過；文件維持中英雙語、狀態類內容只放 `docs/STATUS.md`；`SHA256SUMS` 重新產生。
 - **第二級推送與三平台 CI（6b8c9ba）：** `review/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 Ubuntu、Windows、macOS 三個 job 全部通過（整體 conclusion success）；`main` 的 `bb417bf` CI run 52044538316 三平台全部通過。README（中英雙語）、`INSTALL-ME-FIRST_zh-TW.md` 狀態段落同步更新，`SHA256SUMS` 重新產生。先前各筆「本地 commit、未 push、未跑 CI」為當時狀態，現由本筆覆蓋。
 - **獨立審查對 `7e8c09d` 的 R1 修正（設定欄位同步、註解與窗台跨午夜顯示）：**
   - R1：`syncQuietHoursFields()` 現在會跳過正在編輯或已修改但尚未儲存的安靜時段欄位；`#life-proactive-quiet-start`／`#life-proactive-quiet-end` 的 `input`／`change` 事件會標記 dirty，4 秒背景 refresh 與聊天回應不再覆寫非焦點但已編輯的欄位；伺服器值等於目前輸入值或設定儲存成功時才清除 dirty，儲存成功會接受伺服器新值，未編輯欄位在聊天直接寫入後仍會更新。

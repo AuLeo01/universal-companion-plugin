@@ -245,7 +245,8 @@ test('write service refuses private DNS before creating a journal record and rec
   address = '127.0.0.1';
   const failed = await c.writes.confirm(pending.id);
   assert.equal(failed.status, 'failed');
-  assert.match(failed.error, /private\/loopback/);
+  assert.equal(failed.error, '其他問題');
+  assert.doesNotMatch(failed.error, /private\/loopback/);
   assert.equal(calls, 0);
   assert.equal(c.writes.get(pending.id).status, 'failed');
 });

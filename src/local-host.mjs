@@ -18,6 +18,12 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createUniversalCompanion } from './factory.mjs';
 import { X_WRITE_COST_USD } from './adapters.mjs';
+import { SELF_TEST_PLATFORMS, selfTestPlatform } from './self-test.mjs';
+import {
+  ERROR_SURFACES, classifySafeError, createErrorRecord, errorCategoryAdvice, errorCategoryTitle,
+  errorNotice, formatErrorText, normalizeErrorCategoryKey, normalizeErrorCategoryLabel,
+  normalizeErrorRecord, normalizeErrorSurface, safeErrorInfo,
+} from './safe-errors.mjs';
 import { StateStore } from './state.mjs';
 import { isLoopbackHostname } from './allowlist.mjs';
 import { renderLocalHostHtml } from './local-host-ui.mjs';
@@ -130,6 +136,25 @@ const LIFE_SETTINGS_DEFAULTS = Object.freeze({
   },
   appointments: { maxPending: 3, minIntervalMinutes: 30 },
   writes: { dailyPlatformPostLimit: 2, dailyTotalPostLimit: 3 },
+  taste: {
+    baseScore: 30,
+    likedKeywordBonus: 15,
+    likedKeywordMaxMatches: 3,
+    likedAccountBonus: 20,
+    topicScoreStep: 10,
+    topicScoreMin: -25,
+    topicScoreMax: 25,
+    shareDesireBonusMax: 15,
+    moodBonusMax: 5,
+    freshnessBonusMax: 10,
+    freshnessHalfLifeDays: 3,
+    responseMoodLike: 0.2,
+    responseMoodDislike: -0.2,
+    responseMoodIgnore: -0.05,
+    responseTopicLike: 1,
+    responseTopicDislike: -1,
+    responseTopicIgnore: -0.2,
+  },
   recall: { shortTerm: true, longTerm: true, diary: true },
 });
 const LIFE_SECTION_KEYS = Object.freeze({
@@ -139,6 +164,7 @@ const LIFE_SECTION_KEYS = Object.freeze({
   memory: Object.keys(LIFE_SETTINGS_DEFAULTS.memory),
   appointments: Object.keys(LIFE_SETTINGS_DEFAULTS.appointments),
   writes: Object.keys(LIFE_SETTINGS_DEFAULTS.writes),
+  taste: Object.keys(LIFE_SETTINGS_DEFAULTS.taste),
   recall: Object.keys(LIFE_SETTINGS_DEFAULTS.recall),
 });
 function defaultLifeSettings() {
@@ -256,6 +282,25 @@ function validateLifeSettings(settings) {
   lifeNumber(settings.appointments.minIntervalMinutes, '預約最短間隔（分鐘）', 0, 1440);
   lifeInt(settings.writes.dailyPlatformPostLimit, '每平台每日發文上限', 0, 50);
   lifeInt(settings.writes.dailyTotalPostLimit, '每日總發文上限', 0, 100);
+  const t = settings.taste;
+  lifeInt(t.baseScore, '口味基本分', 0, 100);
+  lifeInt(t.likedKeywordBonus, '喜歡關鍵字加分', 0, 100);
+  lifeInt(t.likedKeywordMaxMatches, '喜歡關鍵字最多計次', 1, 20);
+  lifeInt(t.likedAccountBonus, '喜歡帳號加分', 0, 100);
+  lifeInt(t.topicScoreStep, '主題分數倍率', 0, 100);
+  lifeInt(t.topicScoreMin, '主題分數下限', -100, 0);
+  lifeInt(t.topicScoreMax, '主題分數上限', 0, 100);
+  if (t.topicScoreMin > t.topicScoreMax) throw new TypeError('主題分數下限不能高於上限');
+  lifeInt(t.shareDesireBonusMax, '分享慾望最高加分', 0, 100);
+  lifeInt(t.moodBonusMax, '心情最高加分', 0, 100);
+  lifeInt(t.freshnessBonusMax, '新鮮度最高加分', 0, 100);
+  lifeNumber(t.freshnessHalfLifeDays, '新鮮度半衰期（天）', 0.01, 365);
+  lifeNumber(t.responseMoodLike, '喜歡時心情變化', -1, 1);
+  lifeNumber(t.responseMoodDislike, '不喜歡時心情變化', -1, 1);
+  lifeNumber(t.responseMoodIgnore, '忽略時心情變化', -1, 1);
+  lifeNumber(t.responseTopicLike, '喜歡時主題分數變化', -10, 10);
+  lifeNumber(t.responseTopicDislike, '不喜歡時主題分數變化', -10, 10);
+  lifeNumber(t.responseTopicIgnore, '忽略時主題分數變化', -10, 10);
   for (const type of ['shortTerm', 'longTerm', 'diary']) {
     if (typeof settings.recall[type] !== 'boolean') throw new TypeError('記憶召回開關必須是布林值');
   }
@@ -398,8 +443,8 @@ function loadPersonaInput({ root, personaPath = null, examplePersonaPath = null 
         label: candidate.label,
         warning: warnings.length > 0 ? warnings.join(' ') : null,
       };
-    } catch (error) {
-      warnings.push(`${candidate.local ? 'persona.local.json' : '範例人設'} 無法使用，已忽略（${error.message}）。`);
+    } catch {
+      warnings.push(`${candidate.local ? 'persona.local.json' : '範例人設'} 無法使用，已忽略（檔案格式或欄位不正確）。`);
     }
   }
   return { persona: null, label: '讀取失敗', warning: warnings.join(' ') || '人設檔無法使用。' };
@@ -597,24 +642,81 @@ function normalizeHostState(raw, environment, defaults = {}) {
   } catch {
     base.settings.life = baseLife;
   }
+  const safeStoredText = (text) => {
+    if (text.startsWith('平台同步失敗：')) return `平台同步失敗（${errorCategoryTitle('other')}）。`;
+    if (text.startsWith('平台讀取失敗：')) return `平台讀取失敗（${errorCategoryTitle('other')}）。`;
+    if (text.startsWith('模型還沒準備好：')) {
+      return `模型還沒準備好：${errorCategoryTitle('other')}：${errorCategoryAdvice('other')}`;
+    }
+    return text;
+  };
+  const errorMessageKinds = new Set(['setup', 'blocked']);
+  const storedErrorRecord = (value, defaults) => normalizeErrorRecord(value, defaults);
   if (Array.isArray(raw.messages)) {
     base.messages = raw.messages.filter((message) => isPlainObject(message)
       && ['user', 'companion', 'system'].includes(message.role)
-      && typeof message.text === 'string').slice(-MAX_MESSAGES).map((message) => ({
-      id: typeof message.id === 'string' ? message.id : `msg-${Math.random().toString(36).slice(2)}`,
-      role: message.role,
-      text: message.text,
-      kind: typeof message.kind === 'string' ? message.kind : null,
-      at: safeIso(message.at) ?? new Date(0).toISOString(),
-    }));
+      && typeof message.text === 'string').slice(-MAX_MESSAGES).map((message) => {
+      const at = safeIso(message.at) ?? new Date(0).toISOString();
+      const kind = typeof message.kind === 'string' ? message.kind : null;
+      const hasErrorColumns = ['errorCategory', 'errorAt', 'errorPlatform', 'errorSurface']
+        .some((key) => typeof message[key] === 'string' && message[key] !== '');
+      let text = message.text;
+      let errorRecord = null;
+      if (hasErrorColumns) {
+        errorRecord = storedErrorRecord(message, {
+          at,
+          platform: 'local',
+          surface: ERROR_SURFACES.chatRecord,
+        });
+        text = '';
+      } else if (errorMessageKinds.has(kind)) {
+        errorRecord = createErrorRecord({
+          category: text.startsWith('模型還沒準備好') ? 'config' : 'other',
+          at,
+          platform: 'local',
+          surface: ERROR_SURFACES.chatRecord,
+        });
+        text = '';
+      } else if (message.role === 'system') {
+        // Only system notices are normalized; a user's own message must stay
+        // exactly as typed even if it begins with a legacy error prefix.
+        text = safeStoredText(text);
+      }
+      return {
+        id: typeof message.id === 'string' ? message.id : `msg-${Math.random().toString(36).slice(2)}`,
+        role: message.role,
+        text,
+        kind,
+        at,
+        ...(errorRecord ?? {}),
+      };
+    });
   }
   if (Array.isArray(raw.diary)) {
-    base.diary = raw.diary.filter((entry) => isPlainObject(entry)
-      && typeof entry.text === 'string').slice(-MAX_DIARY).map((entry) => ({
-      at: safeIso(entry.at) ?? new Date(0).toISOString(),
-      kind: typeof entry.kind === 'string' ? entry.kind : 'note',
-      text: entry.text,
-    }));
+    base.diary = raw.diary.filter((entry) => isPlainObject(entry)).slice(-MAX_DIARY).map((entry) => {
+      const text = typeof entry.text === 'string' ? entry.text : '';
+      const hasErrorColumns = ['errorCategory', 'errorAt', 'errorPlatform', 'errorSurface']
+        .some((key) => typeof entry[key] === 'string' && entry[key] !== '');
+      const legacyFailure = /^(平台發文結果不明|平台發文失敗|平台同步失敗)/.test(text);
+      if (hasErrorColumns || legacyFailure) {
+        const legacyTitle = ['憑據錯誤', '權限不足', '額度用完', '網路問題', '其他問題']
+          .find((title) => text.includes(title));
+        const platformMatch = /^平台同步失敗（([^，）]+)[，）]/.exec(text);
+        const record = normalizeErrorRecord(entry, {
+          category: legacyTitle ?? 'other',
+          at: safeIso(entry.errorAt ?? entry.at) ?? new Date(0).toISOString(),
+          platform: platformMatch?.[1] ?? 'local',
+          surface: ERROR_SURFACES.windowsill,
+        });
+        return { ...record };
+      }
+      if (typeof entry.text !== 'string') return null;
+      return {
+        at: safeIso(entry.at) ?? new Date(0).toISOString(),
+        kind: typeof entry.kind === 'string' ? entry.kind : 'note',
+        text: safeStoredText(entry.text),
+      };
+    }).filter(Boolean);
   }
   if (isPlainObject(raw.sleep)) {
     base.sleep = {
@@ -657,7 +759,43 @@ function normalizeHostState(raw, environment, defaults = {}) {
       base.writeControl = defaultWriteControlState();
     }
   }
-  if (isPlainObject(raw.lifeLoop)) base.lifeLoop = raw.lifeLoop;
+  if (isPlainObject(raw.lifeLoop)) {
+    const lifeLoop = { ...raw.lifeLoop };
+    if (isPlainObject(lifeLoop.windowsill) && isPlainObject(lifeLoop.windowsill.days)) {
+      const days = {};
+      for (const [date, day] of Object.entries(lifeLoop.windowsill.days)) {
+        if (!isPlainObject(day) || !Array.isArray(day.seen)) {
+          days[date] = day;
+          continue;
+        }
+        days[date] = {
+          ...day,
+          seen: day.seen.map((entry) => {
+            if (!isPlainObject(entry)
+                || (typeof entry.errorCategory !== 'string' && typeof entry.readError !== 'string')) {
+              return entry;
+            }
+            const category = normalizeErrorCategoryLabel(entry.errorCategory ?? entry.readError);
+            const at = safeIso(entry.errorAt ?? entry.readErrorAt ?? entry.at) ?? new Date(0).toISOString();
+            const record = createErrorRecord({
+              category,
+              at,
+              platform: entry.errorPlatform ?? entry.platform,
+              surface: entry.errorSurface ?? entry.readErrorSurface ?? ERROR_SURFACES.windowsill,
+            });
+            const rest = { ...entry };
+            delete rest.readError;
+            delete rest.readErrorAt;
+            delete rest.readErrorSurface;
+            delete rest.readErrorPlatform;
+            return { ...rest, ...record };
+          }),
+        };
+      }
+      lifeLoop.windowsill = { ...lifeLoop.windowsill, days };
+    }
+    base.lifeLoop = lifeLoop;
+  }
   if (isPlainObject(raw.lastPush)) {
     base.lastPush = {
       at: safeIso(raw.lastPush.at),
@@ -847,6 +985,7 @@ export class LocalCompanionHost {
     this.persona = this.#personaInfo.persona;
     this.warning = this.#personaInfo.warning;
     this.modelError = null;
+    this.modelErrorInfo = null;
     this.requestTracker = new RequestTracker({
       state: this.state.requests,
       random: this.#random,
@@ -928,6 +1067,29 @@ export class LocalCompanionHost {
       writeLimits: {
         dailyPlatformPostLimit: life.writes.dailyPlatformPostLimit,
         dailyTotalPostLimit: life.writes.dailyTotalPostLimit,
+      },
+      tastePolicy: {
+        baseScore: life.taste.baseScore,
+        likedKeywordBonus: life.taste.likedKeywordBonus,
+        likedKeywordMaxMatches: life.taste.likedKeywordMaxMatches,
+        likedAccountBonus: life.taste.likedAccountBonus,
+        topicScoreStep: life.taste.topicScoreStep,
+        topicScoreMin: life.taste.topicScoreMin,
+        topicScoreMax: life.taste.topicScoreMax,
+        shareDesireBonusMax: life.taste.shareDesireBonusMax,
+        moodBonusMax: life.taste.moodBonusMax,
+        freshnessBonusMax: life.taste.freshnessBonusMax,
+        freshnessHalfLifeDays: life.taste.freshnessHalfLifeDays,
+        responseMoodDelta: {
+          like: life.taste.responseMoodLike,
+          dislike: life.taste.responseMoodDislike,
+          ignore: life.taste.responseMoodIgnore,
+        },
+        responseTopicDelta: {
+          like: life.taste.responseTopicLike,
+          dislike: life.taste.responseTopicDislike,
+          ignore: life.taste.responseTopicIgnore,
+        },
       },
       memoryPolicy: {
         types: {
@@ -1042,9 +1204,22 @@ export class LocalCompanionHost {
     try {
       companion = createUniversalCompanion({ ...common, config: { ...common.config, model: this.#modelConfig() } });
       this.modelError = null;
+      this.modelErrorInfo = null;
     } catch (error) {
       if (!settings.provider) throw error;
-      this.modelError = error.message;
+      const previous = this.modelErrorInfo;
+      const nextInfo = safeErrorInfo(error, { platform: settings.provider ?? 'model' });
+      const sameError = previous
+        && previous.errorAt
+        && previous.category === nextInfo.category
+        && previous.display === nextInfo.display
+        && previous.platform === nextInfo.platform;
+      const info = {
+        ...nextInfo,
+        errorAt: sameError ? previous.errorAt : this.#now().toISOString(),
+      };
+      this.modelErrorInfo = info;
+      this.modelError = info.display;
       companion = createUniversalCompanion({ ...common, config: { ...common.config, model: { provider: null } } });
     }
     return companion;
@@ -1112,19 +1287,22 @@ export class LocalCompanionHost {
     this.#lifeLoop = this.#buildLifeLoop(snapshot, preferSettings);
   }
 
-  #appendMessage(role, text, kind = null) {
+  #appendMessage(role, text, kind = null, {
+    at = null, errorRecord = null,
+  } = {}) {
     // A proactive or otherwise interleaved companion message breaks the
     // immediate-next-sentence link, so drop any quiet-hours candidate.
     if (role === 'companion' && kind !== 'quiet-hours-proposal') {
       this.#clearQuietHoursCandidate();
     }
-    const at = this.#now().toISOString();
+    const messageAt = at === null ? this.#now().toISOString() : toDate(at, 'at').toISOString();
     const message = {
       id: `msg-${this.state.nextMessageId}`,
       role,
       text,
       kind,
-      at,
+      at: messageAt,
+      ...(errorRecord ?? {}),
     };
     this.state.nextMessageId += 1;
     this.state.messages.push(message);
@@ -1134,12 +1312,42 @@ export class LocalCompanionHost {
     return message;
   }
 
+  #appendErrorMessage(category, {
+    kind = 'setup', at = null, platform = null, surface = ERROR_SURFACES.chatRecord,
+  } = {}) {
+    const messageAt = at === null ? this.#now() : toDate(at, 'at');
+    const errorRecord = createErrorRecord({
+      category,
+      at: messageAt,
+      platform: platform ?? this.state.settings.provider ?? 'local',
+      surface,
+    });
+    return this.#appendMessage('system', '', kind, {
+      at: messageAt,
+      errorRecord,
+    });
+  }
+
   #clearQuietHoursCandidate() {
     this.state.pendingQuietHours = null;
   }
 
   #appendDiary(kind, text) {
     this.state.diary.push({ at: this.#now().toISOString(), kind, text });
+    if (this.state.diary.length > MAX_DIARY) {
+      this.state.diary.splice(0, this.state.diary.length - MAX_DIARY);
+    }
+  }
+  #appendErrorDiary(category, {
+    at = null, platform = null, surface = ERROR_SURFACES.windowsill,
+  } = {}) {
+    const record = createErrorRecord({
+      category,
+      at: at ?? this.#now(),
+      platform: platform ?? 'local',
+      surface,
+    });
+    this.state.diary.push({ ...record });
     if (this.state.diary.length > MAX_DIARY) {
       this.state.diary.splice(0, this.state.diary.length - MAX_DIARY);
     }
@@ -1154,7 +1362,7 @@ export class LocalCompanionHost {
   }
 
   errorMessage(error) {
-    return this.#safeMessage(error?.message ?? 'request failed');
+    return safeErrorInfo(error).display;
   }
 
   save() {
@@ -1208,14 +1416,24 @@ export class LocalCompanionHost {
 
   async #tryWake({ now = this.#now(), force = false } = {}) {
     if (!this.state.sleep.sleeping) return { woke: false, alreadyAwake: true };
-    if (!this.companion.model) {
-      return { woke: false, message: this.modelError || '尚未設定可用的模型，無法叫醒。' };
-    }
     const at = toDate(now, 'now');
+    const platform = this.state.settings.provider ?? 'model';
+    if (!this.companion.model) {
+      const notice = errorNotice(this.modelErrorInfo?.category ?? 'config', {
+        prefix: '尚未設定可用的模型，無法叫醒',
+        platform,
+        surface: ERROR_SURFACES.wake,
+        at,
+      });
+      return { woke: false, message: notice.notice, ...notice };
+    }
     if (!force && this.state.sleep.lastProbeAt) {
       const elapsed = at.getTime() - Date.parse(this.state.sleep.lastProbeAt);
       if (elapsed < this.#wakeProbeMinIntervalMs) {
-        return { woke: false, message: '角色正在睡覺，現在沒有回覆。' };
+        const message = '角色正在睡覺，現在沒有回覆。';
+        return {
+          woke: false, message, noticeKind: 'info', notice: message,
+        };
       }
     }
     const sleepState = this.state.sleep;
@@ -1229,7 +1447,10 @@ export class LocalCompanionHost {
       if (this.state.sleep !== sleepState || this.state.sleep.since !== sleepSince
           || this.state.sleep.reason !== sleepReason) {
         this.save();
-        return { woke: false, message: '睡眠狀態在探測期間已改變，這次不叫醒。' };
+        const message = '睡眠狀態在探測期間已改變，這次不叫醒。';
+        return {
+          woke: false, message, noticeKind: 'info', notice: message,
+        };
       }
       return null;
     };
@@ -1240,11 +1461,17 @@ export class LocalCompanionHost {
       if (interrupted) return interrupted;
       const text = extractModelText(this.companion.model.provider, response).trim();
       if (!text) throw new Error('model probe returned no text');
-    } catch {
+    } catch (error) {
       const interrupted = probeInterrupted();
       if (interrupted) return interrupted;
       this.save();
-      return { woke: false, message: '模型還是連不上，角色繼續睡。' };
+      const notice = errorNotice(classifySafeError(error), {
+        prefix: '模型還是連不上，角色繼續睡',
+        platform,
+        surface: ERROR_SURFACES.wake,
+        at,
+      });
+      return { woke: false, message: notice.notice, ...notice };
     }
     this.state.sleep = {
       sleeping: false, since: null, reason: null, farewell: null, requestLine: null, lastProbeAt: null,
@@ -1254,7 +1481,10 @@ export class LocalCompanionHost {
     try { this.#lifeLoop?.setSleepState({ sleeping: false }); } catch { /* best effort */ }
     this.state.stats.wakes += 1;
     this.save();
-    return { woke: true, message: '角色醒了。' };
+    const message = '角色醒了。';
+    return {
+      woke: true, message, noticeKind: 'info', notice: message,
+    };
   }
 
   #personaPrompt() {
@@ -1311,9 +1541,8 @@ export class LocalCompanionHost {
       return {
         ok: false,
         setup: true,
-        message: this.modelError
-          ? `模型還沒準備好：${this.modelError}`
-          : '尚未設定模型。請在上方選擇本機模型或雲端模型，儲存後再聊天。',
+        category: this.modelErrorInfo?.category ?? 'config',
+        prefix: '模型還沒準備好',
       };
     }
     const recall = this.#recallPrompt();
@@ -1326,9 +1555,19 @@ export class LocalCompanionHost {
       return { ok: true, text };
     } catch (error) {
       if (/possible secret|blocked:/.test(String(error?.message ?? '')) && !error?.status) {
-        return { ok: false, blocked: true, message: '模型回覆含有敏感內容，已阻擋。' };
+        return {
+          ok: false,
+          blocked: true,
+          category: 'other',
+          prefix: '模型回覆含有敏感內容，已阻擋',
+        };
       }
-      return { ok: false, failure: classifyModelFailure(error), error };
+      return {
+        ok: false,
+        failure: classifyModelFailure(error),
+        category: classifySafeError(error),
+        error,
+      };
     }
   }
 
@@ -1395,18 +1634,25 @@ export class LocalCompanionHost {
     if (typeof input !== 'string' || input.trim() === '') throw new TypeError('訊息不能是空的');
     const text = input.trim();
     if (text.length > 4000) throw new TypeError('訊息太長，請縮短到 4000 字以內');
+    const at = toDate(now, 'now');
+    const platform = this.state.settings.provider ?? 'local';
     try {
       this.companion.safetyGate.assertSafeText(text);
     } catch {
       // A blocked message is still a reply to any pending candidate; the
       // candidate only survives the immediate next sentence.
       this.#clearQuietHoursCandidate();
+      const notice = errorNotice('other', {
+        prefix: '這句話裡有像密碼或金鑰的內容，我不會送出',
+        platform,
+        surface: ERROR_SURFACES.chat,
+        at,
+      });
       return {
-        notice: '這句話裡有像密碼或金鑰的內容，我不會送出。',
+        ...notice,
         state: this.snapshot(),
       };
     }
-    const at = toDate(now, 'now');
     this.#appendMessage('user', text, 'chat');
     this.state.proactive.lastUserAt = at.toISOString();
     this.state.stats.chats += 1;
@@ -1458,7 +1704,7 @@ export class LocalCompanionHost {
       }
     }
 
-    let notice = null;
+    let noticePayload = null;
     if (this.state.sleep.sleeping) {
       // Sleeping breaks the immediate-next-sentence link for any candidate.
       this.#clearQuietHoursCandidate();
@@ -1466,23 +1712,29 @@ export class LocalCompanionHost {
         const last = this.state.sleep.lastProbeAt ? Date.parse(this.state.sleep.lastProbeAt) : 0;
         if (at.getTime() - last >= this.#wakeProbeMinIntervalMs) {
           const result = await this.#tryWake({ now: at, force: false });
-          if (!result.woke) notice = result.message;
+          if (!result.woke) {
+            noticePayload = result.noticeKind
+              ? result
+              : { noticeKind: 'info', notice: result.message };
+          }
         } else {
-          notice = '角色正在睡覺，現在沒有回覆。';
+          const message = '角色正在睡覺，現在沒有回覆。';
+          noticePayload = { noticeKind: 'info', notice: message };
         }
       } else {
-        notice = '角色正在睡覺，現在沒有回覆。';
+        const message = '角色正在睡覺，現在沒有回覆。';
+        noticePayload = { noticeKind: 'info', notice: message };
       }
       if (this.state.sleep.sleeping) {
         this.save();
-        return { sleeping: true, notice, state: this.snapshot() };
+        return { sleeping: true, ...(noticePayload ?? {}), state: this.snapshot() };
       }
     }
 
     const quietReply = await this.#handleQuietHoursChat(text, at);
     if (quietReply) {
       this.save();
-      return { notice: quietReply.notice, state: this.snapshot() };
+      return { notice: quietReply.notice, noticeKind: 'info', state: this.snapshot() };
     }
 
     const reply = await this.#generateReply();
@@ -1493,23 +1745,54 @@ export class LocalCompanionHost {
         this.#appendMessage('companion', dailyRequest.line, 'daily-request');
       }
       this.save();
-      return { notice, state: this.snapshot() };
+      return {
+        ...(noticePayload ?? { notice: null }),
+        state: this.snapshot(),
+      };
     }
     if (reply.setup) {
-      this.#appendMessage('system', reply.message, 'setup');
+      const notice = errorNotice(reply.category, {
+        prefix: reply.prefix,
+        platform,
+        surface: ERROR_SURFACES.chat,
+        at,
+      });
+      this.#appendErrorMessage(reply.category, {
+        kind: 'setup',
+        at,
+        platform,
+        surface: ERROR_SURFACES.chatRecord,
+      });
       this.save();
-      return { notice: reply.message, state: this.snapshot() };
+      return { ...notice, state: this.snapshot() };
     }
     if (reply.blocked) {
-      this.#appendMessage('system', reply.message, 'blocked');
+      const notice = errorNotice(reply.category, {
+        prefix: reply.prefix,
+        platform,
+        surface: ERROR_SURFACES.chat,
+        at,
+      });
+      this.#appendErrorMessage(reply.category, {
+        kind: 'blocked',
+        at,
+        platform,
+        surface: ERROR_SURFACES.chatRecord,
+      });
       this.save();
-      return { notice: reply.message, state: this.snapshot() };
+      return { ...notice, state: this.snapshot() };
     }
     this.#enterSleep(reply.failure, at);
     this.save();
+    const notice = errorNotice(reply.category, {
+      prefix: '模型目前無法使用，角色先去睡覺了',
+      platform,
+      surface: ERROR_SURFACES.chat,
+      at,
+    });
     return {
       sleeping: true,
-      notice: '模型目前無法使用，角色先去睡覺了。',
+      ...notice,
       state: this.snapshot(),
     };
   }
@@ -1561,7 +1844,29 @@ export class LocalCompanionHost {
 
   #draftView(record) {
     const meta = this.state.pendingMeta[record.id] ?? {};
-    return { ...record, title: meta.title ?? null, url: meta.url ?? null, whyShare: meta.whyShare ?? null };
+    const error = normalizeErrorCategoryLabel(record.errorCategory ?? record.error);
+    const errorRecord = error
+      ? normalizeErrorRecord(record, {
+        category: error,
+        at: record.errorAt ?? record.updatedAt ?? record.createdAt,
+        platform: record.platform,
+        surface: ERROR_SURFACES.windowsill,
+      })
+      : null;
+    const view = {
+      ...record,
+      ...(errorRecord ?? {}),
+      title: meta.title ?? null,
+      url: meta.url ?? null,
+      whyShare: meta.whyShare ?? null,
+    };
+    if (error) {
+      Object.defineProperty(view, 'error', {
+        enumerable: false,
+        get() { return this.errorCategory; },
+      });
+    }
+    return view;
   }
 
   async confirmDraft(id, { now = this.#now() } = {}) {
@@ -1594,7 +1899,11 @@ export class LocalCompanionHost {
       } catch { /* outcome memory must never block draft confirmation */ }
     }
     if (result?.status === 'unknown') {
-      this.#appendDiary('write', '平台發文結果不明，已標記；不會自動重發。');
+      this.#appendErrorDiary(result.errorCategory ?? result.error ?? 'other', {
+        at,
+        platform: meta?.platform ?? result.platform ?? 'local',
+        surface: ERROR_SURFACES.windowsill,
+      });
     }
     let message = '草稿已送出確認。';
     if (sleepingAfter && result?.status === 'sent') {
@@ -1664,15 +1973,17 @@ export class LocalCompanionHost {
   }
 
   #readFailureItem(platform, index, error) {
-    let reason = '平台讀取失敗';
-    try {
-      reason = `平台讀取失敗：${this.companion.safetyGate.assertSafeText(String(error?.message ?? 'unknown').slice(0, 160))}`;
-    } catch { /* keep generic reason */ }
+    const record = createErrorRecord({
+      category: classifySafeError(error),
+      at: this.#now(),
+      platform,
+      surface: ERROR_SURFACES.windowsill,
+    });
     return {
       platform,
       id: `read-error-${platform}-${index}`,
       title: '平台讀取失敗',
-      readError: reason,
+      ...record,
     };
   }
 
@@ -2011,17 +2322,29 @@ export class LocalCompanionHost {
         } catch { /* outcome memory must never block posting */ }
       }
       if (record.status === 'failed') {
-        this.#appendDiary('write', '平台發文失敗，未送出；不會自動重試。');
+        this.#appendErrorDiary(record.errorCategory ?? record.error ?? 'other', {
+          at,
+          platform,
+          surface: ERROR_SURFACES.windowsill,
+        });
       }
       if (record.status === 'unknown') {
-        this.#appendDiary('write', '平台發文結果不明，已標記；不會自動重發。');
+        this.#appendErrorDiary(record.errorCategory ?? record.error ?? 'other', {
+          at,
+          platform,
+          surface: ERROR_SURFACES.windowsill,
+        });
       }
       this.save();
       return { record };
     } catch (error) {
-      let reason = '平台同步失敗';
-      try { reason = `平台同步失敗：${this.companion.safetyGate.assertSafeText(String(error?.message ?? '').slice(0, 160))}`; } catch { /* generic */ }
-      this.#appendDiary('write', reason);
+      const category = classifySafeError(error);
+      const reason = `平台同步失敗（${platform}，${errorCategoryTitle(category)}）。`;
+      this.#appendErrorDiary(category, {
+        at,
+        platform,
+        surface: ERROR_SURFACES.windowsill,
+      });
       return { failed: reason };
     }
   }
@@ -2253,6 +2576,17 @@ export class LocalCompanionHost {
   windowsillDay(date = null) {
     const day = this.#lifeLoop.windowsill.day(date);
     const proactive = this.state.settings.life.proactive;
+    const timezone = this.state.settings.timezone ?? null;
+    const allWrites = this.companion.writes.list()
+      .filter((record) => [record.createdAt, record.updatedAt].some((iso) => {
+        if (typeof iso !== 'string') return false;
+        try {
+          return localDateKey(new Date(iso), timezone) === day.date;
+        } catch {
+          return false;
+        }
+      }))
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     return {
       day,
       days: this.#lifeLoop.windowsill.days(),
@@ -2260,9 +2594,24 @@ export class LocalCompanionHost {
       quietHours: {
         start: proactive.quietStart,
         end: proactive.quietEnd,
-        timezone: this.state.settings.timezone ?? null,
+        timezone,
       },
+      writes: allWrites.slice(0, 200).map((record) => this.#draftView(record)),
+      writesTotal: allWrites.length,
     };
+  }
+
+  async selfTest(platform) {
+    const name = String(platform ?? '').trim().toLowerCase();
+    if (!SELF_TEST_PLATFORMS.includes(name)) {
+      throw new TypeError('不支援的自檢平台');
+    }
+    const result = await selfTestPlatform(name, {
+      companion: this.companion,
+      settings: this.state.settings,
+      credentialFlags: this.#platformCredentials(),
+    });
+    return { result, state: this.snapshot() };
   }
 
   scheduleAppointment({ at, activity, note = null, now = this.#now() } = {}) {
@@ -2568,6 +2917,14 @@ export class LocalCompanionHost {
         allowCustomLocalEndpoint: Boolean(settings.allowCustomLocalEndpoint),
         hasApiKey: Boolean(this.#environment.MODEL_API_KEY),
         error: this.modelError,
+        errorRecord: this.modelErrorInfo
+          ? createErrorRecord({
+            category: this.modelErrorInfo.category,
+            at: this.modelErrorInfo.errorAt ?? now,
+            platform: settings.provider ?? 'model',
+            surface: ERROR_SURFACES.settings,
+          })
+          : null,
         writeEnabled: policy.enabled,
         readOnly: !policy.enabled,
       },
@@ -2760,6 +3117,11 @@ export async function startLocalHost(options = {}) {
         json(res, 200, { ...result, state: result.state ?? host.snapshot() });
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/api/self-test') {
+        const body = await readJsonBody(req);
+        json(res, 200, await host.selfTest(body.platform));
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         const body = await readJsonBody(req);
         const result = await host.updateSettings(body);
@@ -2820,7 +3182,14 @@ export async function startLocalHost(options = {}) {
       json(res, 404, { error: 'not found' });
     } catch (error) {
       const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
-      json(res, status, { error: host.errorMessage(error) });
+      const info = safeErrorInfo(error);
+      json(res, status, {
+        error: info.message,
+        errorCategory: info.category,
+        errorTitle: info.title,
+        errorAdvice: info.advice,
+        errorReminder: info.reminder,
+      });
     }
   });
   await new Promise((resolvePromise, reject) => {

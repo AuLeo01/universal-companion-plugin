@@ -134,6 +134,32 @@ Cyrillic U+0430、Cyrillic U+0455、希臘 U+03B1 等長得很像的
   `scoreItem()` 回 `filtered`／`reason`／`score`／`matches`／
   `matchedTopics`；你回喜歡／不喜歡／忽略，
   `recordResponse()` 就調整心情與主題分數，越用越懂你。
+  預設權重如下：本地宿主設定頁有 17 個 `life-taste-*` 欄位可直接調整，
+  儲存後套用；程式端可用 `new TasteProfile({ policy })`、
+  `TasteProfile.update({ policy })` 或 `new LifeLoop({ tastePolicy })`，
+  `LifeLoop.policy.taste` 與 `LifeLoop.tastePolicy` 回目前值。
+  巢狀的 `responseMoodDelta`／`responseTopicDelta` 在設定頁是六個扁平欄位。
+  未知鍵或超範圍值會直接報錯。
+
+| 設定頁欄位 id | 核心鍵 | 預設（範圍） | 作用 |
+| --- | --- | --- | --- |
+| `life-taste-base-score` | `baseScore` | 30（0–100） | 每則內容的基本分。 |
+| `life-taste-liked-keyword-bonus` | `likedKeywordBonus` | 15（0–100） | 每個命中的喜歡關鍵字加分。 |
+| `life-taste-liked-keyword-max-matches` | `likedKeywordMaxMatches` | 3（1–20 整數） | 最多計分的喜歡關鍵字數量。 |
+| `life-taste-liked-account-bonus` | `likedAccountBonus` | 20（0–100） | 命中喜歡帳號時加一次分。 |
+| `life-taste-topic-score-step` | `topicScoreStep` | 10（0–100） | 主題累積分數乘上的倍率。 |
+| `life-taste-topic-score-min` | `topicScoreMin` | -25（-100–0） | 主題加分下限（不可高於上限）。 |
+| `life-taste-topic-score-max` | `topicScoreMax` | 25（0–100） | 主題加分上限。 |
+| `life-taste-share-desire-bonus-max` | `shareDesireBonusMax` | 15（0–100） | 分享欲最高加分（依分享欲／門檻比例）。 |
+| `life-taste-mood-bonus-max` | `moodBonusMax` | 5（0–100） | 心情最高加分（依心情 -1–1）。 |
+| `life-taste-freshness-bonus-max` | `freshnessBonusMax` | 10（0–100） | 新鮮度最高加分。 |
+| `life-taste-freshness-half-life-days` | `freshnessHalfLifeDays` | 3（0.01–365 天） | 新鮮度每過這段天數減半。 |
+| `life-taste-response-mood-like` | `responseMoodDelta.like` | 0.2（-1–1） | 你回「喜歡」時的心情變化。 |
+| `life-taste-response-mood-dislike` | `responseMoodDelta.dislike` | -0.2（-1–1） | 你回「不喜歡」時的心情變化。 |
+| `life-taste-response-mood-ignore` | `responseMoodDelta.ignore` | -0.05（-1–1） | 你回「忽略」時的心情變化。 |
+| `life-taste-response-topic-like` | `responseTopicDelta.like` | 1（-10–10） | 你回「喜歡」時的主題分數變化。 |
+| `life-taste-response-topic-dislike` | `responseTopicDelta.dislike` | -1（-10–10） | 你回「不喜歡」時的主題分數變化。 |
+| `life-taste-response-topic-ignore` | `responseTopicDelta.ignore` | -0.2（-10–10） | 你回「忽略」時的主題分數變化。 |
 
 - **分享與主動聯繫（`ProactivePolicy`、`PROACTIVE_DEFAULTS`）**
   三級頻率：`restraint` 節制（預設，每日 1 次、最短間隔
@@ -248,11 +274,19 @@ X 預算或 YouTube 配額；若送出後才發現已入睡，如實標示
 保留紀錄與日記、不記為你手動觸發、不重送。
 YouTube 發現只記窗台、不自動發文；X／Meta 寫入依核心政策，
 預設待確認草稿。設定頁可調生活政策，平台指南含官方連結。
+平台錯誤顯示與紀錄：所有錯誤顯示都走 `src/safe-errors.mjs` 同一個共用錯誤模組；
+自檢、窗台、設定頁、聊天／叫醒錯誤通知與聊天紀錄系統錯誤只顯示白話分類
+（憑據錯誤／權限不足／額度用完／網路問題／其他問題）、下一步建議
+與固定提醒「⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。」，
+不顯示平台或模型原始錯誤訊息。正常互動（聊天回覆、主動聯繫、分享留言、
+醒來報平安）不附提醒、不改內容。本機紀錄只存四欄：分類、時間、平台、
+發生畫面；發生畫面是純文字標籤（自檢／窗台／設定／聊天／叫醒／聊天紀錄），
+不存截圖或畫面內容。
 詳見 `docs/host/state-contract.md` 與 `docs/write/platform-writes.md`。
 
 ### 驗證規則（⚠️ 寫人設前先看）
 
-- 未知欄位每一層都拒絕，打錯字會大聲失敗，不會默默忽略。
+- 欄位名稱打錯時會直接報錯，不會默默忽略。
 - 所有文字過 SafetyGate：人設檔絕對不能含憑據、token、
   本機路徑。
 - 核心只驗人設本體、忽略 `host`；宿主層驗 `host`
@@ -418,6 +452,33 @@ host settings page exposes them.
   / `matchedTopics`; your like/dislike/ignore replies go through
   `recordResponse()` and nudge mood and topic scores — it learns
   your taste as you go.
+  Default weights are below. The local host settings page exposes 17
+  `life-taste-*` fields that apply when saved; in code, pass `policy` to
+  `new TasteProfile({ policy })`, `TasteProfile.update({ policy })`, or
+  `new LifeLoop({ tastePolicy })`. `LifeLoop.policy.taste` and
+  `LifeLoop.tastePolicy` return the current values. The nested
+  `responseMoodDelta` / `responseTopicDelta` objects are six flat fields
+  in settings. Unknown keys or out-of-range values return an error.
+
+| Settings page field id | Core key | Default (range) | Effect |
+| --- | --- | --- | --- |
+| `life-taste-base-score` | `baseScore` | 30 (0–100) | Base score for every item. |
+| `life-taste-liked-keyword-bonus` | `likedKeywordBonus` | 15 (0–100) | Bonus per matched liked keyword. |
+| `life-taste-liked-keyword-max-matches` | `likedKeywordMaxMatches` | 3 (integer 1–20) | Maximum liked keywords counted. |
+| `life-taste-liked-account-bonus` | `likedAccountBonus` | 20 (0–100) | Bonus once when a liked account matches. |
+| `life-taste-topic-score-step` | `topicScoreStep` | 10 (0–100) | Multiplier applied to accumulated topic score. |
+| `life-taste-topic-score-min` | `topicScoreMin` | -25 (-100–0) | Lower clamp for topic bonus (must not exceed max). |
+| `life-taste-topic-score-max` | `topicScoreMax` | 25 (0–100) | Upper clamp for topic bonus. |
+| `life-taste-share-desire-bonus-max` | `shareDesireBonusMax` | 15 (0–100) | Maximum share-desire bonus (scaled by desire / threshold). |
+| `life-taste-mood-bonus-max` | `moodBonusMax` | 5 (0–100) | Maximum mood bonus (scaled by mood -1–1). |
+| `life-taste-freshness-bonus-max` | `freshnessBonusMax` | 10 (0–100) | Maximum freshness bonus. |
+| `life-taste-freshness-half-life-days` | `freshnessHalfLifeDays` | 3 (0.01–365 days) | Freshness halves every this many days. |
+| `life-taste-response-mood-like` | `responseMoodDelta.like` | 0.2 (-1–1) | Mood change on a like reply. |
+| `life-taste-response-mood-dislike` | `responseMoodDelta.dislike` | -0.2 (-1–1) | Mood change on a dislike reply. |
+| `life-taste-response-mood-ignore` | `responseMoodDelta.ignore` | -0.05 (-1–1) | Mood change on an ignore reply. |
+| `life-taste-response-topic-like` | `responseTopicDelta.like` | 1 (-10–10) | Topic score change on a like reply. |
+| `life-taste-response-topic-dislike` | `responseTopicDelta.dislike` | -1 (-10–10) | Topic score change on a dislike reply. |
+| `life-taste-response-topic-ignore` | `responseTopicDelta.ignore` | -0.2 (-10–10) | Topic score change on an ignore reply. |
 
 - **Share and proactive contact (`ProactivePolicy`,
   `PROACTIVE_DEFAULTS`)**
@@ -571,13 +632,23 @@ diary, not marked as your manual action, and never re-sent.
 YouTube discoveries are recorded on the windowsill but not
 auto-posted by this host; X/Meta writes follow core write policy
 and default to pending drafts. Settings expose the configurable
-life policies; platform guides include official links. See
+life policies; platform guides include official links. All error displays
+use the same shared `src/safe-errors.mjs` module: self-tests, the
+windowsill, settings, chat/wake error notices, and chat-log system errors
+show only a plain-language category (憑據錯誤／權限不足／額度用完／網路問題／其他問題),
+next-step advice, and the fixed reminder
+「⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。」,
+never the platform's or model's raw error message. Normal interactions
+(chat replies, proactive contacts, shared notes, wake check-ins) keep
+their content and carry no reminder. Local records keep only four fields:
+category, time, platform, and surface (自檢／窗台／設定／聊天／叫醒／聊天紀錄),
+a plain-text label rather than a screenshot or screen content. See
 `docs/host/state-contract.md` and `docs/write/platform-writes.md`.
 
 ### Validation rules (⚠️ read before writing a persona)
 
-- Unknown keys are rejected at every level — typos fail loudly,
-  never silently ignored.
+- Unknown keys are rejected at every level: a mistyped field name
+  returns an error and is never silently ignored.
 - Every text field passes the SafetyGate: a persona file must
   never contain credentials, tokens, or local paths.
 - The core validates the persona body only and ignores `host`; the

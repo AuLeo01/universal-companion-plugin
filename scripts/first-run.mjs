@@ -39,6 +39,7 @@ const localHostFiles = [
   'src/models.mjs',
   'src/persona.mjs',
   'src/quiet-hours.mjs',
+  'src/self-test.mjs',
   'src/state.mjs',
   'src/time.mjs',
   'src/write-policy.mjs',
@@ -472,18 +473,63 @@ export function documentsPath({
   return platformJoin(home, 'Documents');
 }
 
-async function makeInstallationDirectory(commitSha, { documentsDir = null } = {}) {
+function permissionFailure(destination, error) {
+  if (['EACCES', 'EPERM', 'EROFS'].includes(error?.code)) {
+    fail(`沒有權限寫入「${destination}」。請改用目前帳號可寫入的資料夾，或以有權限的帳號開啟安裝器。`);
+  }
+}
+export function syncFolderNotice(destination, {
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+  exists = existsSync,
+} = {}) {
+  const normalized = String(destination ?? '').replace(/\\/g, '/');
+  const lower = normalized.toLowerCase();
+  const under = (root) => {
+    const base = String(root ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return base !== '' && (lower === base || lower.startsWith(`${base}/`));
+  };
+  const notices = [];
+  const oneDriveRoots = ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']
+    .map((name) => env[name]).filter(Boolean);
+  if (oneDriveRoots.some(under) || /(^|\/)onedrive(?: [^/]+)?(\/|$)/i.test(normalized)) {
+    notices.push(`警告：安裝資料夾位於 OneDrive 同步範圍（${destination}），.env 金鑰與狀態檔可能會被同步上雲。`);
+  }
+  const cloudDocs = `${String(home ?? '').replace(/\\/g, '/').replace(/\/+$/, '')}/Library/Mobile Documents/com~apple~CloudDocs`;
+  const iCloudRoots = [cloudDocs, '/Library/Mobile Documents/com~apple~CloudDocs'];
+  const inICloud = iCloudRoots.some(under)
+    || /(^|\/)Library\/Mobile Documents\/com~apple~CloudDocs(\/|$)/i.test(normalized);
+  const homeDocuments = `${String(home ?? '').replace(/\\/g, '/').replace(/\/+$/, '')}/Documents`;
+  const documentsInICloud = platform === 'darwin' && under(homeDocuments)
+    && (() => { try { return Boolean(exists(cloudDocs)); } catch { return false; } })();
+  if (inICloud || documentsInICloud) {
+    notices.push(`警告：安裝資料夾位於 iCloud 同步範圍（${destination}），.env 金鑰與狀態檔可能會被同步上 iCloud。`);
+  }
+  return notices.length > 0 ? notices.join('\n') : null;
+}
+export async function makeInstallationDirectory(commitSha, {
+  documentsDir = null,
+  mkdirImpl = mkdir,
+} = {}) {
   const documents = documentsDir ?? documentsPath();
-  await mkdir(documents, { recursive: true });
+  try {
+    await mkdirImpl(documents, { recursive: true });
+  } catch (error) {
+    permissionFailure(documents, error);
+    throw error;
+  }
   const base = `Universal-Companion-Plugin-${commitSha.slice(0, 8)}`;
   for (let number = 1; number <= 100; number += 1) {
     const suffix = number === 1 ? '' : `-${number}`;
     const destination = join(documents, `${base}${suffix}`);
     try {
-      await mkdir(destination);
+      await mkdirImpl(destination);
       return destination;
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
+      if (error?.code === 'EEXIST') continue;
+      permissionFailure(destination, error);
+      throw error;
     }
   }
   fail('無法在文件資料夾找到可用的新安裝資料夾名稱。');
@@ -840,6 +886,10 @@ export async function main({
     }
   }
   const installationRoot = await makeInstallationDirectory(snapshot.commitSha, { documentsDir });
+  const syncNotice = syncFolderNotice(installationRoot, {
+    platform: process.platform, env: process.env, home: homedir(), exists: existsSync,
+  });
+  if (syncNotice) console.log(`\n${syncNotice}`);
   let keepInstallation = false;
   try {
     await downloadOfficialSource(snapshot, installationRoot, { fetchImpl, rawRoot });

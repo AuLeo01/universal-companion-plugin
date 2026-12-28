@@ -4,6 +4,10 @@ import { assertPublicImageUrl, canonicalPublicImageUrl } from './allowlist.mjs';
 import { CircuitOpenError } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
 import { SafetyGate } from './core.mjs';
+import {
+  ERROR_SURFACES, classifySafeError, errorCategoryTitle, normalizeErrorCategoryLabel,
+  normalizeErrorSurface,
+} from './safe-errors.mjs';
 
 // Platform write orchestration: dry-run preview, pending drafts awaiting
 // host confirmation, auto dispatch, and the write journal.
@@ -44,10 +48,58 @@ const TEXT_LIMITS = Object.freeze({
 });
 
 const RECORD_STATUSES = new Set(['pending', 'dispatching', 'sent', 'failed', 'unknown', 'discarded']);
+const COST_KINDS = new Set(['x-usd', 'youtube-units', 'none']);
+const USAGE_SOURCES = new Set(['not-dispatched', 'local-ledger', 'platform-not-reported', 'unknown']);
 const MAX_RECORDS = 100_000;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+// Journal records persist only the canonical four error columns. A
+// non-enumerable getter keeps the older `.error` read API working without
+// adding a fifth serialized field.
+function journalRecordView(record, freeze = true) {
+  const view = { ...record };
+  if (Object.hasOwn(view, 'errorCategory')) {
+    Object.defineProperty(view, 'error', {
+      enumerable: false,
+      get() { return this.errorCategory; },
+    });
+  }
+  return freeze ? Object.freeze(view) : view;
+}
+
+// Keep estimate (what we predicted before sending) and actualUsage (what we
+// can say after dispatch) separate. Platforms do not report a per-write bill
+// back to this host, so a dispatched X/YouTube write is settled against the
+// local ledger and explicitly labelled as such; Meta has no local quota
+// ledger. Nothing is dispatched => amount 0, never the estimate.
+export function actualUsageFor(estimate, { dispatched = false, uncertain = false } = {}) {
+  if (!estimate) return null;
+  if (!dispatched) {
+    return Object.freeze({
+      kind: estimate.kind,
+      amount: 0,
+      source: 'not-dispatched',
+      note: 'not dispatched; no usage counted',
+    });
+  }
+  if (estimate.kind === 'none') {
+    return Object.freeze({
+      kind: 'none',
+      amount: 0,
+      source: 'platform-not-reported',
+      note: 'platform does not report a per-write cost; no local quota ledger',
+    });
+  }
+  return Object.freeze({
+    kind: estimate.kind,
+    amount: estimate.amount,
+    source: uncertain ? 'unknown' : 'local-ledger',
+    note: uncertain
+      ? 'outcome unknown; local ledger estimate only, platform did not report actual usage'
+      : 'local ledger estimate only; platform did not report actual usage',
+  });
 }
 
 function optionalId(value, name, pattern) {
@@ -67,7 +119,10 @@ export function classifyWriteError(error) {
   if (error?.kind === 'pre-dispatch-hold') return 'pending';
   // Explicitly marked pre-dispatch refusal (quota, budget, SafetyGate,
   // opt-in): nothing was sent, so the failure is definite.
-  if (error?.kind === 'local-refusal') return 'failed';
+  // A pre-dispatch authorization failure (for example an X OAuth refresh
+  // rejected or timed out before the write request was sent) is likewise a
+  // definite failed attempt with zero actual usage.
+  if (error?.kind === 'local-refusal' || error?.notDispatched === true) return 'failed';
   const status = error?.status;
   if (error?.kind === 'http' && Number.isInteger(status)
       && status >= 400 && status < 500 && status !== 408) {
@@ -111,7 +166,48 @@ export class WriteJournal {
   // Creating a record validates like a draft and runs the SafetyGate, so
   // direct journal use cannot persist secret-bearing text either: secrets
   // are refused before any record (or state file) exists.
-  create(draft) {
+  #validateCostEstimate(value) {
+    if (value === null || value === undefined) return null;
+    if (!isPlainObject(value)) throw new TypeError('costEstimate must be an object or null');
+    for (const key of Object.keys(value)) {
+      if (!['kind', 'amount', 'note'].includes(key)) {
+        throw new TypeError(`unknown costEstimate key: ${key}`);
+      }
+    }
+    if (!COST_KINDS.has(value.kind)) throw new TypeError('costEstimate.kind is invalid');
+    if (typeof value.amount !== 'number' || !Number.isFinite(value.amount) || value.amount < 0) {
+      throw new TypeError('costEstimate.amount must be a non-negative finite number');
+    }
+    let note = null;
+    if (value.note !== null && value.note !== undefined) {
+      if (typeof value.note !== 'string') throw new TypeError('costEstimate.note must be a string or null');
+      note = this.#gate.assertSafeText(value.note);
+    }
+    return Object.freeze({ kind: value.kind, amount: value.amount, note });
+  }
+
+  #validateActualUsage(value) {
+    if (value === null || value === undefined) return null;
+    if (!isPlainObject(value)) throw new TypeError('actualUsage must be an object or null');
+    for (const key of Object.keys(value)) {
+      if (!['kind', 'amount', 'source', 'note'].includes(key)) {
+        throw new TypeError(`unknown actualUsage key: ${key}`);
+      }
+    }
+    if (!COST_KINDS.has(value.kind)) throw new TypeError('actualUsage.kind is invalid');
+    if (typeof value.amount !== 'number' || !Number.isFinite(value.amount) || value.amount < 0) {
+      throw new TypeError('actualUsage.amount must be a non-negative finite number');
+    }
+    if (!USAGE_SOURCES.has(value.source)) throw new TypeError('actualUsage.source is invalid');
+    let note = null;
+    if (value.note !== null && value.note !== undefined) {
+      if (typeof value.note !== 'string') throw new TypeError('actualUsage.note must be a string or null');
+      note = this.#gate.assertSafeText(value.note);
+    }
+    return Object.freeze({ kind: value.kind, amount: value.amount, source: value.source, note });
+  }
+
+  create(draft, { costEstimate = null } = {}) {
     if (!isPlainObject(draft)) throw new TypeError('draft must be an object');
     for (const key of Object.keys(draft)) {
       if (!['platform', 'action', 'text', 'targetId', 'accountId', 'imageUrl'].includes(key)) {
@@ -139,6 +235,7 @@ export class WriteJournal {
     if (imageUrl !== null) {
       imageUrl = canonicalPublicImageUrl(imageUrl);
     }
+    const estimate = this.#validateCostEstimate(costEstimate);
     const at = this.#nowIso();
     const record = {
       id: `write-${randomUUID()}`,
@@ -151,19 +248,24 @@ export class WriteJournal {
       status: 'pending',
       remoteId: null,
       containerId: null,
-      error: null,
+      errorCategory: null,
+      errorAt: null,
+      errorPlatform: null,
+      errorSurface: null,
       verification: null,
+      costEstimate: estimate,
+      actualUsage: actualUsageFor(estimate),
       createdAt: at,
       updatedAt: at,
     };
     this.#records.set(record.id, record);
     this.#onChange?.();
-    return Object.freeze({ ...record });
+    return journalRecordView(record);
   }
 
   get(id) {
     const record = this.#records.get(id);
-    return record ? Object.freeze({ ...record }) : null;
+    return record ? journalRecordView(record) : null;
   }
 
   list({ status = null } = {}) {
@@ -172,7 +274,7 @@ export class WriteJournal {
     }
     return [...this.#records.values()]
       .filter((record) => status === null || record.status === status)
-      .map((record) => Object.freeze({ ...record }));
+      .map(journalRecordView);
   }
 
   get size() { return this.#records.size; }
@@ -222,7 +324,8 @@ export class WriteJournal {
     const record = this.#records.get(id);
     if (!record) throw new TypeError(`unknown write record: ${id}`);
     if (!isPlainObject(patch)) throw new TypeError('patch must be an object');
-    const allowed = ['status', 'remoteId', 'containerId', 'error', 'verification'];
+    const allowed = ['status', 'remoteId', 'containerId', 'error', 'errorCategory',
+      'errorAt', 'errorPlatform', 'errorSurface', 'verification', 'actualUsage'];
     for (const key of Object.keys(patch)) {
       if (!allowed.includes(key)) throw new TypeError(`write record field is not patchable: ${key}`);
     }
@@ -244,20 +347,45 @@ export class WriteJournal {
       if (typeof value !== 'string') throw new TypeError(`${name} must be a string or null`);
       return this.#gate.assertSafeText(value);
     };
+    const updatedAt = this.#nowIso();
     const next = { status: nextStatus };
-    for (const key of ['remoteId', 'containerId', 'error']) {
+    for (const key of ['remoteId', 'containerId']) {
       if (key in patch) next[key] = safeNullable(patch[key], key);
+    }
+    if ('error' in patch || 'errorCategory' in patch) {
+      const error = normalizeErrorCategoryLabel(
+        'errorCategory' in patch ? patch.errorCategory : patch.error);
+      next.errorCategory = error;
+      if (error === null) {
+        next.errorAt = null;
+        next.errorPlatform = null;
+        next.errorSurface = null;
+      } else {
+        const errorAt = patch.errorAt === undefined ? updatedAt : patch.errorAt;
+        const parsedErrorAt = new Date(errorAt);
+        next.errorAt = Number.isNaN(parsedErrorAt.getTime())
+          ? updatedAt : parsedErrorAt.toISOString();
+        next.errorPlatform = typeof patch.errorPlatform === 'string' && patch.errorPlatform.trim() !== ''
+          ? patch.errorPlatform.trim() : record.platform;
+        next.errorSurface = normalizeErrorSurface(
+          patch.errorSurface, ERROR_SURFACES.windowsill);
+      }
     }
     if ('verification' in patch) {
       next.verification = this.#validateVerification(patch.verification);
     }
-    Object.assign(record, next, { updatedAt: this.#nowIso() });
+    if ('actualUsage' in patch) {
+      next.actualUsage = this.#validateActualUsage(patch.actualUsage);
+    }
+    Object.assign(record, next, { updatedAt });
     this.#onChange?.();
-    return Object.freeze({ ...record });
+    return journalRecordView(record);
   }
 
   snapshot() {
-    return { records: [...this.#records.values()].map((record) => ({ ...record })) };
+    return {
+      records: [...this.#records.values()].map((record) => journalRecordView(record, false)),
+    };
   }
 
   restore(state) {
@@ -267,8 +395,9 @@ export class WriteJournal {
     }
     const records = new Map();
     const recordKeys = ['id', 'platform', 'action', 'text', 'targetId', 'accountId',
-      'imageUrl', 'status', 'remoteId', 'containerId', 'error', 'verification',
-      'createdAt', 'updatedAt'];
+      'imageUrl', 'status', 'remoteId', 'containerId', 'error', 'errorCategory',
+      'errorAt', 'errorPlatform', 'errorSurface', 'verification', 'costEstimate',
+      'actualUsage', 'createdAt', 'updatedAt'];
     for (const raw of state.records) {
       if (!isPlainObject(raw) || typeof raw.id !== 'string' || raw.id === ''
           || records.has(raw.id)) {
@@ -318,6 +447,16 @@ export class WriteJournal {
           || Number.isNaN(createdAt.getTime()) || Number.isNaN(updatedAt.getTime())) {
         throw new TypeError('write record timestamps are invalid');
       }
+      const costEstimate = this.#validateCostEstimate(raw.costEstimate ?? null);
+      let actualUsage = this.#validateActualUsage(raw.actualUsage ?? null);
+      if (raw.status === 'dispatching' && costEstimate) {
+        actualUsage = actualUsageFor(costEstimate, { dispatched: true, uncertain: true });
+      }
+      const error = raw.status === 'dispatching'
+        ? errorCategoryTitle('other')
+        : normalizeErrorCategoryLabel(raw.errorCategory ?? raw.error);
+      const rawErrorAt = raw.errorAt === null || raw.errorAt === undefined
+        ? updatedAt : new Date(raw.errorAt);
       records.set(raw.id, {
         id: raw.id,
         platform: raw.platform,
@@ -330,10 +469,20 @@ export class WriteJournal {
         status: raw.status === 'dispatching' ? 'unknown' : raw.status,
         remoteId: nullableText(raw.remoteId, 'remoteId'),
         containerId: nullableText(raw.containerId, 'containerId'),
-        error: raw.status === 'dispatching'
-          ? 'process stopped during dispatch; outcome unknown'
-          : nullableText(raw.error, 'error'),
+        errorCategory: error,
+        errorAt: error === null
+          ? null
+          : (Number.isNaN(rawErrorAt.getTime()) ? updatedAt.toISOString() : rawErrorAt.toISOString()),
+        errorPlatform: error === null
+          ? null
+          : (typeof raw.errorPlatform === 'string' && raw.errorPlatform.trim() !== ''
+            ? raw.errorPlatform.trim() : raw.platform),
+        errorSurface: error === null
+          ? null
+          : normalizeErrorSurface(raw.errorSurface, ERROR_SURFACES.windowsill),
         verification: this.#validateVerification(raw.verification),
+        costEstimate,
+        actualUsage,
         createdAt: createdAt.toISOString(),
         updatedAt: updatedAt.toISOString(),
       });
@@ -519,12 +668,12 @@ export class WriteService {
     const validated = this.#validateDraft(draft);
     this.#adapterFor(validated.platform);
     await this.#assertImageUrl(validated.imageUrl);
-    const record = this.#journal.create(validated);
+    const record = this.#journal.create(validated, { costEstimate: this.#estimate(validated) });
     if (effectiveMode === 'pending') return record;
     const breaker = this.#breakerFor(validated.platform);
     if (breaker && breaker.state === 'open') {
       return this.#journal.update(record.id, {
-        error: `circuit breaker open for ${validated.platform}; held as pending`,
+        error: errorCategoryTitle('other'),
       });
     }
     return this.#dispatch(record.id);
@@ -581,9 +730,11 @@ export class WriteService {
     try {
       await this.#assertImageUrl(record.imageUrl);
     } catch (error) {
-      const message = this.#gate.assertSafeText(
-        String(error?.message ?? 'image URL refused').slice(0, 500));
-      return this.#journal.update(id, { status: 'failed', error: message });
+      return this.#journal.update(id, {
+        status: 'failed',
+        error: errorCategoryTitle(classifySafeError(error)),
+        actualUsage: actualUsageFor(record.costEstimate),
+      });
     }
     // The host can refuse dispatch after the asynchronous image-URL check
     // (for example when the companion fell asleep meanwhile). A refusal is
@@ -594,13 +745,16 @@ export class WriteService {
         if (allowed === false) {
           return this.#journal.update(id, {
             status: 'pending',
-            error: this.#gate.assertSafeText('blocked: dispatch refused by host guard'),
+            error: errorCategoryTitle('other'),
+            actualUsage: actualUsageFor(record.costEstimate),
           });
         }
       } catch (error) {
-        const message = this.#gate.assertSafeText(
-          String(error?.message ?? 'blocked: dispatch refused by host guard').slice(0, 500));
-        return this.#journal.update(id, { status: 'pending', error: message });
+        return this.#journal.update(id, {
+          status: 'pending',
+          error: errorCategoryTitle(classifySafeError(error)),
+          actualUsage: actualUsageFor(record.costEstimate),
+        });
       }
     }
     // Persist 'dispatching' before sending: a crash from here on restores
@@ -613,11 +767,11 @@ export class WriteService {
         remoteId: result?.remoteId ?? null,
         containerId: result?.containerId ?? record.containerId,
         error: null,
+        actualUsage: actualUsageFor(record.costEstimate, { dispatched: true }),
       });
     } catch (error) {
       const classification = classifyWriteError(error);
-      const message = this.#gate.assertSafeText(
-        String(error?.message ?? 'write failed').slice(0, 500));
+      const message = errorCategoryTitle(classifySafeError(error));
       if (classification === 'circuit-open' || classification === 'pending') {
         // Breaker opened between submit and dispatch, or a host guard
         // refused after an async step: hold as pending, nothing was sent.
@@ -625,12 +779,20 @@ export class WriteService {
           status: 'pending',
           containerId: error?.containerId ?? record.containerId,
           error: message,
+          actualUsage: actualUsageFor(record.costEstimate),
         });
       }
+      const dispatched = error?.notDispatched !== true
+        && (['http', 'timeout', 'network', 'invalid-response'].includes(error?.kind)
+          || classification === 'unknown');
       return this.#journal.update(id, {
         status: classification,
         containerId: error?.containerId ?? record.containerId,
         error: message,
+        actualUsage: actualUsageFor(record.costEstimate, {
+          dispatched,
+          uncertain: classification === 'unknown',
+        }),
       });
     }
   }

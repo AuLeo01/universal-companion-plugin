@@ -9,14 +9,24 @@ import {
   xOAuthSessionEntryCountForTests, xTextContainsUrl,
 } from '../src/adapters.mjs';
 import { X_URL_TLDS, X_URL_EXTRA_TLDS } from '../src/x-url-tlds.mjs';
-import { assertAllowedUrl, fetchJson } from '../src/allowlist.mjs';
+import {
+  assertAllowedUrl, extractPlatformError, fetchJson, redactSecrets, TransportError,
+} from '../src/allowlist.mjs';
+import {
+  SELF_TEST_COST_NOTES, SELF_TEST_PLATFORMS, SELF_TEST_X_COST_USD,
+  classifySelfTestError, selfTestPlatform,
+} from '../src/self-test.mjs';
 import { FileQuotaStore } from '../src/state.mjs';
 import { createModelProvider } from '../src/models.mjs';
 import { DEFAULT_CONFIG, mergeConfig, validateConfig } from '../src/config.mjs';
 import { SafetyGate } from '../src/core.mjs';
+import { ERROR_REMINDER, formatErrorText } from '../src/safe-errors.mjs';
 import { createUniversalCompanion } from '../src/factory.mjs';
 
 const gate = () => new SafetyGate();
+const transport = (kind, status, platformError) => new TransportError('request failed', {
+  kind, status, platformError,
+});
 const okFetch = async (url, options) => ({
   ok: true,
   status: 200,
@@ -1265,4 +1275,537 @@ test('L2 X OAuth sessions and rotated-token aliases are bounded', async () => {
   } finally {
     clearXOAuthSessionsForTests();
   }
+});
+
+
+test('platform error extraction keeps only safe fields and redacts credentials', async () => {
+  const extracted = extractPlatformError({
+    error: {
+      code: 190,
+      message: 'Invalid token Bearer abcdefghijklmnop?access_token=secret-value',
+      type: 'OAuthException',
+      title: 'Auth',
+      extra: 'must not be kept',
+      nested: { secret: 'must not be kept either' },
+    },
+  }, 401);
+  assert.equal(extracted.status, 401);
+  assert.equal(extracted.code, '190');
+  assert.equal(extracted.reason, 'OAuthException');
+  assert.equal(extracted.title, 'Auth');
+  assert.match(extracted.message, /Bearer \[redacted\]/);
+  assert.match(extracted.message, /access_token=\[redacted\]/);
+  assert.doesNotMatch(JSON.stringify(extracted), /abcdefghijklmnop|secret-value|must not be kept/);
+  assert.equal(extractPlatformError({ nothing: true }, 500), null);
+  assert.equal(extractPlatformError(null, 500), null);
+
+  // fetchJson attaches the safe platform error to TransportError.
+  let caught = null;
+  try {
+    await fetchJson('https://api.x.com/2/users/me', {
+      fetchImpl: async () => ({
+        ok: false, status: 401, headers: { get: () => null },
+        text: async () => JSON.stringify({
+          error: { code: 89, message: 'Invalid token Bearer hidden-token-value' },
+        }),
+      }),
+    });
+  } catch (error) { caught = error; }
+  assert.ok(caught instanceof TransportError);
+  assert.equal(caught.kind, 'http');
+  assert.equal(caught.status, 401);
+  assert.equal(caught.platformError.code, '89');
+  assert.match(caught.platformError.message, /Bearer \[redacted\]/);
+  assert.doesNotMatch(String(caught.platformError.message), /hidden-token-value/);
+
+  // A non-JSON or oversized error body never replaces the HTTP failure.
+  caught = null;
+  try {
+    await fetchJson('https://api.x.com/2/users/me', {
+      fetchImpl: async () => ({
+        ok: false, status: 502, headers: { get: () => null },
+        text: async () => 'not json at all',
+      }),
+    });
+  } catch (error) { caught = error; }
+  assert.equal(caught.kind, 'http');
+  assert.equal(caught.status, 502);
+  assert.equal(caught.platformError, null);
+  caught = null;
+  try {
+    await fetchJson('https://api.x.com/2/users/me', {
+      fetchImpl: async () => ({
+        ok: false, status: 500, headers: { get: () => null },
+        text: async () => JSON.stringify({ error: { message: 'x'.repeat(20_000) } }),
+      }),
+    });
+  } catch (error) { caught = error; }
+  assert.equal(caught.kind, 'http');
+  assert.equal(caught.status, 500);
+  assert.equal(caught.platformError, null);
+});
+
+test('self-test classifies credential, quota, permission, network, and config failures in plain language', async () => {
+  assert.deepEqual(SELF_TEST_PLATFORMS, ['youtube', 'x', 'meta']);
+  assert.equal(SELF_TEST_X_COST_USD, 0.01);
+  assert.match(SELF_TEST_COST_NOTES.x, /US\$0\.010/);
+  assert.match(SELF_TEST_COST_NOTES.youtube, /不發文/);
+  assert.match(SELF_TEST_COST_NOTES.meta, /不發文/);
+  await assert.rejects(() => selfTestPlatform('tiktok', {}), /unsupported self-test platform/);
+
+  assert.equal(classifySelfTestError(transport('http', 401, { code: '190', message: 'invalid token' })),
+    'credentials');
+  assert.equal(classifySelfTestError(transport('http', 400, { code: '190', message: 'unexpected' })),
+    'credentials');
+  assert.equal(classifySelfTestError(new Error('blocked: verified X identity does not match config.x.ownUserId')),
+    'config');
+  assert.equal(classifySelfTestError(new Error('blocked: X identity verification returned no valid user ID')),
+    'config');
+  assert.equal(classifySelfTestError(transport('http', 429, { reason: 'rateLimitExceeded' })),
+    'quota');
+  assert.equal(classifySelfTestError(transport('http', 403, { message: 'permission denied' })),
+    'permission');
+  assert.equal(classifySelfTestError(transport('timeout', null, null)), 'network');
+  assert.equal(classifySelfTestError(transport('network', null, null)), 'network');
+  assert.equal(classifySelfTestError(transport('local-refusal', null, null)), 'config');
+  assert.equal(classifySelfTestError(new TypeError('x is required')), 'config');
+  assert.equal(classifySelfTestError(transport('http', 500, null)), 'other');
+
+  // YouTube success is read-only and reports the channel.
+  let youtubeWrites = 0;
+  const youtubeOk = await selfTestPlatform('youtube', {
+    companion: {
+      youtube: {
+        getMyChannel: async () => ({ items: [{ snippet: { title: 'Panda Channel' } }] }),
+        postComment: async () => { youtubeWrites += 1; },
+        likeVideo: async () => { youtubeWrites += 1; },
+      },
+    },
+  });
+  assert.equal(youtubeOk.ok, true);
+  assert.equal(youtubeOk.category, 'ok');
+  assert.match(youtubeOk.message, /Panda Channel/);
+  assert.match(youtubeOk.costNote, /不發文/);
+  assert.equal(youtubeWrites, 0);
+
+  // Each failure category gets a different plain-language title.
+  const youtubeCreds = await selfTestPlatform('youtube', {
+    companion: {
+      youtube: {
+        getMyChannel: async () => {
+          throw transport('http', 401, { code: '401', message: 'Invalid API key Bearer secret-abc' });
+        },
+      },
+    },
+  });
+  assert.equal(youtubeCreds.category, 'credentials');
+  assert.equal(youtubeCreds.title, '憑據錯誤');
+  assert.match(youtubeCreds.message, /憑據錯誤/);
+  assert.match(youtubeCreds.message, /請重新產生/);
+  assert.equal(youtubeCreds.reminder, ERROR_REMINDER);
+  assert.equal('detail' in youtubeCreds, false);
+  assert.doesNotMatch(JSON.stringify(youtubeCreds), /secret-abc|Invalid API key/);
+
+  const youtubeQuota = await selfTestPlatform('youtube', {
+    companion: { youtube: { getMyChannel: async () => { throw transport('http', 429, { reason: 'quotaExceeded' }); } } },
+  });
+  assert.equal(youtubeQuota.category, 'quota');
+  assert.equal(youtubeQuota.title, '額度用完');
+  assert.match(youtubeQuota.message, /額度/);
+
+  const youtubePermission = await selfTestPlatform('youtube', {
+    companion: { youtube: { getMyChannel: async () => { throw transport('http', 403, { message: 'forbidden' }); } } },
+  });
+  assert.equal(youtubePermission.category, 'permission');
+  assert.equal(youtubePermission.title, '權限不足');
+
+  const youtubeNetwork = await selfTestPlatform('youtube', {
+    companion: { youtube: { getMyChannel: async () => { throw transport('timeout', null, null); } } },
+  });
+  assert.equal(youtubeNetwork.category, 'network');
+  assert.equal(youtubeNetwork.title, '網路問題');
+
+  const youtubeConfig = await selfTestPlatform('youtube', { companion: {} });
+  assert.equal(youtubeConfig.category, 'config');
+  assert.equal(youtubeConfig.title, '其他問題');
+  assert.match(youtubeConfig.message, /尚未設定|設定不完整/);
+  assert.match(youtubeConfig.message, /請/);
+  assert.equal(youtubeConfig.reminder, ERROR_REMINDER);
+});
+
+test('self-test redacts configured credentials and key-name secret variants without over-redacting ordinary errors', async () => {
+  const variants = [
+    ['refresh_token=refsec1', 'refsec1'],
+    ['{"refresh_token":"refsec2"}', 'refsec2'],
+    ['{\\"refresh_token\\":\\"escsec3\\"}', 'escsec3'],
+    ['id_token=idsec3', 'idsec3'],
+    ['password=pass4', 'pass4'],
+    ['client_secret=csec5', 'csec5'],
+    ['client_secret%3Denc6', 'enc6'],
+    ['https://example.invalid/?access_token=url7', 'url7'],
+    ['x-api-key: xhdr8', 'xhdr8'],
+    ['x-goog-api-key: xgoog9', 'xgoog9'],
+    ['proxy-x-api-key: proxsec10', 'proxsec10'],
+  ];
+  for (const [message, secret] of variants) {
+    const masked = redactSecrets(message);
+    assert.match(masked, /\[redacted\]/, message);
+    assert.equal(masked.includes(secret), false, message);
+    const result = await selfTestPlatform('youtube', {
+      companion: { youtube: {
+        hasOAuth: true,
+        getMyChannel: async () => {
+          throw transport('http', 401, { code: '401', message });
+        },
+      } },
+    });
+    assert.equal(JSON.stringify(result).includes(secret), false, message);
+    assert.equal(JSON.stringify(result).includes(message), false, message);
+    assert.equal(result.reminder, ERROR_REMINDER, message);
+  }
+
+  const encodedSecret = 'u token/bad';
+  assert.match(redactSecrets('Invalid API key u%20token%2Fbad', [encodedSecret]), /\[redacted\]/);
+  const encoded = await selfTestPlatform('youtube', {
+    companion: { youtube: {
+      hasOAuth: true,
+      getMyChannel: async () => {
+        throw transport('http', 401, { code: '401', message: 'Invalid API key u%20token%2Fbad' });
+      },
+    } },
+    credentialFlags: { youtubeApiKey: encodedSecret },
+  });
+  assert.doesNotMatch(JSON.stringify(encoded), /u%20token%2Fbad|Invalid API key/);
+  assert.equal(encoded.reminder, ERROR_REMINDER);
+
+  const ordinary = await selfTestPlatform('youtube', {
+    companion: { youtube: {
+      hasOAuth: true,
+      getMyChannel: async () => {
+        throw transport('http', 401, { code: '401', message: 'Invalid API key' });
+      },
+    } },
+  });
+  assert.equal(redactSecrets('Invalid API key'), 'Invalid API key');
+  assert.doesNotMatch(JSON.stringify(ordinary), /Invalid API key/);
+  assert.match(ordinary.message, /憑據錯誤/);
+  assert.equal(ordinary.reminder, ERROR_REMINDER);
+
+  const unrelated = await selfTestPlatform('youtube', {
+    companion: { youtube: {
+      hasOAuth: true,
+      getMyChannel: async () => {
+        throw transport('http', 401, { code: '401', message: 'request id x-request-id: keep-me' });
+      },
+    } },
+  });
+  assert.equal(redactSecrets('request id x-request-id: keep-me'), 'request id x-request-id: keep-me');
+  assert.doesNotMatch(JSON.stringify(unrelated), /x-request-id|keep-me/);
+  assert.equal(unrelated.reminder, ERROR_REMINDER);
+
+  const pathText = String.raw`path C:\"folder\" and C:\'file\'`;
+  assert.ok(redactSecrets(pathText).includes(pathText));
+  const pathResult = await selfTestPlatform('youtube', {
+    companion: { youtube: {
+      hasOAuth: true,
+      getMyChannel: async () => {
+        throw transport('http', 401, { code: '401', message: pathText });
+      },
+    } },
+  });
+  assert.doesNotMatch(JSON.stringify(pathResult), /path C:|folder|file/);
+  assert.equal(pathResult.reminder, ERROR_REMINDER);
+
+  for (const secret of ['q"tail9', 'b\\tail8']) {
+    for (const message of [
+      JSON.stringify({ refresh_token: secret }),
+      JSON.stringify(JSON.stringify({ refresh_token: secret })).slice(1, -1),
+    ]) {
+      const masked = redactSecrets(message, [secret]);
+      assert.match(masked, /\[redacted\]/);
+      assert.equal(masked.includes('tail'), false, message);
+      const escaped = await selfTestPlatform('youtube', {
+        companion: { youtube: {
+          hasOAuth: true,
+          getMyChannel: async () => {
+            throw transport('http', 401, { code: '401', message });
+          },
+        } },
+        credentialFlags: { youtubeApiKey: secret },
+      });
+      assert.equal(JSON.stringify(escaped).includes('tail'), false, message);
+      assert.equal(escaped.reminder, ERROR_REMINDER, message);
+    }
+  }
+});
+
+test('redactSecrets masks escaped JSON and quoted key values with commas, brackets, and escaped quotes', async () => {
+  const cases = [
+    [String.raw`{\"refresh_token\":\"abc,def\"}`, 'abc,def'],
+    [String.raw`{\"refresh_token\":\"abc}def\"}`, 'abc}def'],
+    [String.raw`{\"refresh_token\":\"abc]def\"}`, 'abc]def'],
+    [String.raw`{\"refresh_token\":\"abc'def\"}`, "abc'def"],
+    [String.raw`{"refresh_token":"abc,def"}`, 'abc,def'],
+    [String.raw`{"refresh_token":"abc\"def"}`, String.raw`abc\"def`],
+    [String.raw`refresh_token='abc\'def'`, String.raw`abc\'def`],
+    [String.raw`password=abc,def`, 'abc,def'],
+    [String.raw`password=(abc,def)`, 'abc,def'],
+  ];
+  for (const [message, leaked] of cases) {
+    const direct = redactSecrets(message);
+    assert.match(direct, /\[redacted\]/, message);
+    assert.equal(direct.includes(leaked), false, message);
+    const result = await selfTestPlatform('youtube', {
+      companion: { youtube: {
+        hasOAuth: true,
+        getMyChannel: async () => {
+          throw transport('http', 401, { code: '401', message });
+        },
+      } },
+    });
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(leaked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), message);
+    assert.equal(result.reminder, ERROR_REMINDER, message);
+  }
+  const doubleEscapedCases = [
+    [String.raw`{\"refresh_token\":\"abc\\\",def\"}`, ',def'],
+    [String.raw`{\"refresh_token\":\"abc\\\"}def\"}`, 'def'],
+    [String.raw`{\"refresh_token\":\"abc\\\"]def\"}`, 'def'],
+  ];
+  for (const [message, leaked] of doubleEscapedCases) {
+    const direct = redactSecrets(message);
+    assert.equal(direct, String.raw`{\"refresh_token\":\"[redacted]\"}`, message);
+    assert.equal(direct.includes(leaked), false, message);
+    assert.equal(direct.includes('def'), false, message);
+    const result = await selfTestPlatform('youtube', {
+      companion: { youtube: {
+        hasOAuth: true,
+        getMyChannel: async () => {
+          throw transport('http', 401, { code: '401', message });
+        },
+      } },
+    });
+    assert.equal(JSON.stringify(result).includes('def'), false, message);
+    assert.equal(result.reminder, ERROR_REMINDER, message);
+  }
+  const withUser = redactSecrets(String.raw`{\"refresh_token\":\"abc,def\",\"user\":\"bob\"}`);
+  assert.match(withUser, /\[redacted\]/);
+  assert.equal(withUser.includes('def'), false);
+  assert.ok(withUser.includes(String.raw`\"user\":\"bob\"`));
+
+  const quotedSecret = 'abc",def';
+  const quotedMessage = JSON.stringify(JSON.stringify({ refresh_token: quotedSecret })).slice(1, -1);
+  const quotedResult = await selfTestPlatform('youtube', {
+    companion: { youtube: {
+      hasOAuth: true,
+      getMyChannel: async () => {
+        throw transport('http', 401, { code: '401', message: quotedMessage });
+      },
+    } },
+    credentialFlags: { youtubeApiKey: quotedSecret },
+  });
+  assert.equal(JSON.stringify(quotedResult).includes('def'), false);
+  assert.equal(quotedResult.reminder, ERROR_REMINDER);
+  assert.equal(redactSecrets('Invalid API key'), 'Invalid API key');
+  const pathText = String.raw`path C:\"folder\" and C:\'file\'`;
+  assert.ok(redactSecrets(pathText).includes(pathText));
+  // The previous round's escaped-JSON rule remains as a fallback: a value
+  // ending in a literal backslash is still masked without leaking its tail.
+  for (const message of [
+    String.raw`{\"refresh_token\":\"abc\\\"}`,
+    String.raw`{\"refresh_token\":\"abc\\\\\"}`,
+  ]) {
+    const masked = redactSecrets(message);
+    assert.match(masked, /\[redacted\]/, message);
+    assert.equal(masked.includes('abc'), false, message);
+  }
+});
+
+test('YouTube API-key-only self-test probes one public read, charges one unit, and never posts', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    calls.push({ path: parsed.pathname, method: options.method || 'GET', query: parsed.searchParams });
+    return jsonResponse({ items: [{ snippet: { title: 'Public Panda' } }] });
+  };
+  const youtube = new YouTubeAdapter({
+    apiKey: 'u-yt-only-key', fetchImpl, config: mergeConfig(), safetyGate: gate(),
+  });
+  assert.equal(youtube.hasOAuth, false);
+  const result = await selfTestPlatform('youtube', {
+    companion: { youtube },
+    credentialFlags: { youtubeApiKey: 'u-yt-only-key' },
+  });
+  assert.equal(result.ok, true);
+  assert.match(result.message, /API key/);
+  assert.match(result.message, /公開影片/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'GET');
+  assert.match(calls[0].path, /\/videos$/);
+  assert.equal(calls[0].query.get('chart'), 'mostPopular');
+  assert.equal(calls[0].query.get('key'), 'u-yt-only-key');
+  assert.equal(youtube.unitsUsed, 1);
+  assert.doesNotMatch(JSON.stringify(result), /u-yt-only-key/);
+
+  const badKey = 'u-yt-bad-400';
+  const badYoutube = new YouTubeAdapter({
+    apiKey: badKey,
+    fetchImpl: async () => jsonResponse({
+      error: {
+        code: 400,
+        message: `API key not valid: ${badKey}`,
+        errors: [{ reason: 'keyInvalid', message: `API key not valid: ${badKey}` }],
+      },
+    }, 400),
+    config: mergeConfig(),
+    safetyGate: gate(),
+  });
+  const bad = await selfTestPlatform('youtube', {
+    companion: { youtube: badYoutube },
+    credentialFlags: { youtubeApiKey: badKey },
+  });
+  assert.equal(bad.category, 'credentials');
+  assert.equal('detail' in bad, false);
+  assert.doesNotMatch(JSON.stringify(bad), new RegExp(badKey));
+  assert.equal(bad.reminder, ERROR_REMINDER);
+  assert.match(bad.message, /請重新產生/);
+});
+
+test('YouTube OAuth token failure charges no quota units', async () => {
+  const youtube = new YouTubeAdapter({
+    clientId: 'yt-cfg-c', clientSecret: 'yt-cfg-s', refreshToken: 'yt-cfg-r',
+    fetchImpl: async () => jsonResponse({}),
+    config: mergeConfig(),
+    safetyGate: gate(),
+  });
+  await assert.rejects(() => youtube.getMyChannel(), /no access token/);
+  assert.equal(youtube.unitsUsed, 0);
+  await assert.rejects(() => youtube.checkPublicRead(), /no access token/);
+  assert.equal(youtube.unitsUsed, 0);
+});
+
+test('X OAuth refresh errors before dispatch release the reservation and leave usage at zero', async () => {
+  const cases = [
+    { fetchImpl: async () => jsonResponse({}), expected: /no access token/ },
+    {
+      fetchImpl: async () => jsonResponse({ error: 'invalid_grant' }, 401),
+      expected: /HTTP 401/,
+    },
+    { fetchImpl: () => new Promise(() => {}), timeoutMs: 5, expected: /timed out/ },
+  ];
+  for (const [index, item] of cases.entries()) {
+    const x = new XAdapter({
+      clientId: `x-gen-c${index}`,
+      clientSecret: `x-gen-s${index}`,
+      refreshToken: `x-gen-r${index}`,
+      fetchImpl: item.fetchImpl,
+      config: mergeConfig({
+        ...(item.timeoutMs ? { network: { timeoutMs: item.timeoutMs } } : {}),
+        x: { enabled: true, dailyBudgetUsd: 1, ownedReadsOnly: false },
+      }),
+      safetyGate: gate(),
+    });
+    let caught = null;
+    try {
+      await x.verifyOwnIdentity();
+    } catch (error) {
+      caught = error;
+    }
+    assert.match(String(caught?.message), item.expected);
+    assert.equal(caught?.notDispatched, true);
+    assert.equal(x.spentUsd, 0);
+    assert.equal(x.reservedUsd, 0);
+  }
+});
+
+test('self-test X only verifies identity, states its US$0.010 cap, and never posts', async () => {
+  let verifyCalls = 0;
+  let writeCalls = 0;
+  const adapter = {
+    verifyOwnIdentity: async () => { verifyCalls += 1; return '42'; },
+    createPost: async () => { writeCalls += 1; },
+    replyToPost: async () => { writeCalls += 1; },
+    likePost: async () => { writeCalls += 1; },
+  };
+  const ok = await selfTestPlatform('x', {
+    companion: { x: adapter },
+    settings: { platforms: { xDailyBudgetUsd: 0.05 } },
+    credentialFlags: { xBearerToken: true },
+  });
+  assert.equal(ok.ok, true);
+  assert.match(ok.message, /US\$0\.010/);
+  assert.match(ok.message, /不發文/);
+  assert.match(ok.costNote, /US\$0\.010/);
+  assert.equal(verifyCalls, 1);
+  assert.equal(writeCalls, 0);
+
+  const noBudget = await selfTestPlatform('x', {
+    companion: {},
+    settings: { platforms: { xDailyBudgetUsd: 0 } },
+    credentialFlags: { xBearerToken: true },
+  });
+  assert.equal(noBudget.category, 'config');
+  assert.match(noBudget.message, /US\$0\.010/);
+  assert.match(noBudget.prefix, /每日預算需大於 0 才能自檢/);
+  assert.match(noBudget.prefix, /US\$0\.010/);
+  assert.equal(noBudget.reminder, ERROR_REMINDER);
+
+  const noCredential = await selfTestPlatform('x', {
+    companion: {},
+    settings: { platforms: { xDailyBudgetUsd: 1 } },
+    credentialFlags: {},
+  });
+  assert.equal(noCredential.category, 'config');
+  assert.match(noCredential.message, /尚未設定憑據/);
+
+  const quota = await selfTestPlatform('x', {
+    companion: { x: { verifyOwnIdentity: async () => {
+      throw transport('local-refusal', null, null);
+    } } },
+    settings: { platforms: { xDailyBudgetUsd: 0.001 } },
+  });
+  assert.equal(quota.category, 'config');
+});
+
+test('self-test Meta reads only configured surfaces and reports the first failure', async () => {
+  const calls = [];
+  const adapter = {
+    getFacebookPage: async (id) => { calls.push(['facebook', id]); return { id }; },
+    getInstagramProfessionalAccount: async (id) => { calls.push(['instagram', id]); return { id }; },
+    getThreadsProfile: async (id) => { calls.push(['threads', id]); return { id }; },
+  };
+  const ok = await selfTestPlatform('meta', {
+    companion: { meta: adapter },
+    settings: { platforms: {
+      facebookPageId: 'fb-1', instagramAccountId: 'ig-1', threadsAccountId: null,
+    } },
+  });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(calls, [['facebook', 'fb-1'], ['instagram', 'ig-1']]);
+  assert.match(ok.message, /Facebook 粉專/);
+  assert.match(ok.message, /Instagram 專業帳號/);
+  assert.match(ok.costNote, /不發文/);
+
+  const noIds = await selfTestPlatform('meta', {
+    companion: { meta: adapter },
+    settings: { platforms: {} },
+  });
+  assert.equal(noIds.category, 'config');
+  assert.match(noIds.message, /尚未填帳號 ID/);
+
+  const failed = await selfTestPlatform('meta', {
+    companion: { meta: {
+      getFacebookPage: async () => { throw transport('http', 403, { message: 'permission denied' }); },
+      getInstagramProfessionalAccount: async () => ({ id: 'ig' }),
+    } },
+    settings: { platforms: { facebookPageId: 'fb-1', instagramAccountId: 'ig-1' } },
+  });
+  assert.equal(failed.category, 'permission');
+  assert.match(failed.message, /Facebook 粉專.*權限不足/);
+});
+test('fixed error reminder matches the exact required literal string', () => {
+  const expected = '⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。';
+  assert.equal(ERROR_REMINDER, expected);
+  assert.equal(ERROR_REMINDER.startsWith('\u26A0\uFE0F'), true);
+  assert.equal(ERROR_REMINDER.endsWith('已遺忘。'), true);
+  assert.equal(formatErrorText('quota').endsWith(expected), true);
 });
