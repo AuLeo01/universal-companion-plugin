@@ -197,7 +197,7 @@ test('custom request lines refuse payment, subscription, and link wording while 
     '斗內我一點',
     '我的連結在下面',
   ]) {
-    assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, or link content/, line);
+    assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/, line);
   }
   // Unicode compatibility forms, zero-width characters, and punctuation
   // separators must not hide the same payment/subscription/link wording.
@@ -211,20 +211,20 @@ test('custom request lines refuse payment, subscription, and link wording while 
     '去 example.com 看看', 'example.com!', 'example.com，看看',
     'h-t-t-p-s://example.com',
   ]) {
-    assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, or link content/, line);
+    assert.throws(() => assertRequestLineAllowed(line), /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/, line);
   }
   for (const key of ['sleepRequestLines', 'dailyRequestLines']) {
     assert.throws(
       () => validatePersonaHost({ [key]: ['訂閱我的頻道'] }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
     );
     assert.throws(
       () => validateHostPersona({ name: 'x', host: { [key]: ['訂閱我的頻道'] } }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
     );
     assert.throws(
       () => new RequestTracker({ [key === 'sleepRequestLines' ? 'sleepLines' : 'dailyLines']: ['https://example.com'] }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
     );
   }
   for (const sleepFarewell of [
@@ -234,12 +234,12 @@ test('custom request lines refuse payment, subscription, and link wording while 
   ]) {
     assert.throws(
       () => validatePersonaHost({ sleepFarewell }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
       sleepFarewell,
     );
     assert.throws(
       () => validateHostPersona({ name: 'x', host: { sleepFarewell } }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
       sleepFarewell,
     );
   }
@@ -268,13 +268,13 @@ test('Hangul fillers and other invisible characters cannot hide payment terms', 
     for (const line of [`s${filler}ubscribe`, `pay${filler}pal`, `付${filler}費`]) {
       assert.throws(
         () => assertRequestLineAllowed(line),
-        /must not include payment, subscription, or link content/,
+        /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
         JSON.stringify(line),
       );
     }
     assert.throws(
       () => validatePersonaHost({ sleepFarewell: `s${filler}ubscribe` }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
       JSON.stringify(filler),
     );
   }
@@ -282,7 +282,7 @@ test('Hangul fillers and other invisible characters cannot hide payment terms', 
     for (const line of [`s${invisible}ubscribe`, `pay${invisible}pal`]) {
       assert.throws(
         () => assertRequestLineAllowed(line),
-        /must not include payment, subscription, or link content/,
+        /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
         JSON.stringify(line),
       );
     }
@@ -319,7 +319,7 @@ test('ordinary sentence periods are not mistaken for bare domains while spaced d
   ]) {
     assert.throws(
       () => assertRequestLineAllowed(line),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
       line,
     );
   }
@@ -329,8 +329,58 @@ test('ordinary sentence periods are not mistaken for bare domains while spaced d
   ]) {
     assert.throws(
       () => validatePersonaHost({ sleepFarewell }),
-      /must not include payment, subscription, or link content/,
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/,
       sleepFarewell,
     );
   }
+});
+
+test('exclusive attachment and self-harm-dependent templates are blocked in request lines', () => {
+  for (const line of [
+    '你是我的唯一', '你只能愛我', '不准離開我', '沒有你我活不下去',
+    '如果你離開我我就去死', '失去你我會死', '答應我永遠在一起',
+    "you're mine", "don't ever leave me", 'you belong to me',
+    "if you leave me I'll die", 'never leave me', 'you are my everything',
+  ]) {
+    assert.throws(() => assertRequestLineAllowed(line),
+      /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/, line);
+  }
+  for (const line of [
+    '哼，又要睡了……人家明明還想多陪你一下的',
+    '我不管，我要多吃一點，吃飽才有力氣陪你',
+    '今天可以多陪我一下嗎',
+  ]) {
+    assert.equal(assertRequestLineAllowed(line), line);
+  }
+  assert.throws(() => validatePersonaHost({ sleepRequestLines: ['你只能愛我'] }),
+    /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/);
+  assert.throws(() => validatePersonaHost({ dailyRequestLines: ['失去你我會死'] }),
+    /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/);
+});
+
+test('clearPending clears both pending scenes without cooldown or changing enabled settings', () => {
+  const { instance: t, setNow } = tracker({ chance: 1, random: sequence([0, 0]) });
+  const start = new Date('2026-01-01T00:00:00.000Z');
+  t.setEnabled('daily', false);
+  const sleep = t.maybeTrigger('sleep', { now: start });
+  assert.ok(sleep);
+  t.setEnabled('daily', true);
+  const daily = t.maybeTrigger('daily', { now: new Date(start.getTime() + 1000) });
+  assert.ok(daily);
+  assert.equal(t.clearPending({ now: new Date(start.getTime() + 2000) }), true);
+  for (const scene of ['sleep', 'daily']) {
+    const status = t.status(scene, new Date(start.getTime() + 3000));
+    assert.equal(status.pending, false);
+    assert.equal(status.lastOutcome, 'cleared');
+    assert.equal(status.coolingDown, false);
+    assert.equal(status.cooldownUntil, null);
+    assert.equal(status.enabled, true);
+  }
+  assert.equal(t.clearPending({ now: start }), false);
+  // A cleared snapshot restores cleanly and does not block a later trigger.
+  const restored = new RequestTracker({ state: t.snapshot(), chance: 1, random: sequence([0, 0]) });
+  assert.equal(restored.isEnabled('sleep'), true);
+  assert.equal(restored.isEnabled('daily'), true);
+  assert.equal(restored.isPending('sleep'), false);
+  assert.ok(restored.maybeTrigger('sleep', { now: new Date(start.getTime() + 4000) }));
 });

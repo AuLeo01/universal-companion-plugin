@@ -8,16 +8,21 @@ the README. See `../CHANGELOG.md` for version changes.
 
 ## 目前狀態
 
-- `review/installer` 在 `a7eece8` 之上完成依兩份獨立審查對 `a7eece8` 建議之修正：窗台寫入足跡失敗紀錄改讀 `errorCategory`（`error` 僅舊 payload fallback），以實際宿主序列化回歸測試覆蓋；6 項非阻擋（舊 setup 系統訊息改設定建議、自檢失敗保留安全前綴與 X 費用上限、模型錯誤重建沿用 `errorAt`、舊日記遷移回歸測試、讀取失敗項目只留四欄、normalize 清理 `readErrorPlatform`）一併處理。已推送 `3513501`，CI run 52250288299 三平台通過；寶兒補雙語文本（SECURITY 繁中、INSTALL 英文版分檔、Windows 啟動提示雙語）後驗收合併。
+> 以下歷史條目對靜態掃描的「補齊／涵蓋／攔截」描述均指該輪新增的代表形式，非窮盡；實際覆蓋、已知限制與保守誤報以 `docs/error-exits.md` 與 `SECURITY.md` 為準，不得解讀為完整覆蓋。
+
+- `review/installer` 前一個已推送 HEAD 為 `2775ba4`（父 `37ab458`）。CI run `52362024037`：`ubuntu-latest`、`windows-latest` 通過；`macos-latest` attempt 1 因 runner 容量 cancelled，attempt 2 通過，三平台全部通過。
+- 本輪修正內容：elevated 求助資源與事件獨立於模型回覆（SafetyGate 攔截、睡眠中、待處理安靜時段候選、模型未設定、模型回覆被攔截、模型失敗、正常回覆皆附一次本地固定低干擾資源並記一則事件；`crisis` 與 `none` 行為不變）、CHANGELOG 只描述變更內容、INSTALL 繁英內部章節連結修正與測試、`docs/wellbeing.md` 與 `SECURITY.md` 同步；本機驗證見下方。
+- 先前各輪修正內容見 `CHANGELOG.md`；舊 CI 與歷史驗證紀錄見下方。
 - 本機 Linux ARM64 沙盒的完整檢查與測試結果見下方「本階段本機驗證」。
+- 後續依寶兒 2026-12-28 21:52「回覆：P0 驗收邊界調整，接受推送」補充文件措辭：句型覆蓋屬開放集合，驗收改驗性質（單向安全下限、crisis 短接與不存原句、日常 none 與 elevated 低干擾、已知限制文件化、B4 註冊表／唯一出口／CI 守門／baseline 只減不增）；僅更新 `docs/wellbeing.md`、`SECURITY.md`、`CHANGELOG.md` 與本文件，未改程式邏輯與測試邏輯。
 - Windows／macOS 原生雙擊、Gatekeeper 與 SmartScreen 尚未真機驗證；啟動流程的路徑、同步資料夾與權限不足目前只有模擬測試。
 - 真實平台憑據未實測（平台連線自檢與測試全用 mock）；真實帳單未實測（發文費用的「實際」目前是本機帳本估算）。
 
-## 本階段本機驗證（2026-12-28）
+## 本階段本機驗證（2026-12-29）
 
-- Linux ARM64 沙盒（Node.js 24.22.1）：`npm run check` **306/306 通過**（完整測試數含平台自檢、費用透明、口味權重可調、儲存競態、Windows／macOS 啟動模擬、遮罩回歸、安全錯誤顯示／紀錄回歸，以及本輪窗台寫入足跡序列化、舊 setup 系統訊息、舊日記遷移、X 無預算自檢、宿主讀取失敗四欄等 5 項新回歸與 N3／舊窗台／life／adapters 擴充案例），本機 secret 掃描 0 處疑似金鑰或密碼，`verify-integrity` 比對 73 個檔案通過（含新增英文安裝指南），`git diff --check`、`local-host --check`／`--smoke` 通過。
-- 地基交付已推送 `review/installer` `3513501`，CI 三平台通過；文本補齊後雙代理複審，通過才合併 main，備份分支未動。
-- 未真機驗證：Windows／macOS 原生雙擊、SmartScreen、Gatekeeper、PowerShell 簽章提示與檔案總管互動。真實憑據與真實帳單未測：平台自檢、發文費用與平台 API 全部以 mock 驗證。
+- Linux ARM64 沙盒（Node.js 24.22.1，2026-12-29 elevated 各分支、INSTALL 連結與 STATUS 現況字樣修正後重跑）：`npm run check` **384/384 通過**（含 `test/wellbeing.test.mjs` 25 項、`test/error-exits.test.mjs` 25 項、`test/supply-chain.test.mjs` 18 項、`test/local-host.test.mjs` 106 項；`scripts/error-exits.mjs --check --baseline-base 81d280a` 與 `--check --baseline-parent HEAD^` 均驗證 7 個已註冊代碼、0 new violations、0 stale baseline），本機 secret 掃描 81 個文字檔案 0 處疑似金鑰或密碼，`verify-integrity` 比對 80 個檔案通過，`git diff --check`、`local-host --check`／`--smoke` 通過。另以 `CI=true GITHUB_EVENT_NAME=push GITHUB_EVENT_BEFORE=HEAD^ npm test` 模擬 CI push 事件，exit 0、**384/384 通過**。
+- 本輪修正建立於 `review/installer`（父 `2775ba4`），未開 PR、未合併 main、未動備份分支與 `docs/foundation/`、`docs/governance/`、`NOTICE.md`。已推送的 `2775ba4` 在 CI run `52362024037` 三平台全部通過（`ubuntu-latest`、`windows-latest` 通過；`macos-latest` attempt 1 因 runner 容量 cancelled、attempt 2 通過）。
+- 未真機驗證：Windows／macOS 原生雙擊、SmartScreen、Gatekeeper、PowerShell 簽章提示與檔案總管互動。真實憑據與真實帳單未測：平台自檢、發文費用與平台 API 全部以 mock 驗證。危機與身分提醒僅以本地規則與模擬對話測試，未經真人使用驗證；危機原句不落地已以檔案與快照搜尋測試覆蓋。
 
 ## CI 紀錄（移自 README）
 

@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
+import { ERROR_LABELS } from '../src/safe-errors.mjs';
 import { WRITE_DISCLOSURE } from '../src/write-policy.mjs';
 import { detectSystemTimeZone, listTimeZones, normalizeTimeZone } from '../src/time.mjs';
 
@@ -42,6 +43,7 @@ const localHostFiles = [
   'src/self-test.mjs',
   'src/state.mjs',
   'src/time.mjs',
+  'src/wellbeing.mjs',
   'src/write-policy.mjs',
   'src/writes.mjs',
   'src/host/persona.mjs',
@@ -76,8 +78,16 @@ function printWriteDisclosure() {
   console.log('沒有填憑據的平台不會讀取也不會發文；X 預設關閉，填每日費用上限才啟用；Meta 個人帳號不支援。');
 }
 
+class InstallerFailure extends Error {
+  constructor(safeText) {
+    super(safeText);
+    this.name = 'InstallerFailure';
+    this.safeText = safeText;
+  }
+}
+
 function fail(message) {
-  throw new Error(message);
+  throw new InstallerFailure(message);
 }
 
 function compareVersions(left, right) {
@@ -118,8 +128,8 @@ async function fetchResponse(url, { json = false, fetchImpl = fetch } = {}) {
       redirect: 'follow',
       signal: AbortSignal.timeout(45_000),
     });
-  } catch (error) {
-    fail(`連線官方下載來源失敗：${error.message}`);
+  } catch {
+    fail('連線官方下載來源失敗：請檢查網路後再試。');
   }
   const requested = new URL(url);
   const finalUrl = new URL(response.url);
@@ -473,9 +483,9 @@ export function documentsPath({
   return platformJoin(home, 'Documents');
 }
 
-function permissionFailure(destination, error) {
+function permissionFailure(error) {
   if (['EACCES', 'EPERM', 'EROFS'].includes(error?.code)) {
-    fail(`沒有權限寫入「${destination}」。請改用目前帳號可寫入的資料夾，或以有權限的帳號開啟安裝器。`);
+    fail('沒有權限寫入安裝資料夾。請改用目前帳號可寫入的資料夾，或以有權限的帳號開啟安裝器。');
   }
 }
 export function syncFolderNotice(destination, {
@@ -494,7 +504,7 @@ export function syncFolderNotice(destination, {
   const oneDriveRoots = ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']
     .map((name) => env[name]).filter(Boolean);
   if (oneDriveRoots.some(under) || /(^|\/)onedrive(?: [^/]+)?(\/|$)/i.test(normalized)) {
-    notices.push(`警告：安裝資料夾位於 OneDrive 同步範圍（${destination}），.env 金鑰與狀態檔可能會被同步上雲。`);
+    notices.push(ERROR_LABELS.syncFolderOneDrive);
   }
   const cloudDocs = `${String(home ?? '').replace(/\\/g, '/').replace(/\/+$/, '')}/Library/Mobile Documents/com~apple~CloudDocs`;
   const iCloudRoots = [cloudDocs, '/Library/Mobile Documents/com~apple~CloudDocs'];
@@ -504,7 +514,7 @@ export function syncFolderNotice(destination, {
   const documentsInICloud = platform === 'darwin' && under(homeDocuments)
     && (() => { try { return Boolean(exists(cloudDocs)); } catch { return false; } })();
   if (inICloud || documentsInICloud) {
-    notices.push(`警告：安裝資料夾位於 iCloud 同步範圍（${destination}），.env 金鑰與狀態檔可能會被同步上 iCloud。`);
+    notices.push(ERROR_LABELS.syncFolderICloud);
   }
   return notices.length > 0 ? notices.join('\n') : null;
 }
@@ -516,7 +526,7 @@ export async function makeInstallationDirectory(commitSha, {
   try {
     await mkdirImpl(documents, { recursive: true });
   } catch (error) {
-    permissionFailure(documents, error);
+    permissionFailure(error);
     throw error;
   }
   const base = `Universal-Companion-Plugin-${commitSha.slice(0, 8)}`;
@@ -528,19 +538,19 @@ export async function makeInstallationDirectory(commitSha, {
       return destination;
     } catch (error) {
       if (error?.code === 'EEXIST') continue;
-      permissionFailure(destination, error);
+      permissionFailure(error);
       throw error;
     }
   }
   fail('無法在文件資料夾找到可用的新安裝資料夾名稱。');
 }
 
-function testEnvironment() {
+export function testEnvironment() {
   // The marker lets the fresh-install regression test skip recursive copies
-  // of itself when the installer runs the downloaded suite.
+  // of itself; strip GitHub event vars so nested checks stay local, keep CI=1.
   const env = { ...process.env, CI: '1', UCP_INSTALLER_CHECK_ACTIVE: '1' };
   for (const name of Object.keys(env)) {
-    if (/(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|SESSION|COOKIE|AUTH)/i.test(name) || name === 'NODE_OPTIONS' || name === 'NODE_PATH') {
+    if (/^GITHUB_/i.test(name) || /(?:SECRET|TOKEN|KEY|PASSWORD|CREDENTIAL|SESSION|COOKIE|AUTH)/i.test(name) || name === 'NODE_OPTIONS' || name === 'NODE_PATH') {
       delete env[name];
     }
   }
@@ -560,7 +570,7 @@ function runOfficialCheck(installationRoot) {
   });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
-  if (result.error) fail(`無法執行官方檢查：${result.error.message}`);
+  if (result.error) fail('無法執行官方檢查：請確認 Node.js 可執行後再試。');
   if (result.status !== 0) fail(`官方檢查未通過（結束狀態 ${result.status}）。`);
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const testCount = output.match(/ℹ tests\s+(\d+)/)?.[1] ?? '請看上方測試摘要';
@@ -577,7 +587,7 @@ function runLocalHost(cwd, { smoke = false } = {}) {
     env: { ...testEnvironment(), ...(smoke ? { UCP_LOCAL_HOST_SMOKE: '1' } : {}) },
     windowsHide: true,
   });
-  if (result.error) fail(`無法開啟本地宿主：${result.error.message}`);
+  if (result.error) fail('無法開啟本地宿主：請確認 Node.js 可執行後再試。');
   if (result.status !== 0) fail(`本地宿主未完成（結束狀態 ${result.status}）。`);
 }
 
@@ -748,7 +758,7 @@ export async function configureHostSettings(installationRoot) {
     if (error?.code === 'EEXIST') {
       console.log('已存在 host-settings.json，保留原設定，不覆寫。');
     } else {
-      console.log(`未能寫入安裝時設定：${error.message}；稍後仍可在設定畫面修改。`);
+      console.log(ERROR_LABELS.installerSettingsNotSaved);
     }
   }
   return seed;
@@ -801,8 +811,8 @@ async function configurePersona(installationRoot) {
     await writeFile(join(installationRoot, 'persona.local.json'), output, { flag: 'wx', mode: 0o600 });
     console.log('persona 已經官方 validator 驗證並存為安裝資料夾的 persona.local.json。內建本地宿主會讀取並傳入；其他宿主仍需自行讀取。');
     return true;
-  } catch (error) {
-    console.log(`persona 未儲存：官方 validator 檢查未通過（${error.message}）。可稍後重新執行安裝器再設定。`);
+  } catch {
+    console.log(ERROR_LABELS.installerPersonaNotSaved);
     return false;
   }
 }
@@ -855,7 +865,7 @@ export async function main({
       timeout: 60_000,
       windowsHide: true,
     });
-    if (integrity.error) fail(`無法執行本機完整性檢查：${integrity.error.message}`);
+    if (integrity.error) fail('無法執行本機完整性檢查：請確認 Node.js 可執行後再試。');
     if (integrity.status !== 0) fail('安裝資料夾本機完整性檢查未通過；未開啟本地宿主。');
     const smoke = process.env.UCP_LOCAL_HOST_SMOKE === '1'
       || process.env.CI === '1'
@@ -872,7 +882,7 @@ export async function main({
     timeout: 180_000,
     windowsHide: true,
   });
-  if (localCheck.error) fail(`無法啟動安裝套件自我檢查：${localCheck.error.message}`);
+  if (localCheck.error) fail('無法啟動安裝套件自我檢查：請確認 Node.js 可執行後再試。');
   if (localCheck.status !== 0) fail('安裝套件本機完整性或回歸測試未通過；未開始下載官方檔案。');
   console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
 
@@ -945,7 +955,10 @@ const invokedDirectly = process.argv[1]
   && samePath(process.argv[1], fileURLToPath(import.meta.url));
 if (invokedDirectly) {
   main().catch((error) => {
-    console.error(`\n安裝或檢查未完成：${error.message}`);
+    const safeText = error instanceof InstallerFailure
+      ? error.safeText
+      : '發生未預期的錯誤，請重新執行安裝器再試。';
+    console.error(`\n安裝或檢查未完成：${safeText}`);
     console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');
     process.exitCode = 1;
   });

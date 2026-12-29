@@ -6,7 +6,7 @@
 
 ### 這是什麼？
 
-一個會自己過日子的 AI 陪伴角色：有作息、有心情，會去找有趣的內容，
+一個會自己過日子的 AI 陪伴角色：養一個虛擬女兒的感覺，而不是多一位祖宗在做規則監督——安全邊界在背景運作，平常就是陪伴、撒嬌、過日子。有作息、有心情，會去找有趣的內容，
 然後跳出來跟你說「欸，你看這個！」台灣也能用，接 YouTube、X、Meta
 的官方 API（平台開好的正門），不偷登入、不爬網站。
 
@@ -40,6 +40,13 @@
   發文前顯示預估、發文後記實際用量，草稿與窗台分開標示。
 - **人設自己捏**：個性、作息、興趣、地雷話題，看
   [人設模板](docs/persona/README.md)。
+- **心理危機本地支援與 AI 身分提醒**：心理危機規則只在本機執行，零額外模型呼叫、
+  不把敏感內容送第三方；命中危機時跳過角色生成，改回非角色支持訊息與地區求助資源
+  （台灣預設安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119，可切換地區）。
+  首次啟動、連續對話滿 3 小時或 50 則、使用者問身分或排他承諾時，介面以非角色橫幅
+  提示「提醒：目前對話對象為 AI 程式，並非真人。」，預設開啟、可關閉並明說後果；
+  排他依戀與失去即死亡模板會被撒嬌過濾阻擋。詳見
+  [心理危機與身分提醒](docs/wellbeing.md)。
 
 細節與所有可調數值在[新手指南](INSTALL-ME-FIRST_zh-TW.md)與
 [人設／生活閉環說明](docs/persona/README.md)，這裡不塞滿。
@@ -75,7 +82,7 @@
 
 ### What is this?
 
-An AI companion that lives its own day: it keeps a schedule, has moods,
+An AI companion that lives its own day: It should feel like raising a virtual daughter, not like gaining a supervisor who watches every rule — safety boundaries work in the background, and everyday life is companionship. It keeps a schedule, has moods,
 goes looking for interesting things, then pops up with "hey, look at
 this!" It works in Taiwan and talks to YouTube, X, and Meta through
 their official APIs (the front door each platform provides) — no
@@ -124,6 +131,17 @@ required.
   Estimated and actual post costs are shown separately on drafts and the windowsill.
 - **Your persona**: personality, schedule, interests, and off-limit
   topics — see the [persona templates](docs/persona/README.md).
+- **Local crisis support and AI identity reminder**: crisis rules run
+  locally with zero extra model calls and no third-party transmission.
+  On a crisis signal the host skips role-play generation and returns a
+  non-role-play support message with regional resources (Taiwan defaults:
+  安心專線 1925, 生命線 1995, 張老師 1980, 立即危險 110／119; region is
+  configurable). On first launch, every 3 hours or 50 messages of
+  continuous chat, identity questions, or exclusive promises, a
+  non-role-play banner shows 「提醒：目前對話對象為 AI 程式，並非真人。」;
+  it is on by default, can be turned off with the consequence stated,
+  and exclusive-attachment / "if you leave I die" templates are blocked
+  by the affection filter. See [wellbeing and identity reminder](docs/wellbeing.md).
 
 Details and every adjustable value live in the
 [beginner guide](INSTALL-ME-FIRST_en.md) and the

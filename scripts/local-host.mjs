@@ -139,8 +139,8 @@ function samePath(left, right) {
 const invokedDirectly = process.argv[1]
   && samePath(process.argv[1], fileURLToPath(import.meta.url));
 if (invokedDirectly) {
-  main().catch((error) => {
-    console.error(`本地宿主無法啟動：${error.message}`);
+  main().catch(() => {
+    console.error('本地宿主無法啟動：請確認 Node.js 可執行後再試。');
     process.exitCode = 1;
   });
 }

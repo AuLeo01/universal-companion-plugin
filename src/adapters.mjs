@@ -4,6 +4,7 @@ import { assertPublicImageUrl, fetchJsonWithMethod } from './allowlist.mjs';
 import { CircuitBreaker } from './circuit.mjs';
 import { validateConfig } from './config.mjs';
 import { SafetyGate } from './core.mjs';
+import { classifySafeError, safeErrorInfo } from './safe-errors.mjs';
 import { X_URL_TLDS, X_URL_EXTRA_TLDS } from './x-url-tlds.mjs';
 
 // Pre-dispatch refusal: nothing was sent, so write callers classify this
@@ -87,6 +88,102 @@ function requireWriteText(gate, value, name, maxLength) {
   const text = required(value, name, { allowWhitespace: true });
   if (text.length > maxLength) throw new TypeError(`${name} exceeds ${maxLength} characters`);
   return gate.assertSafeText(text);
+}
+
+// Outgoing platform payload/query field whitelist. Every write body and
+// OAuth refresh body is checked before it leaves the process, so a future
+// caller cannot add an unreviewed field to a platform request. Read query
+// keys are fixed by the adapter methods themselves.
+export const PLATFORM_PAYLOAD_WHITELIST = Object.freeze({
+  youtube: Object.freeze({
+    'token-refresh': Object.freeze({
+      grant_type: null, client_id: null, client_secret: null, refresh_token: null,
+    }),
+    'comment-query': Object.freeze({ part: null }),
+    'rate-query': Object.freeze({ id: null, rating: null }),
+    comment: Object.freeze({
+      snippet: Object.freeze({
+        videoId: null,
+        topLevelComment: Object.freeze({ snippet: Object.freeze({ textOriginal: null }) }),
+      }),
+    }),
+    reply: Object.freeze({
+      snippet: Object.freeze({ parentId: null, textOriginal: null }),
+    }),
+  }),
+  x: Object.freeze({
+    'token-refresh': Object.freeze({ grant_type: null, refresh_token: null }),
+    post: Object.freeze({ text: null }),
+    reply: Object.freeze({
+      text: null,
+      reply: Object.freeze({ in_reply_to_tweet_id: null }),
+    }),
+    like: Object.freeze({ tweet_id: null }),
+  }),
+  meta: Object.freeze({
+    'token-refresh': Object.freeze({ grant_type: null, access_token: null }),
+    'facebook-post': Object.freeze({ message: null }),
+    'instagram-media': Object.freeze({ image_url: null, caption: null }),
+    publish: Object.freeze({ creation_id: null }),
+    'threads-post': Object.freeze({ media_type: null, text: null }),
+  }),
+});
+function assertWhitelistedFields(value, allowed, name, path) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`${name} payload must be a plain object`);
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(`${name} payload must be a plain object`);
+  }
+  const clean = {};
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') {
+      throw new TypeError(`${name} payload must not contain symbol keys`);
+    }
+    if (key === 'toJSON' || !Object.hasOwn(allowed, key)) {
+      throw new TypeError(`${name} payload field is not allowed: ${path}${key}`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !descriptor.enumerable) {
+      throw new TypeError(`${name} payload field must be enumerable: ${path}${key}`);
+    }
+    if (descriptor.get || descriptor.set || !('value' in descriptor)) {
+      throw new TypeError(`${name} payload field must be a data property: ${path}${key}`);
+    }
+    const nested = allowed[key];
+    const field = descriptor.value;
+    if (nested && typeof nested === 'object') {
+      clean[key] = assertWhitelistedFields(field, nested, name, `${path}${key}.`);
+      continue;
+    }
+    if (field !== null && field !== undefined && typeof field === 'object') {
+      throw new TypeError(`${name} payload field must be a scalar: ${path}${key}`);
+    }
+    if (typeof field === 'function' || typeof field === 'symbol' || typeof field === 'bigint') {
+      throw new TypeError(`${name} payload field must be a scalar: ${path}${key}`);
+    }
+    clean[key] = field;
+  }
+  return clean;
+}
+export function assertPlatformPayload(platform, action, payload) {
+  const platformFields = Object.hasOwn(PLATFORM_PAYLOAD_WHITELIST, platform)
+    ? PLATFORM_PAYLOAD_WHITELIST[platform] : null;
+  if (!platformFields) throw new TypeError(`unsupported platform payload: ${platform}`);
+  const allowed = Object.hasOwn(platformFields, action) ? platformFields[action] : null;
+  if (!allowed) throw new TypeError(`unsupported platform payload action: ${platform}.${action}`);
+  return assertWhitelistedFields(payload, allowed, `${platform}.${action}`, '');
+}
+
+function safeMetaRefreshFailure(error) {
+  const info = safeErrorInfo(classifySafeError(error), { platform: 'meta' });
+  const wrapped = new Error(info.display);
+  if (error?.kind !== undefined) wrapped.kind = error.kind;
+  if (error?.status !== undefined) wrapped.status = error.status;
+  if (error?.retryAfterMs !== undefined) wrapped.retryAfterMs = error.retryAfterMs;
+  wrapped.safe = info;
+  return wrapped;
 }
 
 function requireFetch(fetchImpl) {
@@ -343,12 +440,14 @@ export class YouTubeAdapter {
       if (this.#accessToken) return this.#accessToken;
       throw new TypeError('accessToken or OAuth refresh credentials are required for this YouTube call');
     }
-    const body = new URLSearchParams({
+    const tokenParams = {
       grant_type: 'refresh_token',
       client_id: this.#oauth.clientId,
       client_secret: this.#oauth.clientSecret,
       refresh_token: this.#oauth.refreshToken,
-    }).toString();
+    };
+    const cleanTokenParams = assertPlatformPayload('youtube', 'token-refresh', tokenParams);
+    const body = new URLSearchParams(cleanTokenParams).toString();
     const response = await fetchJsonWithMethod('https://oauth2.googleapis.com/token', {
       fetchImpl: this.#fetchImpl,
       method: 'POST',
@@ -405,9 +504,12 @@ export class YouTubeAdapter {
   }
 
   async #write(path, params, body, units) {
+    const queryAction = (path === 'comments' || path === 'commentThreads') ? 'comment-query' : (path === 'videos/rate' ? 'rate-query' : null);
+    if (!queryAction) throw new TypeError(`unsupported YouTube write path: ${path}`);
+    const cleanParams = assertPlatformPayload('youtube', queryAction, params);
     return guarded(this.#breaker, async () => {
       const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
-      for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+      for (const [key, value] of Object.entries(cleanParams)) url.searchParams.set(key, String(value));
       const token = await this.#ensureAccessToken();
       await runWriteGuard(this.#writeGuard, { platform: 'youtube' });
       // Charge quota only after the host guard allowed the actual dispatch.
@@ -431,9 +533,12 @@ export class YouTubeAdapter {
     const id = required(videoId, 'videoId');
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new TypeError(`invalid videoId: ${id}`);
     const safeText = requireWriteText(this.#gate, text, 'text', 10_000);
-    const response = await this.#write('commentThreads', { part: 'snippet' }, {
+    const payload = {
       snippet: { videoId: id, topLevelComment: { snippet: { textOriginal: safeText } } },
-    }, YOUTUBE_WRITE_UNIT_COST.comment);
+    };
+    const cleanPayload = assertPlatformPayload('youtube', 'comment', payload);
+    const response = await this.#write('commentThreads', { part: 'snippet' }, cleanPayload,
+      YOUTUBE_WRITE_UNIT_COST.comment);
     return Object.freeze({ remoteId: response?.id ?? null, response });
   }
 
@@ -442,9 +547,10 @@ export class YouTubeAdapter {
     const id = required(parentId, 'parentId');
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new TypeError(`invalid parentId: ${id}`);
     const safeText = requireWriteText(this.#gate, text, 'text', 10_000);
-    const response = await this.#write('comments', { part: 'snippet' }, {
-      snippet: { parentId: id, textOriginal: safeText },
-    }, YOUTUBE_WRITE_UNIT_COST.reply);
+    const payload = { snippet: { parentId: id, textOriginal: safeText } };
+    const cleanPayload = assertPlatformPayload('youtube', 'reply', payload);
+    const response = await this.#write('comments', { part: 'snippet' }, cleanPayload,
+      YOUTUBE_WRITE_UNIT_COST.reply);
     return Object.freeze({ remoteId: response?.id ?? null, response });
   }
 
@@ -875,6 +981,9 @@ export class XAdapter {
 
   async #refreshAccessToken(session) {
     const basic = Buffer.from(`${session.clientId}:${session.clientSecret}`).toString('base64');
+    const cleanRefreshParams = assertPlatformPayload('x', 'token-refresh', {
+      grant_type: 'refresh_token', refresh_token: session.refreshToken,
+    });
     const response = await fetchJsonWithMethod('https://api.x.com/2/oauth2/token', {
       fetchImpl: this.#fetchImpl,
       method: 'POST',
@@ -882,9 +991,7 @@ export class XAdapter {
         authorization: `Basic ${basic}`,
         'content-type': 'application/x-www-form-urlencoded',
       },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token', refresh_token: session.refreshToken,
-      }).toString(),
+      body: new URLSearchParams(cleanRefreshParams).toString(),
       timeoutMs: this.#config.network.timeoutMs,
       maxResponseBytes: this.#config.network.maxResponseBytes,
     });
@@ -1038,8 +1145,9 @@ export class XAdapter {
   async postTweet(text) {
     this.#assertWriteEnabled('post');
     const safeText = requireWriteText(this.#gate, text, 'text', 280);
+    const payload = assertPlatformPayload('x', 'post', { text: safeText });
     const response = await this.#request('POST', 'tweets',
-      this.#writeCostMicroUsd('post', safeText), { text: safeText }, { write: true });
+      this.#writeCostMicroUsd('post', safeText), payload, { write: true });
     return Object.freeze({ remoteId: response?.data?.id ?? null, response });
   }
 
@@ -1048,9 +1156,9 @@ export class XAdapter {
     const safeText = requireWriteText(this.#gate, text, 'text', 280);
     const target = required(String(inReplyToTweetId ?? ''), 'inReplyToTweetId');
     if (!/^[0-9]{1,30}$/.test(target)) throw new TypeError('inReplyToTweetId must be numeric');
+    const payload = assertPlatformPayload('x', 'reply', { text: safeText, reply: { in_reply_to_tweet_id: target } });
     const response = await this.#request('POST', 'tweets',
-      this.#writeCostMicroUsd('reply', safeText),
-      { text: safeText, reply: { in_reply_to_tweet_id: target } }, { write: true });
+      this.#writeCostMicroUsd('reply', safeText), payload, { write: true });
     return Object.freeze({ remoteId: response?.data?.id ?? null, response });
   }
 
@@ -1063,9 +1171,10 @@ export class XAdapter {
     if (this.#verifiedOwnUserId === null) {
       throw localRefusal('blocked: likeTweet requires verifyOwnIdentity() first');
     }
+    const payload = assertPlatformPayload('x', 'like', { tweet_id: target });
     const response = await this.#request('POST',
       `users/${encodeURIComponent(this.#verifiedOwnUserId)}/likes`,
-      this.#writeCostMicroUsd('like'), { tweet_id: target }, { write: true });
+      this.#writeCostMicroUsd('like'), payload, { write: true });
     return Object.freeze({ remoteId: target, response });
   }
 
@@ -1259,6 +1368,13 @@ export class MetaAdapter {
   async #post(surface, pathSegment, params) {
     const host = this.#surfaceHost(surface);
     const version = this.#config.meta.graphVersion;
+    let payloadAction = null;
+    if (/\/feed$/.test(pathSegment)) payloadAction = 'facebook-post';
+    else if (/\/media$/.test(pathSegment)) payloadAction = 'instagram-media';
+    else if (/\/(?:media_publish|threads_publish)$/.test(pathSegment)) payloadAction = 'publish';
+    else if (/\/threads$/.test(pathSegment)) payloadAction = 'threads-post';
+    if (!payloadAction) throw new TypeError(`unsupported Meta write path: ${pathSegment}`);
+    const cleanParams = assertPlatformPayload('meta', payloadAction, params);
     const url = new URL(`https://${host}/${encodeURIComponent(version)}/${pathSegment}`);
     return guarded(this.#breaker, async () => {
       const token = this.#tokenFor(surface);
@@ -1270,7 +1386,7 @@ export class MetaAdapter {
           authorization: `Bearer ${token}`,
           'content-type': 'application/x-www-form-urlencoded',
         },
-        body: new URLSearchParams(params).toString(),
+        body: new URLSearchParams(cleanParams).toString(),
         timeoutMs: this.#config.network.timeoutMs,
         maxResponseBytes: this.#config.network.maxResponseBytes,
       });
@@ -1391,20 +1507,28 @@ export class MetaAdapter {
 
   // Official long-lived token refresh endpoints. The token stays in memory
   // only. Instagram tokens need to be at least 24h old before refreshing;
-  // Threads tokens likewise. Errors surface as platform messages so the host
-  // can tell the user to paste a fresh token.
+  // Threads tokens likewise. Errors surface through the shared safe-error
+  // format so the host can tell the user to paste a fresh token.
   async refreshInstagramToken() {
     this.#surfaceHost('instagramProfessional');
     const token = this.#tokenFor('instagramProfessional');
     this.#gate.authorize({ action: 'read' });
+    const params = assertPlatformPayload('meta', 'token-refresh', {
+      grant_type: 'ig_refresh_token',
+      access_token: token,
+    });
     const url = new URL('https://graph.instagram.com/refresh_access_token');
-    url.searchParams.set('grant_type', 'ig_refresh_token');
-    url.searchParams.set('access_token', token);
-    const response = await guarded(this.#breaker, () => fetchJsonWithMethod(url, {
-      fetchImpl: this.#fetchImpl,
-      timeoutMs: this.#config.network.timeoutMs,
-      maxResponseBytes: this.#config.network.maxResponseBytes,
-    }));
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+    let response;
+    try {
+      response = await guarded(this.#breaker, () => fetchJsonWithMethod(url, {
+        fetchImpl: this.#fetchImpl,
+        timeoutMs: this.#config.network.timeoutMs,
+        maxResponseBytes: this.#config.network.maxResponseBytes,
+      }));
+    } catch (error) {
+      throw safeMetaRefreshFailure(error);
+    }
     if (typeof response?.access_token === 'string' && response.access_token.trim() !== '') {
       this.#surfaceTokens.instagramProfessional = response.access_token;
     }
@@ -1418,14 +1542,22 @@ export class MetaAdapter {
     this.#surfaceHost('threads');
     const token = this.#tokenFor('threads');
     this.#gate.authorize({ action: 'read' });
+    const params = assertPlatformPayload('meta', 'token-refresh', {
+      grant_type: 'th_refresh_token',
+      access_token: token,
+    });
     const url = new URL('https://graph.threads.net/refresh_access_token');
-    url.searchParams.set('grant_type', 'th_refresh_token');
-    url.searchParams.set('access_token', token);
-    const response = await guarded(this.#breaker, () => fetchJsonWithMethod(url, {
-      fetchImpl: this.#fetchImpl,
-      timeoutMs: this.#config.network.timeoutMs,
-      maxResponseBytes: this.#config.network.maxResponseBytes,
-    }));
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+    let response;
+    try {
+      response = await guarded(this.#breaker, () => fetchJsonWithMethod(url, {
+        fetchImpl: this.#fetchImpl,
+        timeoutMs: this.#config.network.timeoutMs,
+        maxResponseBytes: this.#config.network.maxResponseBytes,
+      }));
+    } catch (error) {
+      throw safeMetaRefreshFailure(error);
+    }
     if (typeof response?.access_token === 'string' && response.access_token.trim() !== '') {
       this.#surfaceTokens.threads = response.access_token;
     }

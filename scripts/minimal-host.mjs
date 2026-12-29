@@ -61,11 +61,11 @@ export function loadLocalPersona(root = projectRoot) {
   const label = localExists ? '你的 persona.local.json' : '官方範例 docs/persona/example.json';
   try {
     return { persona: JSON.parse(readFileSync(path, 'utf8')), label, warning: null };
-  } catch (error) {
+  } catch {
     return {
       persona: null,
       label: '讀取失敗',
-      warning: `人設檔無法讀取或不是有效 JSON，已忽略（${error.message}）。`,
+      warning: '人設檔無法讀取或不是有效 JSON，已忽略。',
     };
   }
 }
@@ -167,8 +167,8 @@ function samePath(left, right) {
 const invokedDirectly = process.argv[1]
   && samePath(process.argv[1], fileURLToPath(import.meta.url));
 if (invokedDirectly) {
-  main().catch((error) => {
-    console.error(`本地示範宿主無法啟動：${error.message}`);
+  main().catch(() => {
+    console.error('本地示範宿主無法啟動：請確認 Node.js 可執行後再試。');
     process.exitCode = 1;
   });
 }

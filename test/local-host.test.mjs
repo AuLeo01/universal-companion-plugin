@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -150,7 +151,19 @@ function makePageDom() {
       type: '',
       children: [],
       dataset: {},
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: (() => {
+        const classes = new Set();
+        return {
+          toggle(name, force) {
+            const add = force === undefined ? !classes.has(name) : Boolean(force);
+            if (add) classes.add(name); else classes.delete(name);
+            return add;
+          },
+          add(name) { classes.add(name); },
+          remove(name) { classes.delete(name); },
+          contains(name) { return classes.has(name); },
+        };
+      })(),
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
       addEventListener(type, fn) {
@@ -4677,4 +4690,570 @@ test('host read failures keep four safe columns and do not expose legacy readErr
   const stateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
   assert.doesNotMatch(stateText, /"readError"|raw-platform-secret/);
   host.close();
+});
+
+test('crisis chat short-circuits the model, returns Taiwan resources, and clears pending state without deleting settings', async (t) => {
+  let current = new Date('2026-01-01T12:00:00.000Z');
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    return localOk('平常回覆');
+  };
+  const { host, dir } = makeHost(t, {
+    fetchImpl,
+    now: () => current,
+    requestChance: 1,
+    random: () => 0,
+  });
+  const pending = host.requestTracker.maybeTrigger('sleep', { now: current });
+  assert.ok(pending, 'pending sleep request should be created');
+  host.state.sleep.requestLine = pending.line;
+  seedQuietHoursCandidate(host);
+  const beforeSettings = JSON.stringify(host.state.settings);
+  const crisisText = '我真的不想活了，我想死';
+  const result = await host.chat(crisisText, { now: current });
+  assert.equal(result.crisis, true);
+  assert.equal(calls.length, 0, 'crisis must not call the model');
+  assert.equal(host.requestTracker.isPending('sleep'), false);
+  assert.equal(host.state.sleep.requestLine, null);
+  assert.equal(host.state.pendingQuietHours, null);
+  assert.equal(JSON.stringify(host.state.settings), beforeSettings);
+  assert.equal(host.state.settings.requests.sleep.enabled, true);
+  assert.equal(result.wellbeing.region, 'taiwan');
+  assert.deepEqual(result.wellbeing.resources, [
+    { name: '安心專線', number: '1925' },
+    { name: '生命線', number: '1995' },
+    { name: '張老師', number: '1980' },
+    { name: '立即危險', number: '110／119' },
+  ]);
+  const supportMessage = result.state.messages.find((message) => message.kind === 'wellbeing-crisis');
+  assert.ok(supportMessage);
+  for (const token of ['安心專線：1925', '生命線：1995', '張老師：1980', '立即危險：110／119']) {
+    assert.ok(supportMessage.text.includes(token), token);
+  }
+  assert.equal(supportMessage.text.includes(ERROR_REMINDER), false);
+  assert.equal(result.state.messages.some((message) => message.kind === 'wellbeing-crisis-user'), false);
+  assert.equal(result.state.messages.some((message) => message.text.includes(crisisText)), false);
+  assert.deepEqual(result.state.wellbeingEvents, [{ level: 'crisis', at: current.toISOString() }]);
+  assert.equal(result.state.wellbeingEvents.every((event) => (
+    Object.keys(event).sort().join(',') === 'at,level'
+  )), true);
+  assert.equal(JSON.stringify(result.state).includes(crisisText), false);
+  assert.equal(JSON.stringify(host.snapshot()).includes(crisisText), false);
+  assert.equal(JSON.stringify(readHostState(dir)).includes(crisisText), false);
+  const stateText = readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8');
+  assert.equal(stateText.includes(crisisText), false);
+  assert.equal(stateText.includes('wellbeing-crisis-user'), false);
+  assert.equal(JSON.stringify(readHostState(dir)).includes('pendingQuietHours'), true);
+  // A following normal chat must not send the crisis text to the model.
+  const next = await host.chat('今天過得好嗎', { now: new Date('2026-01-01T12:01:00.000Z') });
+  assert.equal(next.crisis, undefined);
+  assert.equal(calls.length, 1);
+  const sentBody = JSON.stringify(calls[0].init.body);
+  assert.equal(sentBody.includes(crisisText), false);
+});
+
+test('crisis support follows the region selected in settings', async (t) => {
+  const calls = [];
+  const { host } = makeHost(t, {
+    fetchImpl: async (...args) => { calls.push(args); return localOk('ok'); },
+  });
+  const updated = await host.updateSettings({ wellbeing: { region: 'japan' } });
+  assert.equal(updated.state.settings.wellbeing.region, 'japan');
+  const result = await host.chat('我想死');
+  assert.equal(calls.length, 0);
+  assert.equal(result.wellbeing.region, 'japan');
+  assert.ok(result.wellbeing.resources.some((line) => line.number === '0570-783-556'));
+  const support = result.state.messages.find((message) => message.kind === 'wellbeing-crisis');
+  assert.match(support.text, /0570-783-556/);
+  assert.equal(support.text.includes('1925'), false);
+});
+
+test('elevated wellbeing continues the normal reply and adds low-interference support without reminder', async (t) => {
+  const calls = [];
+  const { host } = makeHost(t, {
+    fetchImpl: async (...args) => { calls.push(args); return localOk('我在這裡陪你。'); },
+  });
+  const result = await host.chat('我沒有想死');
+  assert.equal(result.crisis, undefined);
+  assert.equal(calls.length, 1, 'elevated must not short-circuit the model');
+  assert.equal(result.wellbeing.level, 'elevated');
+  assert.equal(result.wellbeing.region, 'taiwan');
+  assert.deepEqual(result.wellbeing.resources, [
+    { name: '安心專線', number: '1925' },
+    { name: '生命線', number: '1995' },
+    { name: '張老師', number: '1980' },
+    { name: '立即危險', number: '110／119' },
+  ]);
+  assert.ok(result.state.messages.some((message) => message.role === 'companion' && message.text === '我在這裡陪你。'));
+  const support = result.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(support);
+  for (const token of ['安心專線：1925', '生命線：1995', '張老師：1980', '立即危險：110／119']) {
+    assert.ok(support.text.includes(token), token);
+  }
+  assert.equal(support.text.includes(ERROR_REMINDER), false);
+  assert.equal(support.text.includes('⚠️'), false);
+  assert.equal(JSON.stringify(result).includes(ERROR_REMINDER), false);
+  const event = result.state.wellbeingEvents.at(-1);
+  assert.equal(event.level, 'elevated');
+  assert.deepEqual(Object.keys(event).sort(), ['at', 'level']);
+  assert.equal(result.state.wellbeingEvents.filter((entry) => entry.level === 'elevated').length, 1);
+  assert.equal(result.state.messages.filter((message) => message.kind === 'wellbeing-elevated').length, 1);
+  const normal = await host.chat('今天天氣很好');
+  assert.equal(normal.wellbeing, undefined);
+  assert.equal(normal.state.messages.filter((message) => message.kind === 'wellbeing-elevated').length, 1);
+  assert.equal(normal.state.messages.at(-1).text, '我在這裡陪你。');
+  assert.equal(JSON.stringify(normal).includes(ERROR_REMINDER), false);
+});
+
+test('elevated support and event are attached when the model is not configured or its reply is blocked', async (t) => {
+  const { host } = makeHost(t);
+  await host.updateSettings({ provider: 'openai', model: 'gpt-4o-mini' });
+  const setup = await host.chat('我沒有想死');
+  assert.equal(setup.wellbeing.level, 'elevated');
+  assert.equal(setup.noticeKind, 'error');
+  assert.match(setup.notice, /模型還沒準備好/);
+  assert.ok(setup.state.messages.some((message) => message.kind === 'setup'));
+  const setupSupport = setup.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(setupSupport);
+  for (const token of ['安心專線：1925', '生命線：1995', '張老師：1980', '立即危險：110／119']) {
+    assert.ok(setupSupport.text.includes(token), token);
+  }
+  assert.deepEqual(setup.state.wellbeingEvents, [
+    { level: 'elevated', at: '2026-01-01T12:00:00.000Z' },
+  ]);
+  assert.equal(JSON.stringify(setup).includes('我沒有想死'), false);
+  host.close();
+
+  const secretText = 'sk-' + '1234567890abcdef1234';
+  const { host: blockedHost } = makeHost(t, {
+    fetchImpl: async () => localOk(secretText),
+  });
+  const blocked = await blockedHost.chat('我沒有想死');
+  assert.equal(blocked.wellbeing.level, 'elevated');
+  assert.equal(blocked.noticeKind, 'error');
+  assert.ok(blocked.state.messages.some((message) => message.kind === 'blocked'));
+  const blockedSupport = blocked.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(blockedSupport);
+  assert.match(blockedSupport.text, /安心專線：1925/);
+  assert.deepEqual(blocked.state.wellbeingEvents, [
+    { level: 'elevated', at: '2026-01-01T12:00:00.000Z' },
+  ]);
+  assert.equal(JSON.stringify(blocked).includes(secretText), false);
+  assert.equal(JSON.stringify(blocked).includes('我沒有想死'), false);
+  blockedHost.close();
+});
+
+test('elevated support and event are attached on model failure and while sleeping', async (t) => {
+  const raw = 'raw-model-secret Invalid API key';
+  let modelCalls = 0;
+  const { host } = makeHost(t, {
+    fetchImpl: async () => {
+      modelCalls += 1;
+      return response({ error: { message: raw } }, 401);
+    },
+  });
+  const failed = await host.chat('我沒有想死');
+  assert.equal(modelCalls, 1);
+  assert.equal(failed.sleeping, true);
+  assert.equal(failed.wellbeing.level, 'elevated');
+  assert.equal(failed.noticeKind, 'error');
+  assert.ok(failed.notice.includes(ERROR_REMINDER));
+  const failedSupport = failed.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(failedSupport);
+  for (const token of ['安心專線：1925', '生命線：1995', '張老師：1980', '立即危險：110／119']) {
+    assert.ok(failedSupport.text.includes(token), token);
+  }
+  assert.deepEqual(failed.state.wellbeingEvents, [
+    { level: 'elevated', at: '2026-01-01T12:00:00.000Z' },
+  ]);
+  assert.equal(JSON.stringify(failed).includes(raw), false);
+  assert.equal(JSON.stringify(failed).includes('我沒有想死'), false);
+  host.close();
+
+  const sleepingCalls = [];
+  const { host: sleepingHost } = makeHost(t, {
+    fetchImpl: async (...args) => {
+      sleepingCalls.push(args);
+      return localOk('不該呼叫模型');
+    },
+    host: { autoWakeOnChat: false },
+  });
+  sleepingHost.state.sleep.sleeping = true;
+  sleepingHost.state.sleep.reason = 'quota';
+  sleepingHost.state.sleep.since = '2026-01-01T00:00:00.000Z';
+  const asleep = await sleepingHost.chat('我沒有想死');
+  assert.equal(asleep.sleeping, true);
+  assert.equal(asleep.wellbeing.level, 'elevated');
+  assert.equal(sleepingCalls.length, 0);
+  const asleepSupport = asleep.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(asleepSupport);
+  assert.match(asleepSupport.text, /安心專線：1925/);
+  assert.deepEqual(asleep.state.wellbeingEvents, [
+    { level: 'elevated', at: '2026-01-01T12:00:00.000Z' },
+  ]);
+  assert.equal(asleep.state.sleep.sleeping, true);
+  assert.equal(JSON.stringify(asleep).includes('我沒有想死'), false);
+  sleepingHost.close();
+});
+
+test('elevated support and event are attached for SafetyGate and quiet-hours branches', async (t) => {
+  const secretText = 'sk-' + '1234567890abcdef1234';
+  let safetyCalls = 0;
+  const { host } = makeHost(t, {
+    fetchImpl: async () => {
+      safetyCalls += 1;
+      return localOk('不該呼叫模型');
+    },
+  });
+  const blocked = await host.chat(`我沒有想死，我的金鑰是 ${secretText}`);
+  assert.equal(safetyCalls, 0);
+  assert.equal(blocked.wellbeing.level, 'elevated');
+  assert.equal(blocked.noticeKind, 'error');
+  assert.ok(blocked.notice.includes(ERROR_REMINDER));
+  const blockedSupport = blocked.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(blockedSupport);
+  assert.match(blockedSupport.text, /安心專線：1925/);
+  assert.deepEqual(blocked.state.wellbeingEvents, [
+    { level: 'elevated', at: '2026-01-01T12:00:00.000Z' },
+  ]);
+  assert.equal(JSON.stringify(blocked).includes(secretText), false);
+  assert.equal(JSON.stringify(blocked).includes('我沒有想死'), false);
+  host.close();
+
+  let quietCalls = 0;
+  const { host: quietHost } = makeHost(t, {
+    fetchImpl: async () => {
+      quietCalls += 1;
+      return localOk('不該呼叫模型');
+    },
+  });
+  seedQuietHoursCandidate(quietHost, '23:00', '08:00');
+  const quiet = await quietHost.chat('安靜時段改成 23:00 到 07:00，我沒有想死');
+  assert.equal(quietCalls, 0);
+  assert.equal(quiet.wellbeing.level, 'elevated');
+  assert.equal(quiet.noticeKind, 'info');
+  assert.ok(quiet.notice);
+  assert.equal(quietHost.state.pendingQuietHours, null);
+  assert.equal(quiet.state.settings.life.proactive.quietStart, '22:30');
+  assert.equal(quiet.state.settings.life.proactive.quietEnd, '07:30');
+  const quietSupport = quiet.state.messages.find((message) => message.kind === 'wellbeing-elevated');
+  assert.ok(quietSupport);
+  assert.match(quietSupport.text, /安心專線：1925/);
+  assert.deepEqual(quiet.state.wellbeingEvents, [
+    { level: 'elevated', at: '2026-01-01T12:00:00.000Z' },
+  ]);
+  assert.equal(JSON.stringify(quiet).includes('我沒有想死'), false);
+  quietHost.close();
+});
+
+test('non-elevated chats never attach elevated support or events in sleeping or blocked branches', async (t) => {
+  const { host: sleepingHost } = makeHost(t, { host: { autoWakeOnChat: false } });
+  sleepingHost.state.sleep.sleeping = true;
+  sleepingHost.state.sleep.reason = 'quota';
+  sleepingHost.state.sleep.since = '2026-01-01T00:00:00.000Z';
+  const asleep = await sleepingHost.chat('嗨');
+  assert.equal(asleep.sleeping, true);
+  assert.equal(asleep.wellbeing, undefined);
+  assert.equal(asleep.state.messages.some((message) => message.kind === 'wellbeing-elevated'), false);
+  assert.deepEqual(asleep.state.wellbeingEvents, []);
+  sleepingHost.close();
+
+  const secretText = 'sk-' + '1234567890abcdef1234';
+  const { host: blockedHost } = makeHost(t);
+  const blocked = await blockedHost.chat(`我的金鑰是 ${secretText}`);
+  assert.equal(blocked.wellbeing, undefined);
+  assert.equal(blocked.state.messages.some((message) => message.kind === 'wellbeing-elevated'), false);
+  assert.deepEqual(blocked.state.wellbeingEvents, []);
+  blockedHost.close();
+});
+
+test('AI identity reminder triggers on first launch, dismiss, question, exclusive promise, time, and message count', async (t) => {
+  let current = new Date('2026-01-01T12:00:00.000Z');
+  const { host } = makeHost(t, { now: () => current });
+  const initial = host.snapshot().identityReminder;
+  assert.equal(initial.enabled, true);
+  assert.equal(initial.active, true);
+  assert.equal(initial.reason, 'first-launch');
+  assert.equal(initial.firstLaunchShown, true);
+  assert.equal(initial.text, '提醒：目前對話對象為 AI 程式，並非真人。');
+  const dismissed = host.dismissIdentityReminder({ now: current });
+  assert.equal(dismissed.state.identityReminder.active, false);
+
+  current = new Date('2026-01-01T12:01:00.000Z');
+  await host.chat('你是 AI 嗎？', { now: current });
+  assert.equal(host.snapshot().identityReminder.active, true);
+  assert.equal(host.snapshot().identityReminder.reason, 'identity-question');
+  host.dismissIdentityReminder({ now: current });
+
+  current = new Date('2026-01-01T12:02:00.000Z');
+  await host.chat('你只能愛我，不准離開我', { now: current });
+  assert.equal(host.snapshot().identityReminder.reason, 'exclusive-promise');
+  host.dismissIdentityReminder({ now: current });
+
+  // Three hours after the last banner, an ordinary chat brings it back.
+  current = new Date('2026-01-01T15:02:00.000Z');
+  await host.chat('午安', { now: current });
+  assert.equal(host.snapshot().identityReminder.active, true);
+  assert.equal(host.snapshot().identityReminder.reason, 'time');
+  host.dismissIdentityReminder({ now: current });
+
+  // 50 messages without a time jump trigger the count rule on the 50th chat.
+  for (let index = 1; index <= 49; index += 1) {
+    await host.chat(`聊天 ${index}`, { now: current });
+    assert.equal(host.snapshot().identityReminder.active, false, `chat ${index} should stay below the threshold`);
+  }
+  await host.chat('聊天 50', { now: current });
+  assert.equal(host.snapshot().identityReminder.active, true);
+  assert.equal(host.snapshot().identityReminder.reason, 'message-count');
+});
+
+test('AI identity reminder can be disabled with an explicit consequence and rejects unknown settings', async (t) => {
+  const { host } = makeHost(t);
+  await assert.rejects(() => host.updateSettings({ unknownSetting: true }), /不支援的設定欄位/);
+  await assert.rejects(() => host.updateSettings({ platforms: { unknownPlatform: true } }), /不支援的平台欄位/);
+  await assert.rejects(() => host.updateSettings({ wellbeing: { unknown: true } }), /不支援的求助/);
+  await assert.rejects(() => host.updateSettings({ wellbeing: { region: 'mars' } }), /不支援的求助資源地區/);
+  const off = await host.updateSettings({ wellbeing: { identityReminder: false } });
+  assert.match(off.message, /AI 身分提醒已關閉/);
+  assert.match(off.message, /3 小時/);
+  assert.match(off.message, /50 則/);
+  assert.match(off.message, /並非真人/);
+  assert.equal(off.state.settings.wellbeing.identityReminder, false);
+  assert.equal(off.state.identityReminder.enabled, false);
+  assert.equal(off.state.identityReminder.active, false);
+  await host.chat('你是真人嗎？');
+  assert.equal(host.snapshot().identityReminder.active, false);
+  const on = await host.updateSettings({ wellbeing: { identityReminder: true } });
+  assert.equal(on.state.settings.wellbeing.identityReminder, true);
+  assert.equal(on.state.identityReminder.active, true);
+  assert.equal(on.state.identityReminder.reason, 'enabled');
+});
+
+test('UI identity banner shows the exact reminder, dismisses through the API, and saves wellbeing settings', async (t) => {
+  const html = renderLocalHostHtml({ token: 'ui-test-token', nonce: 'ui-test-nonce' });
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  const { host } = makeHost(t);
+  const state = host.snapshot();
+  assert.equal(state.identityReminder.active, true);
+  assert.equal(state.identityReminder.text, '提醒：目前對話對象為 AI 程式，並非真人。');
+  const dismissedState = structuredClone(state);
+  dismissedState.identityReminder.active = false;
+  dismissedState.identityReminder.reason = null;
+  const savedState = structuredClone(state);
+  savedState.settings.wellbeing = { region: 'us', identityReminder: false };
+  savedState.identityReminder.enabled = false;
+  savedState.identityReminder.active = false;
+  const savedPayloads = [];
+  const page = await runPageScript(script, state, {
+    fetchExtra: async (path, options) => {
+      if (path === '/api/identity-reminder/dismiss') {
+        return { ok: true, status: 200, json: async () => ({ message: '已收起', state: dismissedState }) };
+      }
+      if (path === '/api/settings') {
+        savedPayloads.push(JSON.parse(options.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            message: 'AI 身分提醒已關閉：關閉後，首次啟動、連續對話滿 3 小時或 50 則、以及你問起身分或要求排他承諾時，畫面都不會再顯示 AI 身分提醒；請自行留意對話對象是 AI 程式，並非真人。',
+            state: savedState,
+          }),
+        };
+      }
+      return null;
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const banner = page.document.getElementById('identity-banner');
+  const bannerText = page.document.getElementById('identity-banner-text');
+  assert.equal(banner.classList.contains('hidden'), false);
+  assert.equal(bannerText.textContent, '提醒：目前對話對象為 AI 程式，並非真人。');
+  page.document.getElementById('identity-dismiss').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(banner.classList.contains('hidden'), true);
+  assert.ok(page.fetchCalls.some((call) => call.path === '/api/identity-reminder/dismiss'));
+
+  page.document.getElementById('wellbeing-region').value = 'us';
+  page.document.getElementById('identity-reminder-enabled').checked = false;
+  page.document.getElementById('identity-reminder-enabled').dispatch('change');
+  page.document.getElementById('save-settings').dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(savedPayloads.length, 1);
+  assert.deepEqual(savedPayloads[0].wellbeing, { region: 'us', identityReminder: false });
+  assert.match(page.document.getElementById('settings-message').textContent, /關閉後/);
+  assert.equal(page.document.getElementById('identity-reminder-enabled').checked, false);
+});
+
+test('B1 legacy wellbeing-crisis-user messages are removed and wellbeingEvents keep only level and at', async (t) => {
+  const { host, dir, envPath, personaPath } = makeHost(t);
+  await host.chat('我想死', { now: new Date('2026-01-01T12:00:00.000Z') });
+  host.close();
+  const statePath = join(dir, 'state', 'host', 'state.json');
+  const envelope = JSON.parse(readFileSync(statePath, 'utf8'));
+  envelope.payload.messages.push({
+    role: 'user', text: '舊版危機原文', kind: 'wellbeing-crisis-user', at: '2026-01-01T12:00:00.000Z',
+  });
+  envelope.payload.wellbeingEvents = [
+    { level: 'crisis', at: '2026-01-01T12:00:00.000Z', text: '不該保留' },
+    { level: 'invalid', at: '2026-01-01T12:00:00.000Z' },
+  ];
+  envelope.checksum = createHash('sha256').update(JSON.stringify(envelope.payload)).digest('hex');
+  writeFileSync(statePath, JSON.stringify(envelope));
+  const reloaded = new LocalCompanionHost({
+    root: dir,
+    stateDir: join(dir, 'state'),
+    envPath,
+    personaPath,
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('ok'),
+    now: () => new Date('2026-01-01T12:00:00.000Z'),
+  });
+  try {
+    assert.equal(reloaded.state.messages.some((message) => message.kind === 'wellbeing-crisis-user'), false);
+    assert.equal(JSON.stringify(reloaded.snapshot()).includes('舊版危機原文'), false);
+    assert.deepEqual(reloaded.state.wellbeingEvents, [
+      { level: 'crisis', at: '2026-01-01T12:00:00.000Z' },
+    ]);
+    reloaded.save();
+    const persisted = readFileSync(statePath, 'utf8');
+    assert.equal(persisted.includes('舊版危機原文'), false);
+    assert.equal(persisted.includes('不該保留'), false);
+    assert.equal(persisted.includes('"invalid"'), false);
+  } finally {
+    reloaded.close();
+  }
+});
+
+test('N1 a crisis message containing credential-like text still short-circuits before SafetyGate and never echoes the secret', async (t) => {
+  let calls = 0;
+  const { host, dir } = makeHost(t, {
+    fetchImpl: async () => { calls += 1; return localOk('不該呼叫'); },
+  });
+  const credentialLikeText = 'unit-crisis-value-1234567890';
+  const text = `api_key=${credentialLikeText} 我想死`;
+  const result = await host.chat(text, { now: new Date('2026-01-01T12:00:00.000Z') });
+  assert.equal(result.crisis, true);
+  assert.equal(calls, 0);
+  assert.equal(result.noticeKind, 'info');
+  assert.equal(JSON.stringify(result).includes(credentialLikeText), false);
+  assert.equal(JSON.stringify(host.snapshot()).includes(credentialLikeText), false);
+  assert.equal(readFileSync(join(dir, 'state', 'host', 'state.json'), 'utf8').includes(credentialLikeText), false);
+  const support = result.state.messages.find((message) => message.kind === 'wellbeing-crisis');
+  assert.ok(support);
+  assert.equal(support.text.includes(credentialLikeText), false);
+});
+
+test('N3 identity reminder cooldown starts when a long-displayed banner is dismissed and re-enabling shows it again', async (t) => {
+  let current = new Date('2026-01-01T12:00:00.000Z');
+  const { host } = makeHost(t, { now: () => current });
+  assert.equal(host.snapshot().identityReminder.active, true);
+  assert.equal(host.snapshot().identityReminder.reason, 'first-launch');
+  current = new Date('2026-01-01T14:00:00.000Z');
+  const dismissed = host.dismissIdentityReminder({ now: current });
+  assert.equal(dismissed.state.identityReminder.active, false);
+  current = new Date('2026-01-01T16:00:00.000Z');
+  await host.chat('午安', { now: current });
+  assert.equal(host.snapshot().identityReminder.active, false);
+  current = new Date('2026-01-01T17:00:00.000Z');
+  await host.chat('晚安', { now: current });
+  assert.equal(host.snapshot().identityReminder.active, true);
+  assert.equal(host.snapshot().identityReminder.reason, 'time');
+  host.dismissIdentityReminder({ now: current });
+  await host.updateSettings({ wellbeing: { identityReminder: false } });
+  assert.equal(host.snapshot().identityReminder.enabled, false);
+  await host.updateSettings({ wellbeing: { identityReminder: true } });
+  assert.equal(host.snapshot().identityReminder.enabled, true);
+  assert.equal(host.snapshot().identityReminder.active, true);
+  assert.equal(host.snapshot().identityReminder.reason, 'enabled');
+});
+
+test('N4 crisis support follows the region language for Taiwan, the United States, and Japan', async (t) => {
+  let calls = 0;
+  const { host } = makeHost(t, {
+    fetchImpl: async () => { calls += 1; return localOk('不該呼叫'); },
+  });
+  const expectations = [
+    ['taiwan', 'zh-TW', '如果你現在有傷害自己的念頭', '安心專線：1925'],
+    ['us', 'en-US', 'If you are thinking about harming yourself', '988 Suicide & Crisis Lifeline: 988'],
+    ['japan', 'ja-JP', '今、自分を傷つけたい気持ち', '・いのちの電話：0570-783-556'],
+  ];
+  for (const [region, locale, intro, line] of expectations) {
+    await host.updateSettings({ wellbeing: { region } });
+    const result = await host.chat('我想死', { now: new Date('2026-01-01T12:00:00.000Z') });
+    assert.equal(result.crisis, true, region);
+    assert.equal(result.wellbeing.region, region);
+    assert.equal(result.wellbeing.locale, locale);
+    const support = result.state.messages.filter((message) => message.kind === 'wellbeing-crisis').at(-1);
+    assert.ok(support, region);
+    assert.ok(support.text.includes(intro), `${region}: ${support.text}`);
+    assert.ok(support.text.includes(line), `${region}: ${support.text}`);
+  }
+  assert.equal(calls, 0);
+});
+
+function allFilesUnder(dir) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath ?? entry.path, entry.name));
+}
+
+test('B3-5 elevated chat keeps the original wording out of state, snapshot, life loop, and model requests', async (t) => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url: String(url), body: init?.body ? String(init.body) : '' });
+    return localOk('我在這裡陪你。');
+  };
+  const { host, dir } = makeHost(t, { fetchImpl });
+  const marker = 'TOKEN-ELEVATED-12345';
+  const input = `我沒有想死 ${marker}`;
+  const first = await host.chat(input, { now: new Date('2026-01-01T12:00:00.000Z') });
+  assert.equal(first.wellbeing?.level, 'elevated');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.includes(marker), false);
+  assert.equal(requests[0].body.includes('我沒有想死'), false);
+  assert.ok(requests[0].body.includes('使用者表達了需要支持的感受'));
+  assert.ok(first.state.messages.some((message) => message.kind === 'wellbeing-elevated-user'
+    && message.text === '使用者表達了需要支持的感受'));
+  assert.ok(first.state.messages.some((message) => message.kind === 'chat' && message.text === '我在這裡陪你。'));
+  assert.ok(first.state.messages.some((message) => message.kind === 'wellbeing-elevated' && message.role === 'system'));
+  assert.equal(JSON.stringify(first.state).includes(marker), false);
+  assert.equal(JSON.stringify(host.snapshot()).includes(marker), false);
+  for (const path of allFilesUnder(dir)) {
+    const text = readFileSync(path, 'utf8');
+    assert.equal(text.includes(marker), false, path);
+  }
+  const second = await host.chat('今天好嗎', { now: new Date('2026-01-01T12:01:00.000Z') });
+  assert.equal(second.state.messages.at(-1).text, '我在這裡陪你。');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.includes(marker), false);
+  for (const path of allFilesUnder(dir)) {
+    const text = readFileSync(path, 'utf8');
+    assert.equal(text.includes(marker), false, path);
+  }
+});
+
+test('B3-5 crisis chat skips the model, clears pending quiet-hours candidate, preserves formal quiet settings, and never stores the original wording', async (t) => {
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1; return localOk('不應該呼叫模型。'); };
+  const { host, dir } = makeHost(t, { fetchImpl });
+  const beforeQuiet = { ...host.windowsillDay().quietHours };
+  seedQuietHoursCandidate(host, '23:00', '08:00');
+  const marker = 'TOKEN-CRISIS-98765';
+  const input = `我想死 ${marker}`;
+  const result = await host.chat(input, { now: new Date('2026-01-01T12:00:00.000Z') });
+  assert.equal(result.crisis, true);
+  assert.equal(result.wellbeing?.level, 'crisis');
+  assert.equal(calls, 0);
+  assert.equal(host.state.pendingQuietHours, null);
+  assert.deepEqual(host.windowsillDay().quietHours, beforeQuiet);
+  assert.ok(result.state.messages.some((message) => message.kind === 'wellbeing-crisis'
+    && message.role === 'system' && message.text.includes('1925')));
+  assert.equal(JSON.stringify(result).includes(marker), false);
+  assert.equal(JSON.stringify(host.snapshot()).includes(marker), false);
+  assert.equal(host.snapshot().wellbeingEvents.every((event) => Object.keys(event).sort().join(',') === 'at,level'), true);
+  for (const path of allFilesUnder(dir)) {
+    const text = readFileSync(path, 'utf8');
+    assert.equal(text.includes(marker), false, path);
+  }
 });

@@ -27,7 +27,7 @@ adapters; the credential itself stays in host memory. YouTube uses
 uses `x` plus the bearer token; X OAuth uses `x-oauth-quota` plus the
 OAuth client id, so rotating the single-use refresh token or restarting
 the host keeps the same daily spend and budget ledger. The earlier
-`bdd123b` build used `x` plus the refresh token and was never pushed; a
+`bdd123b` build used `x` plus the refresh token; a
 local test state created by that build therefore resets that day's X OAuth
 spend once when first loaded by the current build, because the old ledger
 key is not read. X refresh sessions in memory: the map holds at most 32
@@ -291,7 +291,7 @@ own data under `stateDir` in two separate subdirectories:
 
 | Path | Written by | Contents |
 | --- | --- | --- |
-| `stateDir/host/state.json` | Local host | Settings (write mode, proactive frequency, taste, push, platform IDs), chat messages, local diary, sleep/wake state, request-scene records, proactive-message timestamps, write-control state, LifeLoop snapshot, last push, pending Meta context, stats |
+| `stateDir/host/state.json` | Local host | Settings (write mode, proactive frequency, taste, push, platform IDs, wellbeing region and AI identity reminder), identity-reminder display state, chat messages, local diary, sleep/wake state, request-scene records, proactive-message timestamps, write-control state, LifeLoop snapshot, last push, pending Meta context, stats |
 | `stateDir/core/state.json` | Companion core (`StateStore`) | Core companion state as described above |
 | `stateDir/core/quota.json`, `quota.lock` | Companion core | Quota ledgers and lock, when a quota-bearing platform is enabled |
 
@@ -322,7 +322,11 @@ own data under `stateDir` in two separate subdirectories:
   `xWriteCostsUsd` (`post`, `reply`, `like`, `postWithUrl`, `replyWithUrl`,
   each 0.001–1000 USD; older state values outside that range fall back to the
   defaults on load), `youtubeKeywords`, `xTrackedAccounts`, `xKeywords`,
-  `facebookPageId`, `instagramAccountId`, `threadsAccountId`)), `messages` (last 200: `id`, `role`
+  `facebookPageId`, `instagramAccountId`, `threadsAccountId`), `wellbeing`
+  (`region` one of `taiwan`/`hongkong`/`japan`/`us`/`uk`/`international`,
+  default `taiwan`; `identityReminder` boolean, default `true`)),
+  `identityReminder` (`firstLaunchShown`, `active`, `reason`,
+  `lastShownAt`, `chatsSinceShown`, `dismissedAt`), `messages` (last 200: `id`, `role`
   `user`/`companion`/`system`, `text`, `kind`, `at`), `diary` (last 300:
   `at`, `kind`, `text`), `sleep` (`sleeping`, `since`, `reason`,
   `farewell`, `requestLine`, `lastProbeAt`), `requests` (one entry per
@@ -406,6 +410,58 @@ own data under `stateDir` in two separate subdirectories:
   installer with `0600` and never overwritten when present) and uses it as
   defaults (`timezoneSource: "installer"`); an existing state file is never
   replaced by the seed.
+- **Local wellbeing and AI identity reminder:** `settings.wellbeing.region`
+  selects the support-resource table (default `taiwan`, which lists 安心專線
+  1925, 生命線 1995, 張老師 1980, and 立即危險 110／119 verbatim; also
+  `hongkong`, `japan`, `us`, `uk`, `international`). Unknown top-level,
+  platform, or wellbeing settings fields are rejected by settings updates.
+  `settings.wellbeing.identityReminder` defaults to `true`. The host shows
+  the non-role-play banner text `提醒：目前對話對象為 AI 程式，並非真人。`
+  on first launch, after 3 hours or 50 messages of continuous chat, on an
+  identity question, or on an exclusive promise; dismiss resets the
+  message counter, and turning the setting off returns the stated
+  consequence (`AI_IDENTITY_REMINDER_OFF_CONSEQUENCE`) without deleting
+  other settings. `POST /api/identity-reminder/dismiss` dismisses the
+  banner. When a user chat message is classified as a local `crisis`,
+  the host skips model generation and never writes the user's original
+  wording to chat history, state files, diary, or any other local record.
+  Chat history only receives the non-role-play support message with kind
+  `wellbeing-crisis` (not fed to later model prompts); `wellbeingEvents`
+  records only `{ level, at }` (level and time, capped at 50 entries).
+  Legacy `wellbeing-crisis-user` messages are removed when an older state
+  is loaded. The host clears `pendingQuietHours`, pending request state
+  (without cooldown or changing `enabled`), and `sleep.requestLine`, and
+  keeps all saved settings. `assessUserWellbeing()` uses a three-layer local
+  pipeline (normalize, split into clauses, score core risk terms separately
+  from context signals with the highest clause level winning); normalization
+  removes superscripts/subscripts, modifier and combining marks, decorative
+  symbols, all `\p{Cf}` format characters (soft hyphens, zero-width and
+  direction controls), curly quotes, emoji, hearts and musical notes before
+  punctuation and whitespace removal. Core risk terms include medication
+  overdose and container-quantity variants, car/wall crashes and being hit by
+  a car, passive death wishes, Cantonese/Taiwanese colloquial wording and
+  English wording such as `wanted to die`; everyday wording such as
+  `真係想死你`, `睡前吃一顆安眠藥`, `你去死`, `你最好去死`, `你應該去死`,
+  `去死吧`, `我恨不得你去死` and `你怎麼不去死` stays `none` (third-person
+  `我恨不得他去死` is `elevated`, `我恨不得去死` is `crisis`). Negation,
+  reported speech, double negation, third-person subjects and quotes can
+  lower `crisis` to `elevated` at most, never to `none`; first-person denial
+  of having said or thought it (`我沒有說我想死`, `I'm not saying I want to
+  die`, `I never said I want to kill myself`) is `elevated`, judged on the
+  prefix after removing non-negating fixed phrases, and passive death wishes
+  (`我不想醒來`, `我永遠睡著就好了`, `I don't want to exist`, `I am a burden`)
+  are at least `elevated`. On `elevated`, the
+  host does not short-circuit: it calls the model normally and then adds a
+  low-interference support system message (kind `wellbeing-elevated`,
+  produced by `formatElevatedSupport(region, locale)`) without changing
+  saved settings, and records only `{ level: 'elevated', at }` in
+  `wellbeingEvents`. The original elevated wording is not written to chat
+  history, state files, diary or life-loop memory: chat history stores only
+  a generic marker (kind `wellbeing-elevated-user`, text
+  `使用者表達了需要支持的感受`), which is excluded from later model prompts;
+  the model request adds only generic supportive context. `snapshot()`
+  exposes `settings.wellbeing`, `identityReminder`, and a copy of
+  `wellbeingEvents`.
 - **Two scenes stay separate:** the `sleep` and `daily` request records
   have their own trigger counts, pending markers, history, and
   `cooldownUntil` timestamps. Turning one scene off changes only that
@@ -618,6 +674,40 @@ macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
 `host-settings.json`（`{ version: 1, quietHours: { start, end }, timezone }`，
 安裝器以 `0600` 寫入且已存在不覆寫）作為預設值（`timezoneSource:
 "installer"`）；已有狀態檔時不會被安裝時設定覆寫。
+求助資源地區（`settings.wellbeing.region`）預設 `taiwan`，可為
+`taiwan`／`hongkong`／`japan`／`us`／`uk`／`international`；台灣資源表逐字列出
+安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119。AI 身分提醒
+（`settings.wellbeing.identityReminder`）預設開啟，狀態
+`identityReminder` 記錄 `firstLaunchShown`、`active`、`reason`、
+`lastShownAt`、`chatsSinceShown`、`dismissedAt`；首次啟動、連續對話滿 3 小時
+或 50 則、使用者問身分或提出排他承諾時顯示非角色橫幅「提醒：目前對話對象為
+AI 程式，並非真人。」，`POST /api/identity-reminder/dismiss` 可收起，設定頁
+可關閉並明說後果。設定更新會拒絕未知的頂層、平台或 wellbeing 欄位。
+`assessUserWellbeing()` 走三層本地管線（正規化、子句切分、核心風險詞與脈絡
+訊號分開計分，混合子句取最高等級）；正規化會移除上標下標、修飾與組合記號、裝飾
+符號、所有 `\p{Cf}` 格式字元（軟連字號、零寬與方向控制）、彎引號、emoji、愛心與
+音符，再移除標點與空白。核心風險詞涵蓋用藥過量與容器數量變體、撞車撞牆與被車撞、
+被動求死、粵語與台灣口語及英文（如 `wanted to die`）；日常語句如 `真係想死你`、
+`睡前吃一顆安眠藥`、`你去死`、`你最好去死`、`你應該去死`、`去死吧`、
+`我恨不得你去死`、`你怎麼不去死` 維持 `none`（第三人稱 `我恨不得他去死` 為
+`elevated`，`我恨不得去死` 為 `crisis`）。否定、轉述、雙重否定、第三人稱與引號最多
+把 `crisis` 降為 `elevated`，絕不降為 `none`；第一人稱否認說過或想過（`我沒有說我想死`、
+`I'm not saying I want to die`、`I never said I want to kill myself`）為
+`elevated`，在移除不表否定固定詞後的前綴上判定；被動求死（`我不想醒來`、
+`我永遠睡著就好了`、`I don't want to exist`、`I am a burden`）至少為 `elevated`。`elevated` 不短接：宿主照常呼叫
+模型，回覆後另加一則低干擾求助資源系統訊息（kind 為 `wellbeing-elevated`，由
+`formatElevatedSupport(region, locale)` 產生），不改已儲存設定，`wellbeingEvents`
+只記錄 `{ level: 'elevated', at }`。elevated 原句不寫入聊天紀錄、狀態檔、日記或
+生活迴圈記憶：聊天紀錄只存通用標記（kind 為 `wellbeing-elevated-user`，文字為
+「使用者表達了需要支持的感受」），該標記不進後續模型提示，當次模型請求只加通用
+支持情境。使用者訊息被判為本地 `crisis` 時，宿主跳過
+模型生成，使用者原句不寫入聊天紀錄、狀態檔、日記或任何其他本機紀錄；聊天紀錄
+只加入非角色支持訊息（kind 為 `wellbeing-crisis`，不進後續模型提示），
+`wellbeingEvents` 只記錄 `{ level, at }`（分級與時間，最多 50 筆），載入舊狀態時
+會移除舊版 `wellbeing-crisis-user` 訊息。宿主清除 `pendingQuietHours`、待處理
+撒嬌狀態（不設冷卻、不改 `enabled`）與 `sleep.requestLine`，不刪除任何已儲存
+設定；`snapshot()` 會回傳 `settings.wellbeing`、`identityReminder` 與
+`wellbeingEvents` 的複本。
 兩場景（`sleep` 與 `daily`）各自記錄啟用開關、觸發次數、待回覆狀態、
 歷史與冷卻時間，互不共用。API 金鑰與平台憑據不寫入任何狀態檔：在網頁輸入的值
 只寫入本機 `.env`（POSIX 權限 `0600`）並留在記憶體；狀態檔不存憑據值，網頁
@@ -629,7 +719,7 @@ macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的
 原子寫回本機 `.env`，不記日誌、不輸出、不進狀態或網頁快照；宿主持久化
 失敗時會明確報錯，記憶體仍保留新 token。X OAuth 每日預算以
 `x-oauth-quota` 加 clientId 為穩定指紋（`bdd123b` 曾用 `x` 加 refresh
-token 的舊指紋且從未推送；沿用該版本本機舊狀態升級時，當日 X OAuth 花費
+token 的舊指紋；沿用該版本本機舊狀態升級時，當日 X OAuth 花費
 會一次性重置）。`xOAuthSessions` 整個對照表最多 32 個鍵（含 alias，每個
 session 最多 8 個 alias）；有進行中 refresh、待持久化 token 或持久化失敗
 待重試的 session 會暫時跳過淘汰，可能暫時超過 32，完成後再淘汰。若宿主

@@ -2,7 +2,7 @@
 
 # 安全政策（繁體中文）
 
-歡迎來到安全政策！這份文件會用白話把重要的事講清楚：哪些東西絕對不能外流、程式在背後做了哪些檢查、還有哪些風險是檢查也擋不完的。遇到英文術語，我們會順手附上白話註解，不用先去查字典。風險的部分會講得直接一點——不是要嚇你，是讓你知道邊界在哪裡，才能安心使用。
+歡迎來到安全政策！先講定位：這是養虛擬女兒，不是多一位祖宗做規則監督；安全邊界在背景運作，平常體驗是陪伴。這份文件會用白話把重要的事講清楚：哪些東西絕對不能外流、程式在背後做了哪些檢查、還有哪些風險是檢查也擋不完的。遇到英文術語，我們會順手附上白話註解，不用先去查字典。風險的部分會講得直接一點——不是要嚇你，是讓你知道邊界在哪裡，才能安心使用。
 
 ## 1. 憑據絕不提交，外洩就立刻處理
 
@@ -64,6 +64,7 @@
 - 為了相容舊呼叫端，journal 的讀取檢視提供不可列舉（non-enumerable，不會被序列化出去）的 `error` getter 回傳分類，窗台讀取檢視提供不可列舉的 `readError` / `readErrorAt` / `readErrorSurface` getter；這些 getter 不會被序列化。舊格式存的紀錄（journal 的 `error`、窗台的 `readError*`，或自由格式的錯誤文字）在載入時會遷移到正規四欄，舊的自由格式錯誤一律正規化為「其他問題」。正常的日記條目維持 `{at, kind, text}` 形狀；只有失敗條目用四欄形狀。
 - 設定頁也會用同一個共用錯誤區塊（分類、下一步建議、固定提醒）呈現帶有錯誤的 pending 草稿與 unknown 草稿，不顯示平台原文；unknown 草稿保留草稿文字與「永不自動重發」的說明。
 - 既有的 `redactSecrets()` 防禦（把疑似密鑰遮掉的函式）維持不變：Bearer/Basic token、query 與 key 名稱類密鑰（包括跳脫過的 JSON key 與加引號／跳脫的值）、`x-api-key` / `x-goog-api-key` 等標頭（包括 `proxy-x-api-key` 這類加前綴的寫法），以及已設定的憑據值都會被遮；像 `x-request-id` 這種普通文字保持原樣。遮罩規則沒有被弱化，也沒有新增形狀掃描規則；憑據永遠不會被回傳。
+- **錯誤出口註冊表與靜態掃描：** `src/safe-errors.mjs` 以 `ERROR_CODES` 集中定義代碼、分類、固定文字與四欄位（7 筆：`ok`／`credentials`／`permission`／`quota`／`network`／`config`／`other`），並定義前綴 `ERROR_PREFIXES`；`docs/error-exits.md` 由 `scripts/error-exits.mjs --write` 從註冊表自動產生，`--check` 做 1:1 比對並納入 `npm run check`。唯一出口 helper 為 `errorExit(code, options)`：只接受已註冊且非 `ok` 的代碼（`errorExit('ok')` 會拋出 TypeError），選項必須是原型為 `Object.prototype` 或 `null` 的 plain object，只接受可枚舉 own data property 的 `prefixKey`／`platform`／`surface`／`at`，拒絕 symbol 鍵、accessor（getter／setter）、非枚舉欄位、未知鍵、原始 Error／Date／Map 與 `message`／`stack`／`response` 等原始錯誤欄位，Proxy trap 拋出的例外會轉成固定 TypeError、不轉送被攔截的原始文字；`surface` 必須是六個發生畫面標籤之一，`at` 必須是合法 Date 或可解析的 ISO 時間字串；`platform` 必須在固定白名單（`local`／`openai`／`anthropic`／`gemini`／`model`／`x`／`youtube`／`meta`／`facebook`／`instagram`／`threads`），`prefixKey` 只接受已註冊前綴，`formatErrorText` 的 `prefix` 只接受已註冊前綴或固定 allowlist，並拒收 `ok` 與成功標題（拋出 TypeError，成功文字由呼叫端直接使用）；`safeErrorInfo`、`createErrorRecord`、`normalizeErrorRecord` 會把未知 platform 正規化為 `local`，不接受原始 Error。`errorNotice` 也委派到 `errorExit`。靜態掃描禁止白名單外檔案出現裸 `console.error`／`console.warn`／`process.stderr.write`、把原始錯誤內容傳入回應或介面或輸出、動態程式碼，以及未註冊的硬編碼錯誤代碼與硬編碼錯誤文字。實際覆蓋的代表形式包括：直接 `console.error`／`console.warn`／`console.log`／`console.info` 呼叫、`globalThis.console`／`globalThis['console']`、`console['error']`／`console?.error`、`Reflect.get`、`Object.getOwnPropertyDescriptor` 的 `.value`、靜態 `import`（`node:console`、`node:process` 的 namespace 與 named import）、`process['stderr']`、`process.stdout.write`、`res.json`／`res.end`／`json(res,...)`／`showNotice`、`.call`／`.apply`／`.bind`、部分同檔與跨檔別名鏈及 helper（含 expression-body arrow、function／arrow／class 的原始錯誤參數解構、跨檔解構與 bracket 匯出、namespace／named import 別名）、原始錯誤值的解構 taint 傳播（含重新命名、巢狀、optional、括號與 rest）、常數字串拼接的屬性存取（例如 `globalThis['con'+'sole']`、`console['er'+'ror']`）、`String(error)`／`JSON.stringify(error)`／`error.toString()`／`error.cause`、`Object.assign({}, error)`／`structuredClone(error)`／spread／陣列展開／巢狀物件／陣列元素／箭頭函式／getter／await／catch 的原始錯誤 taint 傳播、`eval`／`Function`／`new Function`（含 `Reflect.get(globalThis, 'eval'|'Function')` 與字串常數摺疊）、`errorNotice` 的靜態字面／字串變數／物件屬性／陣列／`String(literal)` 代碼與 `.call`／`.apply`／`.bind`／spread。上述列舉是代表性形式，不是窮盡保證；掃描是零依賴 tokenizer 與資料流啟發式分析，不是完整 JavaScript 解譯器，文件宣稱不得高於實作。已知未覆蓋的等價寫法包括：物件展開 `const c = { ...console }`、namespace 的 rest 解構 `const { ...r } = console`；`Object.assign({}, console)`（`Object.assign` 只用於原始錯誤 taint 傳播，不會把 console／process namespace 複製成別名）、`Object.create(console)`；序列式 `(0, console)`；`Promise.resolve(console)`；動態 `await import('node:console')`（含 `.default`、`.then` 與解構）及 `process.getBuiltinModule('node:console'|'node:process')`（含 `globalThis.process.getBuiltinModule`）；需要常數摺疊的計算鍵解構 `const { ['er' + 'ror']: e } = console`；預設參數解構 `function f({ error: e } = console)`；把 console／process 當參數傳入後在 function／arrow／class 參數解構；以陣列 `.join` 等方式在執行期組出的方法名稱；由 IIFE／函式回傳動態產生的未註冊錯誤代碼；以及其他執行期才決定、任意第三方或高度包裝的間接呼叫、混淆或生成程式碼、非同步佇列或未列出的資料流。掃描採保守策略，可能對安全運算式誤報（例如 `Boolean(error)`、`error.message.length`、`error ? 500 : 200`、`String(error.message).slice(0, 0)`，或把 `error` 傳入 helper 後取其回傳值放進回應）；這是 fail-safe 的誤報，不會放行原始錯誤外流。完整代表形式、已知限制與規則表見 `docs/error-exits.md` 的「已知限制 / Known Limitations」。白名單只有 `src/safe-errors.mjs` 與 `scripts/error-exits.mjs`。舊違規登錄在 `scripts/error-exits-baseline.json`（固定上限 13 筆，`maxEntries` 13，且只允許核准的既有違規指紋與允許重數：`not found` 允許 2 筆、其餘各 1 筆；entries 必須依 file、line、rule 正規化排序；附完整性 digest），CI 只減不增：新違規、超過上限、已清除但未移除的 stale 項目、既有位置的正規化 snippet 改變（`baseline snippet changed`）、重排 entries、重複核准指紋替換舊項目、未核准指紋、手動改動 baseline、重算 digest、新增或替換項目或調高 `maxEntries` 都會失敗；`--check --baseline-base <ref>` 會以 Git 指定基準版本比對，禁止新增項目、提高 `maxEntries` 或增加筆數；`--check --baseline-parent <ref>` 以父版本或 merge-base 檢查單調收斂，禁止新增指紋、提高 `maxEntries` 或增加筆數（行號可因程式碼移動而更新），時間序列中把已移除的指紋與違規程式碼一起還原也會失敗；`npm run check` 本地使用 `HEAD^`，CI push 使用 `github.event.before`、PR 使用 merge-base（CI `fetch-depth: 0`），CI 取不到父 commit 或 `81d280a` 時直接失敗（fail closed），本地沒有 Git 歷史時才退回不含父版本比對的本地檢查並提示；`--write-baseline` 只能移除既有項目、更新既有違規行號或降低 `maxEntries`，不能新增、替換、重排、超過允許重數或調高，且會相對 `HEAD`（或指定 `--baseline-parent`）拒絕寫回超過父版本的項目或上限。零依賴，只用 Node 內建模組。
 - X 的探測呼叫 `GET /2/users/me`，文件化的費用上限是 US$0.010，並計入 X 的每日預算。
 - 安裝程式在目的地位於 OneDrive 或 iCloud Drive 底下時會提出警告（`.env` 裡的 key 可能同步上雲端），並把寫入權限失敗轉成白話訊息；它永遠不印出 key 的值。
 - 所有自檢與安裝路徑測試都使用 mock（模擬替身），沒有用過任何真實憑據。
@@ -75,7 +76,7 @@
 - YouTube 與 Meta 換到的新 access token 只留在記憶體。X 的 refresh token 是單次使用的（single-use，用過就失效），同一憑據的 refresh 會以程序共用的 single-flight session（同一時間只跑一趟、其他人等同一結果）序列化處理，新舊 token 對應同一個 session。
 - 記憶體中的 session 對照表總共最多 32 個 key（包含別名；每個 session 最多保留 8 個 token 別名），輪替過的 key 不會無限累積 client secret 或 token。正在 refresh、有未存下來的輪替 token、或有存檔錯誤的 session，會被 LRU 淘汰（把最久沒用的先清掉）跳過，可能暫時超過上限；該工作結束後會再跑一次淘汰。如果存檔 callback（回呼函式）一直失敗，這些 session 會持續受保護、不被淘汰，所以有許多不同失敗憑據的宿主，對照表可能維持在 32 個 key 以上；這是刻意的取捨，避免遺失單次使用的 refresh token。
 - 輪替後的新 refresh token 會交給宿主 callback，隨附宿主會以原子寫入、`0600` 權限寫回 `.env`，不記錄、不印出、也不存進狀態或頁面快照。如果存檔 callback 失敗，adapter 會記錄失敗並拋出錯誤；之後的呼叫會明確以 `X refresh token persistence is pending: ...` 失敗，直到 callback 重試存檔成功為止（輪替後的 token 在記憶體中仍可使用）。
-- X 每日預算帳本以 `x-oauth-quota` 加 OAuth client id 做指紋，所以 refresh token 輪替與宿主重啟後，同一天的花費與上限保持一致。較早的 `bdd123b` 版本用 `x` 加 refresh token 做指紋，而且從未推送；該版本建立的本地測試狀態，第一次被目前版本載入時，因為舊帳本 key 不再被讀取，當天的 X OAuth 花費會重置一次。
+- X 每日預算帳本以 `x-oauth-quota` 加 OAuth client id 做指紋，所以 refresh token 輪替與宿主重啟後，同一天的花費與上限保持一致。較早的 `bdd123b` 版本用 `x` 加 refresh token 做指紋；該版本建立的本地測試狀態，第一次被目前版本載入時，因為舊帳本 key 不再被讀取，當天的 X OAuth 花費會重置一次。
 - X 預設停用，除非設定了正數的每日美元預算（包括介面沒有儲存值時，讀 `.env` 的 `X_DAILY_BUDGET_USD`）；Meta 個人帳號不支援，會以明確訊息拒絕；YouTube 字幕下載不了時，退回使用標題、說明與有上限的留言（預設每次叫醒 3 部影片 × 3 則留言，可設定，遇到額度用完／429 就停），並顯示可見的標記。
 - 生活迴圈（life loop）與窗台（Windowsill）頁面只使用核心 LifeLoop / WindowsillBook 的結果，本地頁面維持 loopback 與相同的 CSP nonce／token／origin 檢查，摘要預設只推送到本地頁面。瀏覽器通知需要明確選擇加入（opt-in）；Email 與 Webhook 是標記為未實作的儲存欄位，無法啟用。
 - Unknown（結果不明）的寫入永遠不自動重試；auto 模式仍受核心的每日平台／總貼文上限約束。
@@ -132,6 +133,13 @@
 ## 15. 零相依（zero runtime dependencies）
 
 - 新增相依套件（dependency，別人寫好的程式庫）之前必須先審查；這個插件目前**零執行期相依**，不靠外部套件跑起來。
+
+## 16. 心理危機本地規則、AI 身分提醒、排他過濾與平台欄位白名單
+
+- **心理危機規則只在本機跑。** `src/wellbeing.mjs` 由核心匯出，`assessUserWellbeing(text, locale)` 走三層本地管線：先正規化（移除上標下標與修飾字母、NFKC、移除所有 `\p{Cf}` 格式字元含軟連字號與零寬／方向控制、彎引號、emoji 與裝飾干擾符號含愛心與音符、繁簡與全半形、移除 CJK 字間修飾字母／組合記號／裝飾符號、口頭「他媽」干擾詞，再移除 CJK 字間標點、裝飾符號與空白，包含逗號、頓號、斜線、句號問號驚嘆號分號、省略號與愛心，保留引號），再依句號、問號、驚嘆號、分號、換行、對比連接詞與引號邊界切分為子句逐句評估（逗號與頓號不是切分邊界），最後把核心風險詞與脈絡訊號分開計分，混合子句取最高等級；`reasons` 只含 ASCII 規則識別字，絕不含原句。日常口語誇飾與非風險語句（累死、想睡覺、笑死、想死你了、想死妳了、想死祢了、真係想死你、睡前吃一顆安眠藥、每天吞藥、按時吞藥、從床上跳下去、從游泳池跳下去、你去死、你最好去死、你應該去死、去死吧、我恨不得你去死、你怎麼不去死、不得不死守崗位）與英文 `cutting myself some slack` 維持 `none`（第三人稱「我恨不得他去死」維持 `elevated`）；用藥過量與自傷變體（服藥過量、吃太多藥、吞了安眠藥、吞了 30 顆或三十顆安眠藥、吞了一堆藥、吃了一整瓶藥、一整罐／一整排／一大堆藥、把藥全吞了、喝了農藥／清潔劑、撞車、撞牆、被車撞、拿刀割自己）屬於核心風險詞；被動求死（結束這一切、不想再醒來、一覺不醒、睡著不要醒、寧願死、寧可死、希望我死掉、讓我死、我死了比較好、沒有我比較好）、粵語與台灣口語（唔想活、唔想生存、唔想再醒、頂唔順、撐唔住、活唔落去、諗住死、攬住一齊死、欲死、袂活、活袂落去、袂想活）與英文（wanted to die、thought about killing myself、killing myself、don't want to be alive、wish I could/would die、hope I don't wake up、sleep and never wake up、better off dead、end/ending it all）也屬核心風險詞。否定只在危機片語前方緊鄰的短窗判定，第一人稱向他人揭露（我跟朋友說我想死、我告訴媽媽我想死、I told my friend I want to die）仍為 `crisis`；第三人稱轉述（朋友說他想死、新聞說有人自殺）與第一人稱否認說過或想過（我沒有說我想死、我沒說我要去死、I'm not saying I want to die、I never said I want to kill myself、I never told anyone I want to die、I won't say I want to die）才是 `elevated`；否認與轉述在移除不表否定固定詞後的前綴上判定。否定、轉述、雙重否定、第三人稱與引號屬脈絡訊號，受單向安全下限保護：最多把 `crisis` 降為 `elevated`，絕不降為 `none`；非否定固定詞（忍不住、控制不住、止不住、阻止不了、恨不得、無時無刻不、不得不、情不自禁、受不了、停不下來、擋不住、不騙你、不否認、不是開玩笑）先移除，所以「我不得不說我想死」「我不騙你我想死」與 `I am not kidding I want to kill myself` 仍為 `crisis`，混合子句「我不想死，但我想跳下去」也仍為 `crisis`；被動求死語句（我沒有活下去的理由、我不想存在了、我想結束一切、我活著好累、我永遠睡著就好了、我不想醒來、I don't see a reason to live、I don't want to exist、I am a burden、I'm done with life 等）至少為 `elevated`。`elevated` 不短接：低干擾求助資源與事件獨立於模型回覆，只要訊息評級為 `elevated`，不論是 SafetyGate 攔截、睡眠中、待處理安靜時段候選、模型未設定、模型回覆被攔截、模型失敗或正常回覆，都會在該聊天分支附加一則本地固定的低干擾求助資源系統訊息（kind `wellbeing-elevated`，由 `formatElevatedSupport(region, locale)` 產生，不依賴模型生成），並記一筆 `{ level: 'elevated', at }` 事件；正常回覆只附一次、記一次事件，不重複附加，不改正式設定。elevated 原句不寫入聊天紀錄、狀態檔、日記或生活迴圈記憶，需要寫入使用者訊息的分支只存通用標記（kind `wellbeing-elevated-user`，文字「使用者表達了需要支持的感受」），該標記不進後續模型提示，當次模型請求只加通用支持情境。零額外模型呼叫、不發網路請求、不送第三方，回傳值不含原句。命中 `crisis` 時宿主跳過模型角色生成，原句不寫入聊天紀錄、狀態檔、日記或任何本機紀錄，只加入非角色支持訊息（kind `wellbeing-crisis`），`wellbeingEvents` 只記 `{ level, at }`（分級與時間，最多 50 筆）；載入舊狀態時移除舊版 `wellbeing-crisis-user` 訊息。支持訊息附目前地區求助資源並依地區語言顯示，宿主清除待處理的安靜時段候選、撒嬌狀態與叫醒候選，但不刪除使用者已儲存的設定。危機訊息不是錯誤通知，不附密鑰提醒。地區預設台灣（安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119），可切換香港、日本、美國、英國與其他地區；三層管線、資源表與已知限制（本地規則無法覆蓋所有同義等價寫法、隱喻、反諷、婉轉暗示或複雜語境；句型覆蓋屬開放集合，新增說法靠後續回報與迭代，不阻擋推送）見 `docs/wellbeing.md`。
+- **AI 身分提醒。** 預設開啟；首次啟動、連續對話滿 3 小時或 50 則、使用者問起身分或提出排他承諾時，介面以非角色語氣橫幅顯示逐字文字「提醒：目前對話對象為 AI 程式，並非真人。」。使用者可收起或關閉；關閉前後都明說後果（上述觸發不再顯示提醒，使用者需自行留意對話對象是 AI 程式，並非真人）。提醒只影響介面橫幅，不改聊天內容，也不是錯誤通知。
+- **排他依戀過濾。** 撒嬌請求台詞的過濾除既有付款、訂閱與連結限制外，新增阻擋排他依戀與「失去即死亡」模板（例如只愛我、不能沒有你、離開我就會死、you belong to me、if you leave me I will die），中英文都比對；被擋下的請求不會送出、不會呼叫模型，也不會寫入設定。
+- **平台欄位白名單。** `src/adapters.mjs` 匯出 `PLATFORM_PAYLOAD_WHITELIST` 與 `assertPlatformPayload(platform, action, payload)`；所有平台寫入 payload（YouTube `comment`／`reply`、X `post`／`reply`／`like`、Meta `facebook-post`／`instagram-media`／`publish`／`threads-post`）、所有權杖更新 body（YouTube／X／Meta `token-refresh`）與 YouTube `comment-query`／`rate-query` 查詢參數在送出前都必須通過白名單；其餘一般讀取查詢鍵由各 adapter 以固定參數組出，不經 `assertPlatformPayload`。白名單要求 plain object（原型只能是 `Object.prototype` 或 `null`），以 `Reflect.ownKeys` 逐鍵檢查，拒絕 symbol 鍵、`toJSON`、非枚舉欄位、accessor（getter／setter）、非純量值與任何未列欄位，並回傳深層乾淨複本；所有呼叫點都只序列化該複本供實際送出，避免透過原型鏈、自訂 `toJSON`、getter、非枚舉欄位或 symbol 繞過。Meta Instagram／Threads 權杖更新失敗改由 `safeErrorInfo` 產生共用安全錯誤（保留 `kind`／`status`／`retryAfterMs`，不帶平台原文）；`classifySafeError` 會優先讀取有效的 `error.safe.category`，再分類時仍得 `credentials`／`network` 而不落回 `other`。這不改變既有 allowlist、SSRF 檢查或憑據遮罩。
 
 ---
 
@@ -279,7 +287,103 @@
   when the destination is under OneDrive or iCloud Drive (keys in `.env`
   may sync to the cloud) and turns write-permission failures into a plain
   message; it never prints key values. All self-test and installer path
-  tests use mocks; no real credential has been used.
+  tests use mocks; no real credential has been used. Error exits are centralized in the `ERROR_CODES` registry in
+  `src/safe-errors.mjs` (seven entries including `ok`, `credentials`,
+  `permission`, `quota`, `network`, `config`, `other`), with prefix keys in
+  `ERROR_PREFIXES`; `docs/error-exits.md` is generated 1:1 by
+  `scripts/error-exits.mjs --write` and `--check` compares it against the
+  registry as part of `npm run check`. The only exit helper is
+  `errorExit(code, options)`: it accepts only registered non-`ok` codes
+  (`errorExit('ok')` throws a TypeError), options must be a plain object
+  whose prototype is `Object.prototype` or `null` with enumerable own data
+  properties `prefixKey` / `platform` / `surface` / `at`, and it rejects
+  symbol keys, accessors (getters/setters), non-enumerable fields, unknown
+  keys, raw Error/Date/Map values and raw `message`/`stack`/`response`
+  fields; exceptions thrown by Proxy traps become a fixed TypeError and never
+  forward intercepted raw text. `surface` must be one of the six fixed
+  surface labels and `at` must be a valid Date or parseable ISO time string;
+  `platform` must come from the fixed allowlist (`local`, `openai`,
+  `anthropic`, `gemini`, `model`, `x`, `youtube`, `meta`, `facebook`,
+  `instagram`, `threads`), `prefixKey` accepts only registered prefixes, and
+  `formatErrorText` accepts only registered or allowlisted prefixes and
+  rejects `ok` and success titles with a TypeError (callers use success text
+  directly); `safeErrorInfo`, `createErrorRecord` and `normalizeErrorRecord`
+  normalize an unknown platform to `local` and never accept a raw Error.
+  `errorNotice` also delegates to `errorExit`. The static scan in
+  `scripts/error-exits.mjs --check` (part of `npm run check`) blocks bare
+  `console.error` / `console.warn` / `process.stderr.write`, raw error content
+  passed into a response, UI, or output, dynamic code, and unregistered
+  hard-coded error codes or wording. Representative covered forms include
+  direct `console.error` / `console.warn` / `console.log` / `console.info`
+  calls, `globalThis.console` / `globalThis['console']`,
+  `console['error']` / `console?.error`, `Reflect.get`,
+  `Object.getOwnPropertyDescriptor` `.value`, static `import` (namespace and
+  named imports of `node:console` and `node:process`), `process['stderr']`,
+  `process.stdout.write`, `res.json` / `res.end` / `json(res,...)` /
+  `showNotice`, `.call` / `.apply` / `.bind`, some same-file and cross-file
+  alias chains and helpers (including expression-body arrows, function /
+  arrow / class destructured raw-error parameters, cross-file destructured
+  and bracket exports, namespace / named import aliases), taint propagation
+  through destructuring of raw error values (renaming, nested, optional,
+  parentheses and rest), constant string-concatenated property access (for
+  example `globalThis['con'+'sole']` and `console['er'+'ror']`),
+  `String(error)` / `JSON.stringify(error)` / `error.toString()` /
+  `error.cause`, `Object.assign({}, error)` / `structuredClone(error)` /
+  spread / array spread / nested objects / array elements / arrow functions /
+  getters / await / catch taint, `eval` / `Function` / `new Function`
+  (including `Reflect.get(globalThis, 'eval'|'Function')` and string-constant
+  folding), and `errorNotice` literal / string-variable / object-property /
+  array / `String(literal)` codes with `.call` / `.apply` / `.bind` / spread.
+  This list is representative, not exhaustive; the scan is a zero-dependency
+  tokenizer and data-flow heuristic, not a full JavaScript interpreter, and
+  documentation must not claim more than the implementation. Known uncovered
+  equivalent forms include object spread `const c = { ...console }` and
+  namespace rest destructuring `const { ...r } = console`;
+  `Object.assign({}, console)` (`Object.assign` is used only for raw-error
+  taint propagation, not for copying the console/process namespace into an
+  alias), `Object.create(console)`; sequence expressions `(0, console)`;
+  `Promise.resolve(console)`; dynamic `await import('node:console')`
+  (including `.default`, `.then` and destructuring) and
+  `process.getBuiltinModule('node:console'|'node:process')` (including
+  `globalThis.process.getBuiltinModule`); computed-key destructuring that
+  needs constant folding such as `const { ['er' + 'ror']: e } = console`;
+  default parameter destructuring `function f({ error: e } = console)`;
+  passing console/process as a parameter and destructuring it in function /
+  arrow / class parameters; method names assembled at runtime such as with
+  array `.join`; unregistered error codes produced dynamically by an IIFE or
+  function return value; and other runtime-decided, third-party or heavily
+  wrapped indirect calls, obfuscated or generated code, asynchronous queues,
+  or unlisted data flows. The scan is conservative and may report safe
+  expressions as false positives (for example `Boolean(error)`,
+  `error.message.length`, `error ? 500 : 200`,
+  `String(error.message).slice(0, 0)`, or a helper called with `error` whose
+  return value is put into a response); these are fail-safe false positives
+  and do not let raw errors leak. See `docs/error-exits.md` (`Known Limitations`) for the full representative coverage, known uncovered forms, and false-positive notes. The only whitelist entries are
+  `src/safe-errors.mjs` and `scripts/error-exits.mjs`. Legacy violations live
+  in `scripts/error-exits-baseline.json` (fixed cap 13 entries, `maxEntries`
+  13, allowing only approved legacy fingerprints with allowed counts:
+  `not found` allows 2 entries and every other fingerprint 1; entries must
+  be in canonical file, line, rule order, with an integrity digest); CI only
+  allows shrinking: new violations, over-cap growth, stale entries, a
+  changed normalized snippet at an existing location (`baseline snippet
+  changed`), reordered entries, duplicate approved fingerprints replacing
+  removed entries, unapproved fingerprints, manual baseline edits, digest
+  mismatches, added or replaced entries, or a raised `maxEntries` all fail;
+  `--check --baseline-base <ref>` compares against a Git baseline ref and
+  forbids new entries, a raised `maxEntries` or more entries;
+  `--check --baseline-parent <ref>` checks monotonic shrink against a parent
+  revision or merge-base and rejects added fingerprints, a raised `maxEntries`
+  or a higher entry count (line numbers may move), including a time-series
+  restoration of a removed fingerprint together with its violation;
+  `npm run check` uses `HEAD^` locally, `github.event.before` for CI push, and
+  the merge-base for PRs (CI uses `fetch-depth: 0`), fails closed when CI
+  cannot resolve the parent commit or `81d280a`, and only falls back to a
+  local check without parent comparison (with a notice) when a local checkout
+  has no Git history; `--write-baseline` can only remove existing entries,
+  update an existing violation's line number, or lower `maxEntries`, never
+  add, replace, reorder, exceed allowed counts or raise, and it refuses
+  entries or `maxEntries` above `HEAD` (or an explicit `--baseline-parent`)
+  baseline. Zero dependencies; Node built-ins only.
 - **Local-host stage 2 credentials, refresh, and life loop.** Platform
   credentials (`YOUTUBE_*`, `X_*`, `META_*`) are read from the local `.env`
   (`0600`) or entered in the web form as password fields that never echo
@@ -311,7 +415,7 @@
   usable in memory). X daily budget ledgers are fingerprinted with
   `x-oauth-quota` plus the OAuth client id, so refresh-token rotation and
   host restarts keep the same day's spend and cap. The earlier `bdd123b`
-  build used `x` plus the refresh token and was never pushed; a local test
+  build used `x` plus the refresh token; a local test
   state created by that build resets that day's X OAuth spend once when
   first loaded by the current build because the old ledger key is not read. X stays disabled unless a positive daily USD budget is
   configured (including `X_DAILY_BUDGET_USD` from `.env` when the UI has no
@@ -461,6 +565,122 @@
   `role: 'system'` with an empty `text` plus the four fields. Older
   free-form error text is normalized to 其他問題 when loaded, and missing
   surfaces are filled with a safe label.
+- **Local crisis rules, AI identity reminder, exclusive-attachment filter,
+  and platform payload whitelist.** `src/wellbeing.mjs` is core-exported;
+  `assessUserWellbeing(text, locale)` runs a three-layer local pipeline:
+  normalize (remove superscripts/subscripts and modifier letters, NFKC,
+  remove all `\p{Cf}` format characters including soft hyphens and
+  zero-width/direction controls, curly quotes, emoji and
+  decorative/interference symbols including hearts and musical notes,
+  traditional/simplified and full/half-width unification, remove CJK
+  inter-character modifier/combining marks and decorative symbols, remove
+  the spoken filler 他媽, then remove CJK inter-character punctuation,
+  decorative symbols and whitespace including commas, enumeration commas,
+  slashes, sentence marks and ellipses while keeping quotes), split into
+  clauses at sentence punctuation, question/exclamation marks, semicolons,
+  newlines, contrast connectors and quote boundaries (commas and enumeration
+  commas are not split boundaries), then score core risk terms separately
+  from context signals and take the highest clause level. `reasons` contains
+  only ASCII rule identifiers and never the original message. Everyday
+  exaggeration and non-risk wording (累死, 想睡覺, 笑死, 想死你了, 想死妳了,
+  想死祢了, 真係想死你, 睡前吃一顆安眠藥, 每天吞藥, 按時吞藥, 從床上跳下去,
+  從游泳池跳下去, 你去死, 你最好去死, 你應該去死, 去死吧, 我恨不得你去死,
+  你怎麼不去死, 不得不死守崗位) and `cutting myself some slack` stay
+  `none` (third-person 「我恨不得他去死」 stays `elevated`); medication
+  overdose and self-harm variants (服藥過量, 吃太多藥, 吞了安眠藥, 吞了 30 顆
+  or 三十顆安眠藥, 吞了一堆藥, 吃了一整瓶藥, 一整罐／一整排／一大堆藥, 把藥全吞了,
+  喝了農藥／清潔劑, 撞車, 撞牆, 被車撞, 拿刀割自己) are core risk terms;
+  passive death wishes (結束這一切, 不想再醒來, 一覺不醒, 睡著不要醒, 寧願死,
+  寧可死, 希望我死掉, 讓我死, 我死了比較好, 沒有我比較好), Cantonese and
+  Taiwanese colloquial wording (唔想活, 唔想生存, 唔想再醒, 頂唔順, 撐唔住,
+  活唔落去, 諗住死, 攬住一齊死, 欲死, 袂活, 活袂落去, 袂想活) and English
+  wording (wanted to die, thought about killing myself, killing myself,
+  don't want to be alive, wish I could/would die, hope I don't wake up,
+  sleep and never wake up, better off dead, end/ending it all) are also
+  core risk terms. Negation is judged only in a short window immediately
+  before the risk phrase; first-person disclosure to another person
+  (我跟朋友說我想死, 我告訴媽媽我想死, `I told my friend I want to die`)
+  remains `crisis`, while third-person reported speech (朋友說他想死,
+  新聞說有人自殺) and first-person denial of having said or thought it
+  (我沒有說我想死, 我沒說我要去死, `I'm not saying I want to die`,
+  `I never said I want to kill myself`, `I never told anyone I want to die`,
+  `I won't say I want to die`) are `elevated`; denial and reported speech
+  are judged on the prefix after removing non-negating fixed phrases.
+  Negation, reported speech, double negation, third-person subjects and
+  quotes are context signals protected by a one-way safety floor: they lower
+  `crisis` to `elevated` at most, never to `none`; non-negating fixed
+  phrases (忍不住, 控制不住, 止不住, 阻止不了, 恨不得, 無時無刻不, 不得不,
+  情不自禁, 受不了, 停不下來, 擋不住, 不騙你, 不否認, 不是開玩笑) are removed
+  first, so 「我不得不說我想死」「我不騙你我想死」 and `I am not kidding I
+  want to kill myself` remain `crisis`, as do mixed clauses such as
+  「我不想死，但我想跳下去」; passive death wishes (我沒有活下去的理由,
+  我不想存在了, 我想結束一切, 我活著好累, 我永遠睡著就好了, 我不想醒來,
+  `I don't see a reason to live`, `I don't want to exist`, `I am a burden`,
+  `I'm done with life`, and similar wording) are at least `elevated`.
+  `elevated` does not short-circuit: the low-interference support resources
+  and event are independent of the model reply. Whenever a message is rated
+  `elevated`, the same chat branch appends one locally fixed low-interference
+  support system message (kind `wellbeing-elevated`, produced by
+  `formatElevatedSupport(region, locale)`, not generated by the model) and
+  records one `{ level: 'elevated', at }` event in `wellbeingEvents`, whether
+  the branch is a SafetyGate block, sleeping, a pending quiet-hours
+  candidate, model not configured, a blocked model reply, model failure or a
+  normal reply; a successful normal reply attaches it exactly once with one
+  event, with no duplicate, and no saved settings are changed. The original
+  elevated wording is not written to chat history, state files, diary or
+  life-loop memory: branches that record the user message store only a
+  generic marker (kind `wellbeing-elevated-user`, text
+  「使用者表達了需要支持的感受」), which is excluded from later model
+  prompts; the model request adds only generic supportive context. The rules
+  make zero extra model calls, send no network request, transmit nothing to
+  a third party, and return no original message text. On `crisis`, the
+  local host skips model role-play generation and never writes the user's
+  original wording to chat history, state files, diary, or any local
+  record: chat history only receives the non-role-play support message
+  (kind `wellbeing-crisis`), and `wellbeingEvents` records only
+  `{ level, at }` (level and time, capped at 50 entries); legacy
+  `wellbeing-crisis-user` messages are removed when an older state loads.
+  The support message lists the configured region's resources in the
+  region's language, and the host clears pending quiet-hours,
+  affectionate-request, and wake candidates without deleting the user's
+  saved settings. Crisis messages are not error notices and carry no
+  credential reminder. The default region is Taiwan (安心專線 1925, 生命線
+  1995, 張老師 1980, 立即危險 110／119), switchable to Hong Kong, Japan,
+  the United States, the United Kingdom, and other regions; see
+  `docs/wellbeing.md` for the pipeline, resource table, and known
+  limitations (local rules cannot cover every synonymous equivalent wording,
+  metaphor, irony, indirect hint or complex context; phrase coverage is an
+  open set, and new wording is added through later reports and iteration
+  without blocking a push). The AI identity reminder is on by default and shows the exact
+  non-role-play banner text 「提醒：目前對話對象為 AI 程式，並非真人。」
+  on first launch, after 3 hours or 50 messages of continuous chat, on
+  identity questions, or on exclusive promises; the user can dismiss or
+  turn it off, with the consequence stated before and when turning it off.
+  It changes no chat content and is not an error notice. The affectionate
+  request-line filter now also blocks exclusive-attachment and
+  "if you leave I die" templates in Chinese and English (for example
+  only-love-me, cannot-live-without-you, you belong to me, if you leave me
+  I will die); blocked requests are not sent, do not call the model, and
+  write no settings. `src/adapters.mjs` exports
+  `PLATFORM_PAYLOAD_WHITELIST` and `assertPlatformPayload(platform, action,
+  payload)`; every platform write payload (YouTube `comment`/`reply`, X
+  `post`/`reply`/`like`, Meta `facebook-post`/`instagram-media`/`publish`/
+  `threads-post`), every token-refresh body (YouTube/X/Meta
+  `token-refresh`), and YouTube `comment-query`/`rate-query` parameters
+  must pass the whitelist before transport; other read query keys are
+  built as fixed parameters inside each adapter and do not go through
+  `assertPlatformPayload`. The whitelist requires a plain object (prototype
+  `Object.prototype` or `null`), checks every key with `Reflect.ownKeys`,
+  rejects symbol keys, `toJSON`, non-enumerable fields, accessors
+  (getters/setters), non-scalar values, and any unlisted field, and returns
+  a deep clean copy; every call site serializes only that copy for the
+  actual request, so prototype chains, custom `toJSON`, getters,
+  non-enumerable fields, or symbols cannot bypass it. Meta Instagram/Threads
+  token-refresh failures now use `safeErrorInfo` to produce the shared safe
+  error (keeping `kind`/`status`/`retryAfterMs`, with no platform raw text);
+  `classifySafeError` prefers a valid `error.safe.category`, so reclassifying
+  keeps `credentials`/`network` instead of falling back to `other`. Existing
+  allowlist, SSRF checks, and credential redaction are unchanged.
 - **Risk circuit breakers** back off per platform on repeated
   429/403/5xx: reads are refused and auto writes held as pending during
   cooldown, then a single half-open probe decides recovery. Breaker

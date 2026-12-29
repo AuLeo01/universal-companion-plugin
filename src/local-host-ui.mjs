@@ -4,7 +4,7 @@
 // core write disclosure (first run and settings), one-click write disable,
 // per-platform credential fields (password inputs, never echoed), life-loop
 // settings, and the windowsill footprint view.
-import { ERROR_CATEGORY_ADVICE, ERROR_CATEGORY_TITLES, ERROR_REMINDER } from './safe-errors.mjs';
+import { ERROR_CATEGORY_ADVICE, ERROR_CATEGORY_TITLES, ERROR_LABELS, ERROR_REMINDER } from './safe-errors.mjs';
 
 // JSON embedded in a <script> block must not be able to close the element or
 // break the script parser. Escaping <, >, & and the two JavaScript line
@@ -24,6 +24,7 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
   const safeErrorReminder = safeInlineScriptJson(ERROR_REMINDER);
   const safeErrorTitles = safeInlineScriptJson(ERROR_CATEGORY_TITLES);
   const safeErrorAdvice = safeInlineScriptJson(ERROR_CATEGORY_ADVICE);
+  const safeErrorLabels = safeInlineScriptJson(ERROR_LABELS);
   const safeNonce = String(nonce).replace(/[^A-Za-z0-9+/=_-]/g, '');
   const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
   return `<!doctype html>
@@ -98,7 +99,13 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
     </div>
     <span id="status-pill" class="pill">載入中…</span>
   </header>
-
+  <section id="identity-banner" class="card hidden" role="status">
+    <p id="identity-banner-text">提醒：目前對話對象為 AI 程式，並非真人。</p>
+    <div class="row spaced">
+      <button id="identity-dismiss" type="button" class="secondary">我知道了，先收起</button>
+      <span class="hint">可在下方設定關閉這類提醒；關閉後就不會再主動顯示。</span>
+    </div>
+  </section>
   <section id="first-run-card" class="card hidden">
     <h2 id="first-run-title">平台寫入告知</h2>
     <div id="first-run-disclosure" class="disclosure"></div>
@@ -425,6 +432,22 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
     </div>
     <p class="hint">推送預設只在本機網頁顯示；Email 與 Webhook 只保留欄位並標示未實作，不啟用外部服務。</p>
 
+    <h3>求助資源與 AI 身分提醒</h3>
+    <div class="row">
+      <label>心理危機求助資源地區
+        <select id="wellbeing-region">
+          <option value="taiwan">台灣（安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119）</option>
+          <option value="hongkong">香港</option>
+          <option value="japan">日本</option>
+          <option value="us">美國</option>
+          <option value="uk">英國</option>
+          <option value="international">其他地區</option>
+        </select>
+      </label>
+      <label class="check"><input id="identity-reminder-enabled" type="checkbox" checked> 顯示 AI 身分提醒橫幅（預設開啟）</label>
+    </div>
+    <p id="identity-reminder-consequence" class="hint warning">關閉後，首次啟動、連續對話滿 3 小時或 50 則、以及你問起身分或要求排他承諾時，畫面都不會再顯示 AI 身分提醒；請自行留意對話對象是 AI 程式，並非真人。</p>
+    <p class="hint">偵測到心理危機語句時，只在本機用規則判斷，不呼叫模型，也不把該訊息送去第三方；會顯示非角色扮演的支持訊息與當地求助資源。</p>
     <h3>平台設定</h3>
     <div class="row">
       <label>X 每日費用上限（美元；大於 0 才啟用 X，預設 0 關閉）
@@ -606,6 +629,7 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
 <script${nonceAttr}>
 const TOKEN = ${safeToken};
 const ERROR_REMINDER = ${safeErrorReminder};
+const ERROR_LABELS = ${safeErrorLabels};
 const ERROR_TITLES = ${safeErrorTitles};
 const ERROR_ADVICE = ${safeErrorAdvice};
 const ERROR_ADVICE_BY_TITLE = {
@@ -694,6 +718,7 @@ const SETTINGS_FIELD_IDS = [
   'life-taste-response-topic-like', 'life-taste-response-topic-dislike', 'life-taste-response-topic-ignore',
   'taste-liked-keywords', 'taste-disliked-keywords', 'taste-liked-accounts', 'taste-disliked-accounts',
   'push-browser', 'push-email', 'push-webhook',
+  'wellbeing-region', 'identity-reminder-enabled',
   'x-budget', 'x-cost-post', 'x-cost-reply', 'x-cost-like', 'x-cost-post-url', 'x-cost-reply-url',
   'youtube-keywords', 'x-keywords', 'x-tracked', 'facebook-page-id', 'instagram-account-id',
   'threads-account-id',
@@ -1031,7 +1056,7 @@ function syncSettings(data, { saved = false } = {}) {
   syncedTimeZone = currentTimeZone;
   const tzStatus = $('timezone-status');
   if (tzInfo.requiresSelection || !currentTimeZone) {
-    tzStatus.textContent = '抓不到系統時區，請從下拉清單選擇，不會自行猜。';
+    tzStatus.textContent = ERROR_LABELS.timezoneUnavailable;
     tzStatus.className = 'warning';
     if (!browserTimeZoneTried) {
       browserTimeZoneTried = true;
@@ -1061,6 +1086,12 @@ function syncSettings(data, { saved = false } = {}) {
   $('taste-disliked-accounts').value = listToText(taste.dislikedAccounts);
   const push = settings.push || {};
   $('push-browser').checked = Boolean(push.browserNotification);
+  const wellbeing = settings.wellbeing || {};
+  $('wellbeing-region').value = wellbeing.region || 'taiwan';
+  $('identity-reminder-enabled').checked = wellbeing.identityReminder !== false;
+  const reminder = data.identityReminder || {};
+  $('identity-reminder-consequence').textContent = reminder.consequence
+    || '關閉後，首次啟動、連續對話滿 3 小時或 50 則、以及你問起身分或要求排他承諾時，畫面都不會再顯示 AI 身分提醒；請自行留意對話對象是 AI 程式，並非真人。';
   $('push-email').value = push.emailAddress || '';
   $('push-webhook').value = push.webhookUrl || '';
   const life = settings.life || {};
@@ -1262,6 +1293,15 @@ function renderState(data, { sync = false, saved = false, poll = false, chat = f
   pill.textContent = sleeping ? '睡覺中' : (data.model && data.model.provider ? '清醒' : '尚未設定模型');
   pill.className = 'pill ' + (sleeping ? 'sleeping' : 'awake');
   $('sleep-banner').classList.toggle('show', sleeping);
+  const identityReminder = data.identityReminder || {};
+  const identityBanner = $('identity-banner');
+  if (identityBanner) {
+    identityBanner.classList.toggle('hidden', !(identityReminder.enabled !== false && identityReminder.active === true));
+    const bannerText = $('identity-banner-text');
+    if (bannerText) {
+      bannerText.textContent = identityReminder.text || '提醒：目前對話對象為 AI 程式，並非真人。';
+    }
+  }
   $('sleep-text').textContent = sleeping
     ? (data.sleep.farewell || '角色正在睡覺。') + (data.sleep.requestLine ? '　' + data.sleep.requestLine : '')
     : '';
@@ -1464,7 +1504,7 @@ $('save-settings').addEventListener('click', async () => {
       }
       if (Notification.permission !== 'granted') {
         $('push-browser').checked = false;
-        $('settings-message').textContent = '瀏覽器沒有允許通知，瀏覽器通知保持關閉（仍可在本機網頁看摘要）。';
+        $('settings-message').textContent = ERROR_LABELS.browserNotificationBlocked;
       }
     }
     const lifePayload = {
@@ -1571,6 +1611,10 @@ $('save-settings').addEventListener('click', async () => {
         emailAddress: $('push-email').value.trim() || null,
         webhookUrl: $('push-webhook').value.trim() || null,
       },
+      wellbeing: {
+        region: $('wellbeing-region').value,
+        identityReminder: $('identity-reminder-enabled').checked,
+      },
       platforms: {
         xDailyBudgetUsd: Number($('x-budget').value || 0),
         xWriteCostsUsd: {
@@ -1619,6 +1663,18 @@ $('save-settings').addEventListener('click', async () => {
   }
 });
 
+$('identity-dismiss').addEventListener('click', async () => {
+  const button = $('identity-dismiss');
+  button.disabled = true;
+  try {
+    const data = await api('/api/identity-reminder/dismiss', { method: 'POST', body: '{}' });
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('chat-error').textContent = safeErrorText(error, '收起提醒失敗');
+  } finally {
+    button.disabled = false;
+  }
+});
 $('wake-button').addEventListener('click', async () => {
   const button = $('wake-button');
   button.disabled = true;

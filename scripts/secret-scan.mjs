@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ERROR_LABELS } from '../src/safe-errors.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -237,11 +238,11 @@ function main() {
     console.log(`本機 secret 掃描完成：檢查 ${result.scanned} 個文字檔案，未發現疑似金鑰或密碼。`);
     console.log('掃描只在這一台電腦讀取檔案，沒有上傳任何內容；不輸出比對到的值。');
   } else {
-    console.log(`本機 secret 掃描發現 ${result.findings.length} 處疑似金鑰或密碼（只列位置與類型，不輸出值）：`);
+    console.log(`${ERROR_LABELS.secretScanFoundPrefix} ${result.findings.length} ${ERROR_LABELS.secretScanFoundSuffix}`);
     for (const finding of result.findings) {
       console.log(`- ${finding.path}:${finding.line}  ${finding.type}`);
     }
-    console.log('請移除或輪替這些憑據；不要把它們貼到訊息、截圖或版本紀錄。');
+    console.log(ERROR_LABELS.secretScanCleanup);
   }
   process.exitCode = result.findings.length > 0 ? 1 : 0;
 }
@@ -261,8 +262,8 @@ const invokedDirectly = process.argv[1]
 if (invokedDirectly) {
   try {
     main();
-  } catch (error) {
-    console.error(`secret 掃描未完成：${error.message}`);
+  } catch {
+    console.error('secret 掃描未完成：請確認 Node.js 可執行後再試。');
     process.exitCode = 1;
   }
 }

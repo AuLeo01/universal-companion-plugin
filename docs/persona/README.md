@@ -6,7 +6,7 @@
 
 ### 人設是什麼？
 
-人設就是「你的陪伴者是誰」：名字、個性、作息、說話方式、
+人設就是「你的陪伴者是誰」：寫人設像養一個虛擬女兒：給她個性與喜好，而不是寫一份監督規則。名字、個性、作息、說話方式、
 喜歡什麼、不碰什麼。把它寫成一份 JSON 設定檔（純文字的設定格式），
 角色就會照著這個形象過日子、找內容、跟你聊天。
 
@@ -91,6 +91,10 @@ avoidTopics 是硬規則，不是「盡量避開」，寫進去就真的不會�
 已知限制：這是正規化過濾，不是同形字骨架比對——用
 Cyrillic U+0430、Cyrillic U+0455、希臘 U+03B1 等長得很像的
 字元冒充英文字母，目前攔不住。安全範圍內的自訂文字不受影響。
+另外，撒嬌請求台詞（睡眠與日常兩池）與睡眠道別台詞也會阻擋排他依戀／
+失去即死亡模板，中英文都比對（例如只愛我、不能沒有你、離開我就會死、
+不准離開我、you belong to me、if you leave me I will die）。被擋下的
+請求不會送出、不會呼叫模型，也不會寫入設定。
 
 ### 生活閉環核心
 
@@ -400,6 +404,12 @@ normalization-based, not a homoglyph skeleton — mixed-script
 lookalikes such as Cyrillic U+0430 for `a`, Cyrillic U+0455 for
 `s`, or Greek U+03B1 for `a` are not blocked. Safe customization
 remains welcome.
+The affectionate request lines (both sleep and daily pools) and the sleep
+farewell line are also rejected when they contain exclusive-attachment or
+"if you leave I die" templates in Chinese or English (for example
+only-love-me, cannot-live-without-you, if you leave me I will die,
+you belong to me). Blocked requests are not sent, do not call the model,
+and write no settings.
 
 ### Life-loop core
 

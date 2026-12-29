@@ -1,5 +1,5 @@
 import { MoodState, SafetyGate, Schedule, ShareDesire, validateSourceUrl } from './core.mjs';
-import { ERROR_SURFACES, createErrorRecord, normalizeErrorCategoryLabel } from './safe-errors.mjs';
+import { ERROR_LABELS, ERROR_SURFACES, createErrorRecord, normalizeErrorCategoryLabel } from './safe-errors.mjs';
 import {
   addLocalDays, getZonedParts, isMinuteInRange, localDateKey as zonedLocalDateKey,
   minuteOfDay, requireTimeZone, zonedTimeToDate,
@@ -2784,7 +2784,7 @@ export class LifeLoop {
         score: null,
         limited: true,
         limitedReason: 'read-failed',
-        notice: '平台讀取失敗，未取得內容；不臆測內容',
+        notice: ERROR_LABELS.platformReadFailed,
         readFailed: true,
       });
     }

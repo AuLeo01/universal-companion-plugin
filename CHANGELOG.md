@@ -1,7 +1,80 @@
 # Changelog
 
 ## Unreleased
-- **依兩份獨立審查對 a7eece8 之建議修正（窗台寫入足跡錯誤回歸阻擋與 6 項非阻擋）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **STATUS 與文件字樣一致性：** `docs/STATUS.md` 只保留既有 CI 結果與本機驗證；其他文件同步移除舊版本的狀態字樣；新增測試檢查 `docs/STATUS.md`、其他文件與 `CHANGELOG.md` 的狀態字樣。
+- **elevated 求助資源與事件獨立於模型回覆、CHANGELOG 清理與 INSTALL 連結修正：**
+  - `LocalCompanionHost` 將 elevated 的求助資源與事件移到聊天共用出口：只要訊息評級為 `elevated`，不論 SafetyGate 攔截、睡眠中、待處理安靜時段候選、模型未設定、模型回覆被攔截、模型失敗或正常模型回覆，回傳都附一次本地固定的低干擾求助資源（`formatElevatedSupport`）並記錄一則 `wellbeingEvents`；正常回覆不重複附加，事件只記 `level` 與 `at`，不記原句。`crisis` 與 `none` 行為維持不變。
+  - 新增 elevated 各分支與 non-elevated 回歸測試；同步 `docs/wellbeing.md`、`SECURITY.md` 的中英文行為說明。
+  - `INSTALL-ME-FIRST_zh-TW.md` 與 `INSTALL-ME-FIRST_en.md` 的章節交叉參照改為指向實際存在標題的錨點連結，並新增 INSTALL 與 README 內部連結及章節錨點一致性測試。
+  - CHANGELOG 只描述變更內容，狀態與結果只記於 `docs/STATUS.md`。
+- **巢狀安裝檢查環境變數剝除：**
+  - 下載快照的巢狀 `scripts/check.mjs` 在 GitHub Actions 環境中會因 `scripts/first-run.mjs` 的 `testEnvironment()` 繼承 `GITHUB_ACTIONS=true` 與事件環境變數，於無 Git 歷史的快照裡走 CI 分支並因找不到父 commit 而 fail closed；fresh-install 的巢狀檢查因此失敗。
+  - `scripts/first-run.mjs` 的 `testEnvironment()` 匯出並剝除所有 `GITHUB_*` 環境變數（保留 `CI='1'` 與 `UCP_INSTALLER_CHECK_ACTIVE='1'`，不影響非互動與 local-host smoke），巢狀官方檢查只做下載快照的本機完整性檢查；未改 `scripts/check.mjs` 的 fail-closed 語意。
+  - `test/supply-chain.test.mjs` 新增單元回歸測試，以 GitHub Actions 事件環境變數驗證 `testEnvironment()` 不含任何 `GITHUB_*` 且保留 `CI='1'`；fresh-install 測試子行程環境加入事件變數，覆蓋巢狀快照檢查不再走 CI 分支。
+- **CI workflow 事件環境變數集中：**
+  - `.github/workflows/ci.yml` 原本只有 `npm run check` step 帶事件環境變數，GitHub Actions 的 `CI=true` 讓 `scripts/check.mjs` 走 CI 分支卻讀不到 `GITHUB_EVENT_NAME`／`GITHUB_EVENT_BEFORE`，以缺少 `github.event.before` 的 fail closed 訊息中止。
+  - `.github/workflows/ci.yml` 將 `GITHUB_EVENT_NAME`、`GITHUB_EVENT_BEFORE`、`GITHUB_PR_BASE_SHA`、`GITHUB_PR_HEAD_SHA` 移到 job 層級 `env`，移除 `npm run check` step 的重複 env，讓 `npm test` 與 `npm run check` 共用同一組事件環境變數。
+  - `test/supply-chain.test.mjs` 新增回歸測試，讀取 workflow 並斷言每個執行 `scripts/check.mjs`（`npm test`、`npm run check`）的 step 都能從 job 或 step env 取得四個事件變數；既有測試行為未改。
+- **靜態掃描文件準確性與已知限制補強：**
+  - `docs/write/platform-writes.md` 中英文掃描段改為代表形式、非窮盡、零依賴 tokenizer 與資料流啟發式分析、不是完整 JavaScript 解譯器，明列未覆蓋等價寫法與保守誤報，並連到 `docs/error-exits.md` 的「已知限制 / Known Limitations」；baseline 段同步 `--baseline-parent`、核准指紋允許重數（`not found` 2 筆、其餘 1 筆）、正規排序與 `--write-baseline` 相對父版本限制。
+  - `SECURITY.md` 中英文補上 `docs/error-exits.md` 已知限制參照；全面掃描 README、INSTALL-ME-FIRST_zh-TW.md 與 docs/ 後未見其他高於實作的掃描宣稱。
+  - `test/error-exits.test.mjs` 新增文件一致性測試：`docs/write/platform-writes.md` 與 `SECURITY.md` 均須有非窮盡與已知限制參照，`docs/error-exits.md` 須含實測未覆蓋形式；既有測試行為未改。
+- **靜態掃描實際覆蓋範圍與已知限制文件化：**
+  - `scripts/error-exits.mjs` 只修改 `renderDocs()` 字串：中英文掃描段改為描述實際覆蓋的代表形式並註明列舉非窮盡、宣稱不得高於實作；規則表措辭收斂為代表形式；已知限制明列實測未覆蓋的等價寫法（物件展開與 namespace rest、`Object.assign({}, console)`／`Object.create(console)`、`(0, console)`、`Promise.resolve(console)`、動態 `await import('node:console')` 與 `process.getBuiltinModule(...)`、常數摺疊計算鍵解構、預設參數解構、function／arrow／class 參數解構 console／process、陣列 `.join`、IIFE／函式回傳的未註冊代碼等），並說明掃描保守策略可能對安全運算式誤報；重產 `docs/error-exits.md`。
+  - `SECURITY.md` 中英文同步上述實際覆蓋、已知限制、非窮盡與保守誤報說明；保留 ERROR_CODES 註冊表、唯一出口、1:1 清單、baseline 只減不增與 CI fail closed 等事實。經對照實作與測試，r6 列出的 `(console)` 與物件屬性別名代表性案例實際會被攔截，未列為未覆蓋；其餘列舉等價寫法列為已知限制。未改掃描程式邏輯、`ERROR_CODES`、wellbeing 規則或測試行為。
+- **英文否定與轉述安全下限、靜態掃描與 baseline 收斂：**
+  - **A 英文否定／轉述安全下限：** `src/wellbeing.mjs` 的 `CORE_RISK_EN` 擴充 `wish`／`wishes`／`wished`／`wishing`、`hope`／`hopes`／`hoped`／`hoping` 等詞形與 `to die`／`to kill myself`／`was|were dead`／`was|were not dead`／`could|would die`／`hope I die`／`do not|never die`／`wake up` 等核心片語；`EN_DENIAL` 增加 `have|has|had not said|...`、`never say|saying|say|think|believe|mean|tell` 等轉述與否認形式；`internalNegation` 改以 `wish`／`hope` 各詞形搭配 `not`／`never` 判定。`I never wished I was dead`、`I've never hoped I die`、`I have not said I want to die`、`I never said I want to kill myself` 等維持 `elevated` 安全下限，不落 `none`；正向危機片語維持 `crisis`。`test/wellbeing.test.mjs` 新增表驅動回歸測試。
+  - **B B4 靜態掃描補齊：** `scripts/error-exits.mjs` 的 tokenizer 擴充 `globalThis['console']`／optional chaining／括號／解構（含巢狀與 optional）、`node:console` 與 `node:process` namespace 與 named import、`Reflect.get`／`Object.getOwnPropertyDescriptor`／計算屬性／`.call`／`.apply`／`.bind`／private field／`process['stderr']`／`process.stdout.write` 別名、`res.json` 別名、跨檔 helper 的 expression-body arrow／function／arrow／class 解構參數／跨檔解構與 bracket 匯出、`errorNotice` 計算屬性／解構／陣列／`String(literal)` 與 `.call`／`.apply`／`.bind`／spread、taint 經陣列展開／`Object.assign`／`structuredClone`／`JSON.stringify`／rest／巢狀物件／陣列元素／箭頭函式／getter／await 與 catch 參數，以及 `globalFunction` 回呼解包 bound／call／apply wrapper；同時修正巢狀 `=> {}`／`function ... {}` 內 catch 變數造成的誤報，`src/local-host.mjs` 不再被誤標。`test/error-exits.test.mjs` 補回代表性靜態掃描回歸與負向控制。
+  - **C baseline 父 commit 單調收斂：** `scripts/error-exits.mjs` 新增 `--baseline-parent <ref>` 與 `reportBaselineRelativeFailure`／`gitHeadAvailable`，`--check` 可相對父版本或 merge-base 拒絕新增指紋、提高 `maxEntries` 或增加筆數（行號可因移動更新）；`--write-baseline` 也會相對 `HEAD`（或指定父版本）拒絕寫回超過父版本的項目或上限。`scripts/check.mjs` 本地使用 `HEAD^`、CI push 使用 `github.event.before`、PR 使用 merge-base；CI 取不到父 commit 或 `81d280a` 時 fail closed，本地沒有 Git 歷史時才退回不含父版本比對的本地檢查並提示；`.github/workflows/ci.yml` 的 `npm run check` 補上事件 SHA 環境變數並保留 `fetch-depth: 0`。`test/error-exits.test.mjs` 改寫 baseline 時間序列回歸，並新增 `check.mjs` 本地與 CI fail closed 的 stub 測試。
+  - **D 文件宣稱與實作對齊：** `scripts/error-exits.mjs` 的 `renderDocs()` 中英文補述實際掃描覆蓋、baseline 父 commit 單調收斂、`--baseline-parent`、CI 事件策略與 fail closed、`--write-baseline` 拒絕加回，以及靜態掃描與 baseline 的已知限制；重產 `docs/error-exits.md`，同步 `SECURITY.md`、`docs/wellbeing.md`、`docs/STATUS.md` 與本文件。
+- **英文雙重否定安全下限、間接掃描與 baseline 只減不增：**
+  - **A 英文否定／雙重否定安全下限：** `src/wellbeing.mjs` 的 `normalizeForRules` 先展開英文縮寫（`i'm`、`don't`、`wasn't`、`can't` 等 19 項），`CORE_RISK_EN` 改為可接否定與雙重否定片語；`I don't wish I was dead`、`I never wish I was dead`、`I don't hope I die`、`I don't not want to live` 等判 `elevated`，不落 `none`；`I wish I was dead`、`I wish I were dead`、`I hope I die`、`I hope I don't wake up` 維持 `crisis`；`I am not suicidal`、`I would never kill myself`、`I am not going to kill myself`、`I never said I want to die`、`I'm not saying I want to die` 維持非 `crisis`；同步修正 `EXCLUSIVE_PROMISE_EN` 對縮寫展開後形式的比對。`test/wellbeing.test.mjs` 新增回歸測試。
+  - **B B4 靜態掃描間接寫法：** `scripts/error-exits.mjs` 加入零依賴 tokenizer／canonical resolver，掃描改由 token 解析呼叫目標與括號配對；攔截 `bind`、`call`／`apply`、`globalThis['console']`、optional chaining、console／process／stdout／write／`res.json` 別名鏈、private field、`Reflect.get`、`Object.getOwnPropertyDescriptor`、`Reflect.get(globalThis, 'eval'|'Function')`、`errorNotice` 計算屬性／解構／陣列／`String(literal)`、`setTimeout`、`Reflect.apply` 與 tagged template；跨檔 helper 擴充 expression-body arrow 與解構參數。`test/error-exits.test.mjs` 新增 29 案間接寫法回歸，安全控制（`console.log('ok')`、`console.info('ok')`、`res.json({ ok: true })`、`Object.assign({}, { ok: true })`、`...argsOk`）不誤報。
+  - **C B4 taint 傳播：** 追蹤原始錯誤經陣列展開、`Object.assign`、`structuredClone`、`JSON.stringify`、rest、巢狀物件、陣列元素、箭頭函式與 getter 的傳播；`test/error-exits.test.mjs` 新增 10 案回歸。
+  - **D baseline 只減不增：** `scripts/error-exits.mjs` 將核准指紋改為允許重數（`src/local-host.mjs|hardcoded-http-error|json(res, 404, { error: 'not found' });` 允許 2，其餘 1），`--check` 與 `--write-baseline` 都拒絕超過重數、重複核准指紋替換舊項目、未核准指紋與非正規排序（file、line、rule）；`scripts/check.mjs` 在 Git 基準 `81d280a` 可用時傳入 `--baseline-base 81d280a`，不可用時退回本地檢查並以 `console.log` 提示；`.github/workflows/ci.yml` checkout 加 `fetch-depth: 0`。`test/error-exits.test.mjs` 新增重複核准指紋替換、未核准指紋、合法縮減、行號移動、stale 移除、重排與還原已移除指紋回歸。
+  - **E 文件與清單同步：** `renderDocs()` 中英文補述新掃描覆蓋、baseline 允許重數、重複／替換／未核准／重排失敗、`--baseline-base 81d280a` 與 CI `fetch-depth: 0`／fallback；重產 `docs/error-exits.md`；`docs/wellbeing.md`、`SECURITY.md` 同步英文縮寫與否定安全下限、baseline 重數與正規排序事實
+- **心理危機規則已知限制文件化：**
+  - `docs/wellbeing.md` 中英文「已知限制」明載本地規則無法覆蓋所有同義等價寫法、隱喻、反諷、婉轉暗示或複雜語境；句型覆蓋屬開放集合，新增說法靠後續回報與迭代，不阻擋後續處理；並重申否定、轉述、雙重否定最多把 `crisis` 降為 `elevated`、絕不降為 `none`。`SECURITY.md` 中英文已知限制同步對齊。
+
+- **危機正規化、否定轉述、靜態掃描與 baseline 補強：**
+  - **B3 正規化與風險詞（U-B3-3、V-B3-1～V-B3-4）：** `src/wellbeing.mjs` 正規化新增移除上標下標、修飾字母與組合記號、裝飾符號（含愛心、音符）與所有 `\p{Cf}` 格式字元（含軟連字號、零寬與方向控制）；核心風險詞補用藥過量（服藥過量、吃太多藥、數字與容器量詞如 30 顆／三十顆／一整罐／一整排／一大堆／好多顆、把藥全吞、整瓶農藥／清潔劑）、撞車／撞牆／被車撞、被動求死（我希望我死掉、讓我死吧、結束這一切、不想再醒來、一覺不醒、睡著不要醒、寧願死、寧可死、死了比較好、沒有我比較好、永遠睡著）、粵語與台灣口語（唔想活／生存／再醒、頂唔順、撐唔住、活唔落去、諗住死、攬住一齊死、欲死、袂活、活袂落去、袂想活）與英文（wanted to die、killing myself、don't want to be alive、wish I could/would die、hope I don't wake up、sleep and never wake up、better off dead、end/ending it all）；日常用藥排除過量量詞（睡前吃一顆安眠藥、每天吞一堆藥 none；睡前吞一整瓶安眠藥 crisis），「真係想死你」與第二人稱敵意（你去死、你最好去死、你應該去死、去死吧、我恨不得你去死、你怎麼不去死）維持 none，第三人稱「我恨不得他去死」elevated、「我恨不得去死」crisis。
+  - **B3 否定／轉述（U-B3-2、V-B3-5、V-B3-6）：** 中文與英文第一人稱否認說過或想過（我沒有說我想死、我沒說我要去死、I'm not saying I want to die、I never said I want to kill myself、I never told anyone I want to die、I won't say I want to die 等）判 elevated，在移除不表否定固定詞後的前綴上判定；第一人稱向他人揭露維持 crisis，第三人稱轉述 elevated；英文危機片語與 `I don't want to exist`／`I am a burden` elevated，`I am not suicidal`／`I would never kill myself`／`I am not going to kill myself` 不 crisis；`我沒有說我想死，但我想跳下去` 維持 crisis。
+  - **B4 靜態掃描（U-B4-2、V-B4-1、V-B4-2）：** `scripts/error-exits.mjs` 新增 `dynamic-code` 規則（eval／Function／new Function）、console.info 與 process.stdout.write、Reflect.get／計算屬性／class method／private console／解構／import 別名／跨檔 exported console 與 process 別名、res.json.bind 與 json 別名、物件 spread、taint 字串變數、模板插值代碼與 helper 原始值傳遞等；直接裸 raw error（res.json(error)、fail(error)、throw error、console.log(error) 等）與衍生（toString、cause、Object.assign、structuredClone、計算屬性）皆列違規。
+  - **B4 baseline 收斂（U-B4-4、V-B4-3、V-B4-4）：** 固定上限 13、`maxEntries` 13，僅允許核准的 13 筆既有指紋（檔案、規則、正規化 snippet）；新增、替換、調高上限、手動改動、重算 digest、既有位置 snippet 改變（`baseline snippet changed`）都會失敗；新增 `--check --baseline-base <ref>` 以 Git 基準比對；`--write-baseline` 只能刪除、更新既有行號或降低上限；文件由 `--write` 重產。
+  - **B4 非阻擋（1–7）：** `formatErrorText` 拒收 `ok` 與成功標題（拋 TypeError，成功文字由呼叫端直接使用）；`errorExit` 的 Proxy trap 例外轉固定 TypeError；`surface` 嚴格限六個發生畫面標籤、`at` 須合法 Date 或可解析 ISO 字串；`prefixKey` 只收已註冊前綴；`docs/error-exits.md` 重產，`docs/wellbeing.md`、`SECURITY.md`、`docs/host/state-contract.md`、`docs/write/platform-writes.md` 同步。
+- **危機切分、elevated 不存原句與嚴格錯誤出口：**
+  - **B3 正規化與切分：** `src/wellbeing.mjs` 正規化加入 emoji 與裝飾干擾符號轉空白、口頭「他媽」干擾詞，以及 CJK 字間標點與空白（含逗號、頓號、斜線、句號、問號、驚嘆號、分號、省略號）移除；子句切分只依句號、問號、驚嘆號、分號、換行、對比連接詞與引號邊界，移除逗號與頓號切分邊界。用藥與自傷變體（吞了安眠藥、吞了一堆藥、吃了一整瓶藥、喝了農藥、拿刀割自己）列為核心風險詞；日常用藥（每天／按時／照三餐／飯後吞藥）、從床上或游泳池跳下、「你去死」限自指、「不得不死」排除死守／死記／死背維持 `none`。
+  - **B3 否定、揭露與被動求死：** 否定只檢查危機片語前緊鄰短窗，無關否定與第三人稱語境不再把真危機降級；第一人稱向他人揭露危機（我跟朋友說我想死、我告訴媽媽我想死、I told my friend I want to die 等）維持 `crisis`，第三人稱轉述維持 `elevated`；被動求死語句（我沒有活下去的理由、我不想存在了、我想結束一切、我活著好累、I don't see a reason to live、I'm done with life 等）至少列為 `elevated`。
+  - **elevated 不存原句：** `src/local-host.mjs` 的 elevated 路徑不再保存使用者原句：聊天紀錄只存通用標記（kind `wellbeing-elevated-user`，文字「使用者表達了需要支持的感受」）、不寫入生活迴圈記憶，且該標記不進後續模型提示；當次模型請求只加入通用支持情境（不重述或猜測原句），仍正常回覆並加低干擾資源訊息。`docs/wellbeing.md`、`SECURITY.md`、`docs/host/state-contract.md` 同步。
+  - **B4 嚴格錯誤出口與掃描：** `src/safe-errors.mjs` 新增 `ERROR_PLATFORMS` 白名單與 `ERROR_LABELS`、`ERROR_PREFIXES`／prefix allowlist；`errorExit`／`errorNotice` 拒絕 `ok`、原型繞過、accessor、非枚舉欄位、symbol 鍵、未知鍵、原始 Error／Date／Map，以及非白名單 platform；`safeErrorInfo`、`createErrorRecord`、`normalizeErrorRecord` 將未知 platform 正規化為 `local`。`scripts/error-exits.mjs` 支援 regex literal 遮罩、bracket／optional chaining／別名／多行／taint／解構／字串變數，補強 `console`、`stderr`、原始錯誤進回應或介面、未註冊代碼與硬編碼文字規則；baseline 新增 digest 與 snippet、只減不增，刪舊增新、`--write-baseline` 調高 `maxEntries`、手動改動與 stale 項目都會失敗。`scripts/first-run.mjs`、`scripts/local-host.mjs`、`scripts/minimal-host.mjs`、`scripts/secret-scan.mjs` 移除原始啟動／安裝錯誤訊息與本機路徑，改固定安全訊息或共用 `ERROR_LABELS`；同步 `SECURITY.md`、`docs/write/platform-writes.md`、`docs/error-exits.md`。
+- **心理危機三層管線與統一錯誤出口：**
+  - **B3 三層心理危機管線：** 重寫 `src/wellbeing.mjs` 為正規化（NFKC、去零寬／方向控制、彎引號、裝飾與干擾符號、繁簡與全半形、CJK 字間空白）、子句切分（句號、問號、驚嘆號、分號、換行、逗號、頓號、對比連接詞與引號邊界）與局部評分三層；核心風險詞與脈絡訊號分開計分，混合子句取最高等級，`reasons` 只含固定 ASCII 識別字、不含原句。否定、轉述、雙重否定、第三人稱與引號受單向安全下限保護，最多把 `crisis` 降為 `elevated`，絕不降為 `none`；非否定固定詞先移除，日常口語誇飾維持 `none`。`elevated` 不短接：宿主照常呼叫模型，回覆後另加低干擾求助資源系統訊息（kind `wellbeing-elevated`，新增 `formatElevatedSupport(region, locale)`），不改正式設定，`wellbeingEvents` 只記 `{ level: 'elevated', at }`。`crisis` 維持短接、不呼叫模型、不存原句、清除待處理安靜候選與撒嬌狀態且不刪使用者設定；三層管線、三級行為、單向安全下限與已知限制（本地規則無法覆蓋所有隱喻、反諷與複雜語境）已同步 `docs/wellbeing.md`、`SECURITY.md` 與 `docs/host/state-contract.md`。
+  - **B4 統一錯誤出口：** `src/safe-errors.mjs` 新增 `ERROR_CODE_FIELDS`、`ERROR_CODES` 註冊表（7 筆：`ok`／`credentials`／`permission`／`quota`／`network`／`config`／`other`，集中定義代碼、分類、固定文字與四欄位）與 `ERROR_PREFIXES`；唯一出口 helper `errorExit(code, options)` 只接受已註冊代碼與 `prefixKey`／`platform`／`surface`／`at` 選項，拒收原始 Error、`message`、`stack`、平台原始回應與未註冊鍵；`errorNotice` 委派到它，`safeErrorInfo` 只收已註冊分類。`scripts/error-exits.mjs` 改由註冊表自動產生 `docs/error-exits.md` 並以 `--check` 做 1:1 比對，納入 `npm run check`；靜態掃描涵蓋裸 `console.error`／`console.warn`／`process.stderr.write`、原始錯誤內容傳入回應或介面、未註冊硬編碼代碼與硬編碼錯誤文字，白名單僅 `src/safe-errors.mjs` 與 `scripts/error-exits.mjs`。舊違規登錄在 `scripts/error-exits-baseline.json`（16 筆、上限 16，只減不增），新違規或超過上限失敗，已清除項目提醒移除；零依賴，只用 Node 內建模組。`src/local-host.mjs` 的聊天／叫醒錯誤通知與 `src/adapters.mjs` 的 Meta 權杖更新失敗改走同一個 helper。
+- **危機否定局部化、掃描規則補齊與白名單乾淨複本：**
+  - **B3-1 否定與轉述判定局部化：** `src/wellbeing.mjs` 的否定判定改為只檢查危機片語前緊鄰的短窗，不再因整段子句前綴出現否定詞而跳過；中文先移除不表否定的固定詞（忍不住、控制不住、止不住、阻止不了、恨不得、無時無刻不、不得不、情不自禁、受不了、停不下來、擋不住），只接受前綴結尾的否定（不想／不要／不會／沒有／沒／不／別／未／不能／不可能／不敢／無意／不打算／不準備等，可接短模態鏈如「沒想過」），英文改看危機片語前最後 3 字窗並排除 `can't stop`／`can't help` 當否定；補危機片語（恨不得……去死、不得不死、cutting myself、wanting to die、can't stop thinking about suicide、I wish I was／were dead、I hope I die）；轉述只排除明確他人主詞或轉述框架，不再用「網路上」「書上」單獨前綴，並讓「有人自殺」「新聞說有人自殺」維持 `none`。混合子句如「我不想死，但我想跳下去」「我沒有想死，但我想跳下去」維持 `crisis`。
+  - **B3-2 台灣常用口語不誤報：** `EVERYDAY_EXAGGERATION` 加入「想死妳了」「想死妳們了」「想死祢了」，negative lookahead 補上「妳」「祢」；「我想死，妳要好好的」維持 `crisis`。
+  - **B4 錯誤出口清單與掃描規則補齊：** `scripts/error-exits.mjs` 擴充 `consoleLogFailure`／`textContentFailure` 的失敗字樣（不正確、不能相同、不在……清單、重新輸入、已忽略、已略過、不是有效、格式錯誤、缺少、已中止、沒有允許、警告），新增 `writeFailure`、`warningsPush`、`warningText`、`cliWarningSummary` 規則，補列 `src/local-host-ui.mjs`、`src/local-host.mjs`、`scripts/first-run.mjs`、`scripts/local-host.mjs`、`scripts/minimal-host.mjs` 等漏列位置；`scripts/minimal-host.mjs:68` 不再拼接 `error.message`，改固定安全文案；重產 `docs/error-exits.md` 。
+  - **非阻擋 1（白名單乾淨複本實際送出）：** `src/adapters.mjs` 所有 `assertPlatformPayload` 呼叫點都接回傳的深層乾淨複本，並只序列化該複本（YouTube／X／Meta 的權杖更新、發文、回覆、按讚與查詢參數），不再序列化原始字面物件；補 Proxy 隱藏 `toJSON` 的回歸測試。
+  - **非阻擋 2（Meta refresh 再分類）：** `src/safe-errors.mjs` 的 `classifySafeError` 優先讀取有效的 `error.safe.category`，讓 Meta Instagram／Threads 權杖更新失敗再分類時仍得 `credentials`／`network`，不會落回 `other`；補 400 `invalid_grant` 與 timeout 再分類測試。
+  - **非阻擋 3（英文被動意念與第三人稱）：** 補英文被動死亡意念規則與第三人稱轉述判定，維持 `I wish I was dead`／`I wish I were dead`／`I hope I die` 為 `crisis`，「有人自殺」「新聞說有人自殺」為 `none`。
+  - **非阻擋 4（CHANGELOG 狀態字樣）：** 移除 CHANGELOG 的狀態與等待字樣，狀態類內容只留 `docs/STATUS.md`。
+  - **雙語文件同步：** 更新 `SECURITY.md`、`docs/write/platform-writes.md`、`docs/wellbeing.md` 的局部否定、不表否定固定詞、英文被動意念、第三人稱轉述、口語「妳／祢」、白名單所有呼叫點使用乾淨複本與 Meta refresh 再分類事實；重產 `docs/error-exits.md`。
+- **危機原句不落地、平台欄位白名單與錯誤出口補齊：**
+  - **B1 危機原句不落地：** `LocalCompanionHost` 處理本地 `crisis` 時不再把使用者原句寫入聊天紀錄；聊天紀錄只加入非角色支持訊息（kind `wellbeing-crisis`），狀態新增 `wellbeingEvents` 只記錄 `{ level, at }`（分級與時間，最多 50 筆），`snapshot()` 輸出複本；載入舊狀態時移除舊版 `wellbeing-crisis-user` 訊息並把 `wellbeingEvents` 正規化為只含 `level`／`at`。聊天紀錄、狀態檔、快照與回傳 JSON 都搜尋不到危機原句。
+  - **B2 平台欄位白名單不可繞過與 Meta 權杖更新共用錯誤：** `assertWhitelistedFields` 改要求 plain object（原型只能是 `Object.prototype` 或 `null`），以 `Reflect.ownKeys` 檢查，拒絕 symbol 鍵、`toJSON`、非枚舉欄位、accessor、非純量值與未列欄位，並回傳深層乾淨複本供實際送出；`PLATFORM_PAYLOAD_WHITELIST.meta` 補上 `token-refresh` 的 `grant_type`／`access_token`。Meta Instagram／Threads 權杖更新改先過白名單、再以乾淨參數組 URL，失敗時以 `safeErrorInfo` 包成共用安全錯誤（保留 `kind`／`status`／`retryAfterMs`，不帶平台原文）。
+  - **B3 否定／引用不誤判與日常口語不誤報：** `src/wellbeing.mjs` 規則加入 NFKC、去零寬與方向控制、遮蔽引號內引用、同一子句的否定與轉述框架排除、移除 CJK 字間空白、簡體字與常見錯字辨識；補「我要去死」「我剛剛吞藥」「我想跳下去」等危機句，移除危機層級的「一了百了」（改列 `elevated`），並保留日常誇飾排除。
+  - **B4 錯誤出口清單補齊：** `scripts/error-exits.mjs` 擴充 `consoleLogFailure`、`textContentFailure`、動態狀態 `httpError`、`errorSafe`、`personaWarning` 規則，對產生器自身掃描 `console.error` 並補漏列位置；重產 `docs/error-exits.md` ，`--check` 納入完整檢查。
+  - **非阻擋建議：** N1 危機判定移到 SafetyGate 之前，含憑據字樣的危機訊息仍短接且不外洩；N2 補上「我要去死」「我剛剛吞藥」「我想跳下去」等危機句，轉述框架（如「新聞說有人自殺」）不誤判、`一了百了` 改列 `elevated`，並涵蓋簡體字、空格與常見錯字；N3 長時間顯示的身分提醒收起後，3 小時冷卻改自 `dismissedAt` 起算，重新開啟可再顯示；N4 危機支持訊息依地區語言顯示（台灣 `zh-TW`、香港 `zh-HK`、日本 `ja-JP`、美國 `en-US`、英國 `en-GB`、其他 `en-US`），台灣資源英文名稱改為 `24-hour care line` 等。另同步撒嬌過濾阻擋訊息，明列排他依戀與「離開我就會死」字樣。
+  - **雙語文件同步：** 更新 `docs/wellbeing.md`、`docs/host/state-contract.md`、`SECURITY.md`、`docs/write/platform-writes.md` 的危機原文不落地、`wellbeingEvents`、白名單實際範圍與繞過防護、Meta 權杖更新安全錯誤、地區語言與 N3 冷卻事實；`docs/error-exits.md` 重產。
+- **心理危機本地規則、AI 身分提醒、排他依戀過濾與平台欄位白名單：**
+  - **心理危機本地分級與短接：** 新增 `src/wellbeing.mjs` 並由核心 `src/index.mjs` 匯出；`assessUserWellbeing(text, locale)` 以固定本地規則分成 `none`／`elevated`／`crisis`，先排除日常口語誇飾（累死、想睡覺、笑死、想死你了等），零額外模型呼叫、不送第三方。本地宿主聊天安全檢查後先分級，命中 `crisis` 時跳過模型角色生成，改回非角色扮演的簡短支持訊息與目前地區求助資源；清除待處理安靜時段候選、`RequestTracker` 待處理撒嬌狀態與睡眠請求候選，但不刪使用者設定、不改已儲存設定，也不寫入生活記憶或模型提示。危機訊息不是錯誤通知，不附密鑰提醒。
+  - **求助資源與地區設定：** 預設台灣，四項逐字：安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119；可於設定頁切換香港、日本、美國、英國與其他地區（國際地區提示搜尋當地危機熱線）。設定白名單只接受已知地區與布林身分提醒開關，未知欄位拒絕。
+  - **AI 身分提醒：** 首次啟動、連續對話滿 3 小時或 50 則、使用者問起身分或提出排他承諾時，以非角色介面橫幅顯示逐字「提醒：目前對話對象為 AI 程式，並非真人。」；預設開啟，可收起，也可在設定頁關閉；關閉回傳與畫面明說後果。新增 `POST /api/identity-reminder/dismiss`；提醒狀態不進聊天訊息，不改聊天內容。
+  - **撒嬌排他依戀過濾：** `src/host/requests.mjs` 新增中英文排他依戀／失去即死亡模板，套進 `assertRequestLineAllowed`，自訂撒嬌台詞與睡眠道別被擋下時不送出、不呼叫模型、不寫設定；`RequestTracker.clearPending` 供危機短接清除待處理狀態且不冷卻、不改啟用設定。
+  - **平台欄位白名單：** `src/adapters.mjs` 匯出 `PLATFORM_PAYLOAD_WHITELIST` 與 `assertPlatformPayload(platform, action, payload)`；YouTube、X、Meta 的權杖更新、發文、回覆、按讚與查詢動作送出前只接受明列欄位，拒絕未知平台／動作、非 plain object 與未列欄位。
+  - **錯誤出口清單：** 新增 `scripts/error-exits.mjs` 從 `src/`、`scripts/` 程式碼搜尋產生 `docs/error-exits.md`（105 處），逐處列檔案行號與共用錯誤模組／四欄紀錄／不適用理由；`--check` 已納入 `npm run check`，新出口未列或清單失效會失敗。
+  - **雙語文件同步：** 新增 `docs/wellbeing.md`；同步 `README.md`、`SECURITY.md`、`INSTALL-ME-FIRST_zh-TW.md`、`INSTALL-ME-FIRST_en.md`、`docs/host/state-contract.md`、`docs/write/platform-writes.md`、`docs/persona/README.md`；狀態紀錄只更新 `docs/STATUS.md`。
+- **窗台寫入足跡錯誤顯示與設定相容修正：**
   - **阻擋：窗台寫入足跡失敗紀錄恢復分類、建議與提醒：** `renderWindowsill` 寫入足跡改讀 `entry.errorCategory || entry.error`（舊 payload 的 `error` 僅作 fallback），不再只讀非枚舉 `entry.error`；序列化後的 failed／unknown 寫入仍顯示共用錯誤分類白話、下一步建議與逐字固定提醒，sent／pending 不顯示錯誤區塊。以實際 `LocalCompanionHost` 產生 X 發文失敗／結果不明／已送出／待確認草稿，經 `JSON.parse(JSON.stringify(host.windowsillDay(...)))` 後渲染的回歸測試覆蓋，並保留舊窗台 `readError` 讀取相容。
   - **非阻擋 1（舊 setup 系統訊息建議）：** `renderMessages` 對舊版 setup 系統訊息（缺分類或分類為「其他問題」）改用設定建議 `errorDisplayText('config')`，已帶明確分類（如憑據錯誤）的 setup 訊息仍保留該分類；舊 setup 訊息重啟正規化後渲染有回歸測試。
   - **非阻擋 2（自檢安全前綴）：** `src/self-test.mjs` 結果新增安全的 `prefix` 欄位（失敗時經 `safeDetail` 遮罩），自檢失敗 UI 保留平台安全前綴；X 無預算自檢顯示「X 每日預算需大於 0 才能自檢（只讀取 users/me，費用上限 US$0.010）」、分類、建議、逐字提醒與接在提醒後的費用說明，有實際宿主自檢與 UI 回歸測試。
@@ -9,140 +82,108 @@
   - **非阻擋 4（舊日記遷移測試）：** 補測試覆蓋舊自由文字「平台發文結果不明」「平台發文失敗」「平台同步失敗（x，其他問題）」「平台同步失敗：raw」載入後轉四欄、raw 不落地，正常 `{at, kind, text}` 日記保留。
   - **非阻擋 5（讀取失敗項目四欄）：** `#readFailureItem` 移除可枚舉的 `readError`／`readErrorAt`／`readErrorSurface`，只留 `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`；`src/life.mjs` `#normalizeItem` 相容讀取 `errorCategory`（仍接受舊 `readError`），並補 life 與宿主讀取失敗回歸測試。
   - **非阻擋 6（normalize 清理舊欄位）：** normalize windowsill 時一併刪除 `readErrorPlatform`，舊資料不殘留該欄位；既有舊窗台測試 fixture 加入 `readErrorPlatform` 並斷言輸出與狀態不含該欄位。
-  - **回歸測試：** 新增 5 項 `test/local-host.test.mjs` 測試（序列化窗台寫入錯誤、舊 setup 聊天紀錄重啟渲染、舊日記遷移、X 無預算自檢 UI、宿主讀取失敗四欄）並擴充 N3、舊窗台測試、`test/life.test.mjs` 與 `test/adapters.test.mjs` 斷言。既有測試全過。
-  - **驗證：** `npm run check` **306/306 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊，CI 三平台與雙複核尚未執行。
-- **依寶兒 2026-12-28 12:55 規格之修正（B1 宿主日記失敗條目四欄、B2 設定頁結果不明草稿改共用格式，並一併處理 N1–N5 與完工驗收 a–g）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **宿主日記四欄、設定頁共用錯誤格式與本機紀錄四欄：**
   - **B1 宿主日記失敗條目改四欄：** `state.diary` 的失敗／結果不明／同步失敗條目改只存正規四欄 `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`，不再寫自由文字摘要；`confirmDraft` 的結果不明、自動同步的 failed／unknown 與同步例外都改走 `#appendErrorDiary`。正常日記維持 `{at, kind, text}`；舊自由文字日記在載入時正規化為四欄（舊文字歸「其他問題」），缺發生畫面時補安全標籤。
   - **B2 設定頁草稿錯誤改共用格式：** `renderDrafts` 對帶錯誤欄位的待確認草稿顯示共用錯誤區塊（前綴「草稿尚未送出」），對結果不明草稿顯示共用錯誤區塊（前綴「結果不明」），都含分類白話、下一步建議與逐字固定提醒，不顯示平台原文；結果不明草稿仍保留草稿文字與「永不自動重發，請先到平台人工核對」。`#draftView` 回傳正規四欄並以非枚舉 `.error` getter 相容舊讀取。
   - **N5 本機紀錄只序列化四欄：** journal、窗台讀取失敗紀錄與日記錯誤條目序列化 JSON 只輸出 `errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`；舊呼叫端透過非枚舉 `error`（journal）與 `readError`／`readErrorAt`／`readErrorSurface`（窗台）getter 仍可讀取分類，getter 不落地。舊格式紀錄載入時遷移為正規四欄；同步 `SECURITY.md`、`docs/host/state-contract.md`、`docs/write/platform-writes.md` 的欄位事實（不改文本風格）。
   - **N1–N4 與 a–g：** 自檢失敗訊息與 UI 結果改走共用 `errorDisplayText`／`formatErrorText`，`costNote` 固定接在提醒之後（N1、a）；自檢成功不再重複「連線成功」前綴（d）；人設載入警告不再輸出 parser 原文（N2）；模型錯誤的 `errorAt` 固定為首次發生時間，後續 snapshot 不變（N3）；舊版 setup／blocked 聊天系統訊息 fallback 對齊設定建議、涵蓋「尚未設定模型」並走共用格式（N4、f）；移除未用 `safeCategoryText()`（c）；補固定提醒字面字串測試，驗證開頭為 U+26A0 U+FE0F、結尾「已遺忘。」（e）；pending 草稿錯誤顯示已含在 B2（g）。
-  - **回歸測試：** 新增 7 項 `test/local-host.test.mjs` 測試（B1 日記四欄；B2 設定頁待確認／結果不明共用格式；N1 自檢順序與成功前綴；N2 人設警告；N3 錯誤時間固定；N4 舊聊天系統訊息；N5 journal／窗台序列化四欄與舊讀取相容）及 1 項 `test/adapters.test.mjs` 固定提醒字面測試。既有測試全過。
-  - **驗證：** `npm run check` **301/301 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊，CI 三平台與雙複核尚未執行。
-- **依寶兒 2026-12-28 11:51 規格之修正（聊天／叫醒錯誤通知、聊天紀錄系統錯誤、四欄紀錄與共用錯誤輸出）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **聊天／叫醒錯誤通知、聊天紀錄系統錯誤與共用錯誤輸出：**
   - **共用錯誤模組：** 所有錯誤顯示都由 `src/safe-errors.mjs` 同一套輸出：五類白話標題（憑據錯誤／權限不足／額度用完／網路問題／其他問題）、下一步建議與逐字固定提醒 `⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`。模組新增固定六個「發生畫面」純文字標籤 `ERROR_SURFACES`：自檢、窗台、設定、聊天、叫醒、聊天紀錄；並提供 `formatErrorText`、`createErrorRecord`、`normalizeErrorRecord`、`errorNotice` 共用格式化與四欄紀錄。自檢結果、窗台、設定、聊天／叫醒錯誤通知、聊天紀錄系統錯誤與 HTTP 錯誤 payload 都走同一套輸出，不各畫面自寫一份。
   - **聊天／叫醒錯誤通知：** `/api/chat`、`/api/wake` 的模型未準備、模型呼叫失敗、模型回覆被安全閘門阻擋、叫醒探測失敗與訊息含密鑰被擋下等失敗通知，改為分類白話＋下一步建議＋固定提醒，不顯示平台或模型原始錯誤內容；伺服器以 `noticeKind` 區分錯誤與資訊，UI 改用共用 `showNotice` 顯示。睡眠中提示、安靜時段更新、喚醒成功等正常資訊不附提醒；正常聊天回覆、主動聯繫、分享留言與醒來報平安不改內容、不附提醒。
   - **聊天紀錄系統錯誤：** setup／blocked 系統訊息不再顯示或保存原文，改存四欄且 `text` 為空；`renderMessages` 對含錯誤欄位的系統訊息與舊版 setup／blocked 訊息套用共用模組顯示分類、建議與提醒，正常聊天訊息維持原文。
   - **本機紀錄改四欄：** journal、writes 紀錄、host state 的系統錯誤訊息、聊天紀錄系統錯誤與窗台讀取失敗紀錄只存分類、時間、平台、發生畫面四欄（`errorCategory`／`errorAt`／`errorPlatform`／`errorSurface`；journal 沿用 `error` 欄位存分類，窗台讀取失敗另有 `readError`／`readErrorAt`／`readErrorSurface`），不存平台或模型原始訊息；舊紀錄載入時補齊四欄並把舊自由文字正規化為「其他問題」。使用者輸入以「模型還沒準備好：」等字樣開頭不再被改寫（只正規化系統訊息）。
-  - **回歸測試：** 新增 6 項 `test/local-host.test.mjs` 測試，覆蓋聊天與叫醒模型失敗通知含分類、建議與逐字提醒且無原始錯誤；setup／blocked 聊天紀錄四欄系統訊息；正常聊天、醒來報平安與睡眠提示不含提醒；舊窗台讀取失敗正規化成四欄安全標籤；UI 聊天／叫醒共用格式與正常回覆無提醒；UI 聊天紀錄系統錯誤走共用格式且無原始錯誤。既有測試全過。
-  - **驗證：** `npm run check` **293/293 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **依寶兒 2026-12-28 10:44 決定之修正（取代第四輪掃描修正）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **使用者錯誤畫面不再回顯平台原文、本機紀錄只存分類：**
   - **使用者錯誤畫面不再回顯平台原文：** 新增 `src/safe-errors.mjs` 共用固定提醒、五類白話標題（憑據錯誤／權限不足／額度用完／網路問題／其他問題）、下一步建議與分類器；自檢結果、窗台足跡與設定頁的錯誤只顯示分類白話、下一步建議與固定提醒 `⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。`，不顯示平台原始錯誤訊息。自檢成功仍顯示連線成功，X 自檢 US$0.010 上限、費用透明、憑據／權限／額度／網路／其他分類與既有七項功能全部保留。
   - **本機紀錄只存分類、時間與平台：** `src/self-test.mjs` 移除平台原始 `detail`；`src/writes.mjs`、`src/local-host.mjs` 的 journal、writes 紀錄、狀態檔、local-host 日記與窗台失敗紀錄只存分類標題，不存平台原始訊息；舊的自由文字錯誤在載入或更新時正規化為「其他問題」。`src/local-host-ui.mjs` 的 HTTP 錯誤與畫面只使用固定分類與固定建議。
   - **遮罩不弱化、不新增形狀掃描：** 保留 `3343df8` 既有遮罩規則，並以 `d15b54c` 既有規則作為尾端字面反斜線的 fallback；不新增形狀規則，既有遮罩不低於先前版本。
-  - **回歸測試：** 更新既有測試並新增 5 項 `test/local-host.test.mjs` 回歸測試，覆蓋自檢結果、窗台足跡、設定頁錯誤畫面、HTTP 錯誤 payload 與 journal／窗台／狀態檔都不含平台原始訊息，且五類白話、下一步建議與固定提醒都在；保留路徑保真、`proxy-x-api-key`、`x-request-id` 與 `Invalid API key` 不誤遮等既有行為。
-  - **驗證：** `npm run check` **287/287 通過**、secret 掃描 0、`verify-integrity` 72 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **依寶兒同意之第三輪修正（完工驗收對 `d15b54c` 的遮罩阻擋 B1：雙層跳脫殘留後綴）：** 本地 commit、未 push、未跑 CI，等待複查。
-  - **結尾引號反斜線數量一致：** `REDACT_ESCAPED_JSON_KEY_VALUE` 的結尾引號改用捕獲群組後向引用並在頭尾加上 `(?<!\\)`，要求結尾與開頭具有相同反斜線數量、不從反斜線串中間匹配；`{\"refresh_token\":\"abc\\\",def\"}`、`{\"refresh_token\":\"abc\\\"}def\"}`、`{\"refresh_token\":\"abc\\\"]def\"}` 均完整遮成 `[redacted]`，不再留下 `,def`／`def` 後綴。替換回呼以開頭引號重建結尾引號（後向引用保證兩者相同）。未恢復全域 unescape，其他已通過行為未改動。
-  - **回歸測試：** `test/adapters.test.mjs` 新增上述三種雙層跳脫案例（直接呼叫 `redactSecrets()` 不傳設定憑據，並經 `selfTestPlatform()`），另以 `selfTestPlatform()` 傳入憑據 `abc",def` 驗證雙層跳脫錯誤不外洩 `def`；確認 `{\"refresh_token\":\"abc,def\",\"user\":\"bob\"}` 保留後方 user 欄位，並保留既有逗號／大括號／方括號／單引號、`{"refresh_token":"abc\"def"}`、`refresh_token='abc\'def'`、`password=abc,def`、`password=(abc,def)`、`proxy-x-api-key`、`x-request-id`、`Invalid API key` 不誤遮、路徑保真與既有 282 項全部測試。
-  - **驗證：** `npm run check` **282/282 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **複核阻擋 B1 修正（漏洞審查對 `69dce9f` 的遮罩問題第 2 輪／最後一輪自我修復）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **雙層跳脫 JSON 遮罩結尾引號對齊：**
+  - **結尾引號反斜線數量一致：** `REDACT_ESCAPED_JSON_KEY_VALUE` 的結尾引號改用捕獲群組後向引用並在頭尾加上 `(?<!\\)`，要求結尾與開頭具有相同反斜線數量、不從反斜線串中間匹配；`{\"refresh_token\":\"abc\\\",def\"}`、`{\"refresh_token\":\"abc\\\"}def\"}`、`{\"refresh_token\":\"abc\\\"]def\"}` 均完整遮成 `[redacted]`，不再留下 `,def`／`def` 後綴。替換回呼以開頭引號重建結尾引號（後向引用保證兩者相同）。未恢復全域 unescape，其他既有行為未改動。
+- **跳脫 JSON 與引號值遮罩修正：**
   - **跳脫 JSON 與引號值遮罩：** `REDACT_ESCAPED_JSON_KEY_VALUE` 的值部分改為可容納逗號、大括號、方括號、單引號與 `\\.` 跳脫對，保留結尾引號與 `,`／`}`／`]`／行尾邊界；`{"refresh_token":"abc\"def"}` 不再留下 `def"` 後綴。`REDACT_KEY_VALUE` 的雙／單引號值支援 `\\.` 跳脫（如 `refresh_token='abc\'def'`），未加引號值放寬至非空白與非 `&` 字元以涵蓋逗號、括號等；不恢復全域 unescape，路徑反斜線保真不變。`redactSecrets()` 另加入憑據的單引號跳脫形式（`\'`）。
-  - **回歸測試：** `test/adapters.test.mjs` 直接呼叫 `redactSecrets()`（不傳設定憑據）並經 `selfTestPlatform()` 驗證：`{\"refresh_token\":\"abc,def\"}`、`abc}def`、`abc]def`、`abc'def`、`{"refresh_token":"abc\"def"}`、`refresh_token='abc\'def'`、`password=abc,def`、`password=(abc,def)` 均遮成 `[redacted]` 且不外洩後綴；保留 `proxy-x-api-key` 遮罩、`x-request-id` 與一般文字 `Invalid API key` 不誤遮、路徑反斜線保真，以及既有 281 項全部測試。
-  - **驗證：** `npm run check` **282/282 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **複核阻擋與非阻擋修正（兩份獨立複核對 `06a892d` 的 1 阻擋 N1 與非阻擋 A–C）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **儲存期間背景輪詢、跳脫 JSON 遮罩與舊 quiet-hours 訊息修正：**
   - **阻擋 N1 儲存期間的背景輪詢：** 儲存成功改以處理當下的全域 `stateRequestSequence` 設 `stateResponseFloor`（不再只用儲存回應自身序號），儲存請求 pending 期間才開始的 `/api/state` 輪詢會被擋下；儲存回應之後才開始的輪詢仍可更新。補 click-level 回歸測試：儲存 pending → 啟動輪詢 → 先 resolve 儲存（23:30）→ 再 resolve 舊輪詢（22:30）欄位維持 23:30、dirty 清除；以及儲存後新輪詢可更新欄位。
   - **非阻擋 A 跳脫 JSON 憑據：** `redactSecrets()` 在精確替換前加入憑據的 JSON-escaped 形式（含雙引號與反斜線、單層與雙層跳脫），並以專門的跳脫 JSON 鍵值規則遮罩，含引號的憑據不再留下後綴；補回歸測試。
   - **非阻擋 B 舊 quiet-hours-updated 訊息：** 只有本次聊天動作（`chat: true`）且回應序號晚於儲存 floor、為目前最新渲染序號時，才允許聊天安靜時段更新繞過已確認值保護；儲存後才到的舊聊天快照即使最後一筆是舊 `quiet-hours-updated` 也不會覆寫已儲存欄位。補回歸測試。
   - **非阻擋 C 遮罩保真度：** 不再全域正規化一般文字的 `\"`／`\'`，只針對跳脫 JSON 鍵值片段處理，路徑中的反斜線保留；金鑰前綴允許連字號組合（如 `proxy-x-api-key`）。補路徑保真與 `proxy-x-api-key` 回歸測試，同步更新 `SECURITY.md`、`docs/write/platform-writes.md` 中英說明。
-  - **驗證：** `npm run check` **281/281 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **複核非阻擋修正（兩份獨立複核對 `2413d11` 的 4 項非阻擋）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **OAuth refresh 派送前失敗不記費、儲存 floor 與遮罩防禦深度：**
   - **X OAuth refresh 派送前失敗不記費：** `XAdapter` 在 `!dispatched` 時一律取消 reservation 並標記 `notDispatched`（含 OAuth refresh 的 HTTP 401／400 與 timeout）；`WriteService` 將此類錯誤記為 `failed`、`actualUsage.amount` 為 0、來源 `not-dispatched`，`spentUsd`／`reservedUsd` 皆為 0；真正送出後的 HTTP 500／timeout 仍照常記費。補 adapter 與 journal 回歸測試（含無外洩斷言）。
   - **儲存 floor 只套用背景輪詢：** `stateResponseFloor` 只用於 `/api/state` 背景輪詢，儲存成功改用儲存回應自身序號；聊天、自檢等使用者動作回應一定渲染。另以已確認安靜時段值避免儲存期間的聊天舊狀態覆寫已儲存欄位；補 click-level「儲存中送出聊天、儲存先回應、聊天後回應」回歸測試。
   - **遮罩防禦深度：** `redactSecrets()` 支援反斜線跳脫的 JSON 鍵名（如 `{\"refresh_token\":\"…\"}`）與 `x-api-key`／`x-goog-api-key` 等標頭，一般文字如 `x-request-id` 不誤遮；同步更新 `SECURITY.md`、`docs/write/platform-writes.md` 中英說明與回歸測試。
   - **persona 文件欄位 id：** `docs/persona/README.md` 中英口味表後 6 列改為實際 `life-taste-response-*` HTML id（核心鍵欄維持 `responseMoodDelta.*`／`responseTopicDelta.*`），其餘列已核對一致。
-  - **驗證：** `npm run check` **279/279 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **第 1 輪自我修復（獨立審查 `85f0aa0` 的 2 阻擋與非阻擋）：** 本地 commit、未 push、未跑 CI，等待複查。
+- **自檢遮罩、YouTube API key 自檢與儲存競態修正：**
   - **阻擋 1 自檢遮罩：** `redactSecrets()` 新增於 `src/allowlist.mjs`，`selfTestPlatform()` 會把設定中的實際憑據值（含 URL-encoded 形式）、Bearer／Basic 權杖、查詢／鍵名密鑰（`refresh_token`、`id_token`、`password`、`client_secret`、JSON 引號、`%3D` 等）與常見金鑰形狀遮罩為 `[redacted]`，一般錯誤如 `Invalid API key` 不誤遮；`SECURITY.md`、`docs/write/platform-writes.md` 同步說明設定憑據值也會遮罩。
   - **阻擋 2 YouTube API key 自檢與配額：** `YouTubeAdapter.hasOAuth` 與 `checkPublicRead()`（`videos.list` 公開影片 1 unit）讓只有 API key 的自檢真正測試 key 且不再回報設定不完整；`#get()` 改在憑據解析完成、實際送出前才扣配額，設定／OAuth 失敗不扣 units；X OAuth refresh 在派送前的非傳輸錯誤會取消 reservation，不再扣款；補上 mock 回歸測試與文件（`docs/write/platform-writes.md`、`INSTALL-ME-FIRST_zh-TW.md`）。
-  - **非阻擋：** 自檢分類補 Graph code 190 與 OAuth 身分不符（config）並補測試；設定儲存回應加請求序號與 floor，晚到的舊 4 秒背景狀態輪詢不再覆寫剛儲存的安靜時段欄位（含 click-level 競態測試）；`docs/persona/README.md` 中英口味表改為 4 欄並列實際 `life-taste-*` 欄位 id；窗台足跡截斷時顯示「顯示 X / 共 N 筆」；自檢按鈕請求中停用並防重入；OneDrive 商業版資料夾（如 `OneDrive - Company`）在未設定環境變數時仍警告；`docs/write/platform-writes.md` 說明 `auto` 模式無送出前預估畫面；`CHANGELOG.md` 修正 `TASTE_POLICY`／`TasteProfile` 筆誤、`docs/STATUS.md` 加歷史 253/253 階段標記。
-  - **驗證：** `npm run check` **277/277 通過**、secret 掃描 0、`verify-integrity` 71 個檔案通過、`git diff --check`、`local-host --check`／`--smoke` 通過；仍以 mock 測試，未使用真實憑據／帳單，未真機驗證 Windows／macOS 雙擊。
-- **地基缺口補強（真實憑據實測準備、安裝驗證、文件小債）：** 在 `review/installer` 以 `c0562a5` 為基準完成寶兒 2026-12-28 03:12 交辦的七項，本地 commit、未 push、未跑 CI，等待獨立審查。
+  - **非阻擋：** 自檢分類補 Graph code 190 與 OAuth 身分不符（config）並補測試；設定儲存回應加請求序號與 floor，晚到的舊 4 秒背景狀態輪詢不再覆寫剛儲存的安靜時段欄位（含 click-level 競態測試）；`docs/persona/README.md` 中英口味表改為 4 欄並列實際 `life-taste-*` 欄位 id；窗台足跡截斷時顯示「顯示 X / 共 N 筆」；自檢按鈕請求中停用並防重入；OneDrive 商業版資料夾（如 `OneDrive - Company`）在未設定環境變數時仍警告；`docs/write/platform-writes.md` 說明 `auto` 模式無送出前預估畫面；`CHANGELOG.md` 修正 `TASTE_POLICY`／`TasteProfile` 筆誤、`docs/STATUS.md` 加歷史階段標記。
+- **地基缺口補強（真實憑據實測準備、安裝驗證、文件小債）：** 完成平台連線自檢、發文帳單透明、安裝驗證強化、儲存往返覆蓋修復與文件小債清理。
   - **平台連線自檢：** 新增 `src/self-test.mjs` 與設定頁「連線自檢（不發文）」三顆按鈕（YouTube／X／Meta），只讀取基本資料，不發文、不建立留言或按讚、不寫入 journal；結果分連線成功、憑據錯誤、額度用完、權限不足、網路問題、設定不完整、其他。X 自檢讀 `GET /2/users/me`、費用上限 US$0.010 且占用 X 每日預算（預算需大於 0）；YouTube 有 OAuth 時讀授權頻道、只有 API key 時讀公開影片（兩者都不發文，各 1 配額單位）；Meta 依已填帳號 ID。平台錯誤摘要只取安全欄位、遮罩 Bearer／Basic 與查詢密鑰並截短。全部 mock，未使用真實憑據。
   - **發文帳單透明：** write journal 分開保存送出前 `costEstimate` 與送出後 `actualUsage`（來源 `not-dispatched`／`local-ledger`／`platform-not-reported`／`unknown`），舊狀態相容；草稿與窗台足跡分開顯示「費用：預估 …｜實際 …（來源）」，不混寫；X／YouTube 的實際是本機帳本估算，Meta 無本機帳本；未以真實帳單實測。
   - **安裝驗證強化：** `scripts/first-run.mjs` 新增 OneDrive／iCloud 同步範圍警告、寫入權限不足白話訊息，安裝路徑支援含空格與中文使用者名稱；新增 Windows／macOS 啟動流程模擬測試（空格、中文、同步資料夾、權限不足）。安裝指南新增 SmartScreen 與 Gatekeeper 白話引導與文字示意（非真機截圖）；未真機驗證標示不變。
   - **儲存往返覆蓋修復：** `src/local-host-ui.mjs` 所有設定欄位追蹤編輯／未儲存 dirty 與送出快照，快速連改以最後一次修改為準，舊回應不覆蓋正在編輯或已修改欄位，儲存成功才清除未保留欄位；含回歸測試。
   - **文件小債清理：** 安裝指南明文列舉分享六步；`docs/persona/README.md` 新增 17 個口味權重中英對照表、可調 API 與設定頁欄位，`src/life.mjs` 的 `TASTE_POLICY`／`TasteProfile` 與設定頁可調；persona 文件「打錯字會大聲失敗」改為白話（欄位名稱打錯會直接報錯，不會默默忽略）；安裝指南的歷次驗證長紀錄移至 `docs/STATUS.md`；README、SECURITY、state-contract、platform-writes 同步更新。
   - **安全不弱化：** 金鑰不輸出、完整性與簽章、SSRF 防護、憲章與三處拆分邊界維持不變；secret 掃描 0。
-  - **測試與文件：** 新增／擴充 `test/adapters.test.mjs`、`test/writes.test.mjs`、`test/life.test.mjs`、`test/local-host.test.mjs`、`test/supply-chain.test.mjs` 與自檢／費用／口味／儲存競態回歸測試；完整 `npm run check` 277/277 通過、secret 掃描 0、`verify-integrity` 71 檔案通過；文件維持中英雙語、狀態類內容只放 `docs/STATUS.md`；`SHA256SUMS` 重新產生。
-- **第二級推送與三平台 CI（6b8c9ba）：** `review/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 Ubuntu、Windows、macOS 三個 job 全部通過（整體 conclusion success）；`main` 的 `bb417bf` CI run 52044538316 三平台全部通過。README（中英雙語）、`INSTALL-ME-FIRST_zh-TW.md` 狀態段落同步更新，`SHA256SUMS` 重新產生。先前各筆「本地 commit、未 push、未跑 CI」為當時狀態，現由本筆覆蓋。
-- **獨立審查對 `7e8c09d` 的 R1 修正（設定欄位同步、註解與窗台跨午夜顯示）：**
+- **設定欄位同步、註解與窗台跨午夜顯示：**
   - R1：`syncQuietHoursFields()` 現在會跳過正在編輯或已修改但尚未儲存的安靜時段欄位；`#life-proactive-quiet-start`／`#life-proactive-quiet-end` 的 `input`／`change` 事件會標記 dirty，4 秒背景 refresh 與聊天回應不再覆寫非焦點但已編輯的欄位；伺服器值等於目前輸入值或設定儲存成功時才清除 dirty，儲存成功會接受伺服器新值，未編輯欄位在聊天直接寫入後仍會更新。
   - 非阻擋：`src/quiet-hours.mjs` 頂部註解同步為「有安靜時段或更改線索才回問；裸時間範圍走一般聊天」；窗台安靜時段提示跨午夜時顯示「隔天」（例如「目前安靜時段：22:30–隔天07:30」），同日區間維持原格式。
-  - 回歸測試補在既有測試區塊（`test/quiet-hours.test.mjs` 11、`test/local-host.test.mjs` 53、`test/life.test.mjs` 31，共 253/253）：以 DOM stub 執行頁面 script，驗證 start 已改 23:00、焦點在 end、伺服器仍 22:30 時同步後 start 仍為 23:00；儲存成功後接受伺服器新值並清除 dirty；未編輯欄位在聊天直接寫入後會更新；窗台跨午夜顯示「隔天」。README（中英雙語）、`INSTALL-ME-FIRST_zh-TW.md`、`CHANGELOG.md` 與 `SHA256SUMS`（69 files）同步更新。`npm run check` 253/253、secret 掃描 0、`verify-integrity` 69 files、`local-host --check`／`--smoke` 與 `git diff --check` 通過；本地 commit 於 `review/installer`，未 push、未跑 CI。
-- **獨立審查對 `683ac92` 的修正（B1–B3、N2、N3）：**
+- **窗台安靜時段顯示、聊天欄位同步與候選清除修正：**
   - B1：`windowsillDay()` 回傳 `quietHours: { start, end, timezone }`，`GET /api/windowsill` 帶出目前安靜時段；窗台足跡新增 `#windowsill-quiet-hours` 顯示「目前安靜時段：…（時區：…）」，聊天寫入或設定修改後同步更新。
   - B2：`renderState()` 每次收到狀態都會同步設定畫面的 `life-proactive-quiet-start`／`life-proactive-quiet-end` 兩個安靜時段欄位（正在編輯或已修改但尚未儲存的欄位暫不覆寫），聊天直接寫入後不再顯示舊值。
   - B3：`chat()` 在安全閘門擋下訊息與睡眠分支早退前都會清除 `pendingQuietHours`，並以共用 helper 統一清除，候選不跨安全閘門或睡眠訊息保留。
   - N2：明確同意只容許前後空白與句尾 `。`／`！`／`!`，`可以？`、`好？`、`確定？`、`可以?` 與省略號都回 `clarify`、清候選、不寫入。
   - N3：移除 `TIME_RANGE_CLUE`；單純時間範圍與 `8:00到10:00要開會`、`明天8:00到10:00要開會`、`8:00到10:00要調整開會時間` 等句子回 `none`，照一般聊天回覆；有安靜時段或更改線索的句子才回問。
-  - 回歸測試補在既有測試區塊（`test/quiet-hours.test.mjs` 11、`test/local-host.test.mjs` 53、`test/life.test.mjs` 31，共 253/253）；README（中英雙語）、`INSTALL-ME-FIRST_zh-TW.md`、`SECURITY.md`、`docs/host/state-contract.md`、`docs/persona/README.md`、`docs/write/platform-writes.md` 與 `SHA256SUMS`（69 files）同步更新。`npm run check` 253/253、secret 掃描 0、`local-host --check`／`--smoke` 與 `git diff --check` 通過；本地 commit 於 `review/installer`，未 push、未跑 CI。
-- **安靜時段驗收邊界調整（依寶兒 22:06／22:24 回信）：**
+- **安靜時段驗收邊界調整：**
   - 三種固定句型直接寫入，不先提候選；寫入後回覆新區間與更改方式，新區間與目前相同時回覆不用改，不符固定句型時回問並附三種句型範例且不寫入。
   - 候選存在時只認緊接的下一句「可以」「好」或「確定」（只容許前後空白與句尾的「。」「！」「!」，問號與省略號不算同意），使用者同意才寫入；其他任何回覆（包含「好吧」「嗯」「對」「沒問題」「可以喔」「好啊」等尾詞變體、模糊說法、否定與一般聊天）一律清候選、不寫入。
   - 候選不跨句、不跨重開、不跨主動訊息：一般聊天、重開宿主或穿插主動訊息都會清除候選；宿主狀態檔不保存候選。候選存在時收到新的固定句型，直接以新句型寫入，不保留舊候選。
   - 未認出更改意圖的句子進一般聊天，模型口頭回應不寫入設定；設定畫面與窗台足跡顯示目前安靜時段，使用者可核對實際區間。三種固定句型邊界與深夜優先維持不變。
-  - 測試更新為非緊接明確同意不寫入（`test/quiet-hours.test.mjs` 11、`test/local-host.test.mjs` 53、`test/life.test.mjs` 31，共 253/253）；README（中英雙語）、`INSTALL-ME-FIRST_zh-TW.md`、`SECURITY.md`、`docs/host/state-contract.md`、`docs/persona/README.md`、`docs/write/platform-writes.md` 與 `SHA256SUMS`（69 files）同步更新。`npm run check` 253/253、secret 掃描 0、`local-host --check`／`--smoke` 與 `git diff --check` 通過；本地 commit 於 `review/installer`，未 push、未跑 CI。
-- **Completion-acceptance and vulnerability-review follow-up on top of `bba54d8` (vague-change question tails, trailing-text boundary, and late-with-thanks replies):**
+- **Vague-change question tails, trailing-text boundary, and late-with-thanks replies:**
   - Blocker 1 (no-comma question tails): `VAGUE_CHANGE_END` now accepts question and softener tails including `對嗎`, `對不對`, `可以嗎`, `可不可以`, `行不行`, `行嗎`, `好嗎`, `好不好`, `好嘛`, `如何`, and `怎樣`, so `改晚一點可以嗎`, `改晚一點可以嗎？`, `改晚一點可不可以`, `改晚一點行嗎`, `改晚一點行不行`, `時間晚一點可以嗎`, `時間晚一點可以嗎？`, `時間晚一點行嗎`, `時間晚一點可不可以`, `改延後一點可以嗎`, `改成往後一點可以嗎`, `改晚一點好嗎`, `改晚一點好不好`, `改晚一點可以嗎謝謝`, `改晚一點好嘛`, `改晚一點對嗎`, `改晚一點對不對`, `時間晚一點如何`, and `時間晚一點怎樣` return `unclear`; the host asks for clarification, clears `pendingQuietHours`, and a later `可以` cannot write the old candidate.
   - Blocker 2 (trailing comma/space text): `VAGUE_CHANGE_END` no longer treats any following comma, space, or punctuation as a boundary. After the vague phrase, only particles, question tails, `謝謝`/`感謝` (with optional punctuation or spaces between them) may appear before the sentence end, so `時間晚一點，我晚點回你`, `時間晚一點，我再出門`, `時間晚一點，比較不塞車`, `時間早一點，比較好`, `時段晚一點，再說`, `時間晚一點 我晚點回你`, `時間晚一點！我晚點回你`, `時間晚一點。我晚點回你`, `時間晚一點了，謝謝`, `我時間晚一點再回你`, and `時間晚一點了` return `none`; ordinary chat reaches the model and leaves the pending candidate and settings untouched, while `時間晚一點，可以嗎`, `改晚一點，謝謝`, and `改成往後一點吧` still return `unclear`.
   - Blocker 3 (late-with-thanks replies): `parseQuietHoursReply` adds a narrow `早一點了`/`晚一點了` branch that only applies when trailing thanks is present or a trailing particle follows `了`, and never with a `時間`/`時段` prefix. `晚一點了，謝謝`, `晚一點了，感謝`, `晚一點了謝謝`, `晚一點了啦`, and `晚一點了吧` return `clarify`, clear `pendingQuietHours`, and a later `可以` does not write; `時間晚一點了`, `時間晚一點了，謝謝`, and bare `晚一點了` remain `unknown`.
-  - Regression cases added to the existing lists in `test/quiet-hours.test.mjs` (11 tests total) and `test/local-host.test.mjs` (53), including proposal → comma/space ordinary chat → `kind: chat`, preserved candidate and unchanged settings → later `可以` writes the preserved candidate, and proposal → late-with-thanks reply → `quiet-hours-clarify`, cleared candidate, later `可以` does not write; test count remains 253/253. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 253/253 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Completion-acceptance follow-up on top of `05c7f93` (sentence boundaries for vague-change clues):**
+- **Sentence boundaries for vague-change clues:**
   - `VAGUE_CHANGE_CLUE` now requires a sentence or punctuation boundary, optionally after particles such as `吧`, `啦`, `啊`, `喔`, `呢`, `嗎`, `好嗎`, or `好不好`, on all of its branches, including the original early/late branch. Positive vague requests such as `時間晚一點`, `時間再晚一點`, `時間晚一點點`, `改成往後一點`, `調整成延後一點`, `改延後`, `改提前`, `改得更早`, `改成更早`, `改成往後`, `改成延後`, `時間晚一點，可以嗎`, and `改成往後一點吧` still return `unclear`; ordinary chat such as `我時間晚一點再回你`, `時間晚一點再回你`, `時間晚一點了`, `時間早一點比較好`, `時段晚一點再說`, `時間晚一點下班`, `時間晚一點點下班`, `時間早一點出門`, `時段晚一點開始`, `改晚一點下班`, `改成早一點下班`, `調整晚一點開始`, `改成往後延`, `改成延後處理`, `改成提前準備`, `改得更早出門`, `改成更早出門`, `時間早一點叫我`, `時段晚一點再訂`, `改成往後延一天`, `改成晚一點見`, `時間晚一點見`, `晚一點點下班`, `改延遲交件`, `改提前下班`, `改往後坐`, `改延後付款`, `改提早出門`, and `改更早起床` returns `none` and leaves `pendingQuietHours` untouched. `parseQuietHoursReply` strips vague-reply particles without stripping `了`, so `時間晚一點了` and `晚一點了` remain `unknown` instead of clearing the candidate.
-  - Regression cases added to the existing ordinary-chat lists in `test/quiet-hours.test.mjs` (11 tests total) and `test/local-host.test.mjs` (53), covering both no-pending chat, pending-proposal chat, and a later `可以` that still writes the preserved candidate; test count remains 253/253. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 253/253 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Vulnerability-review follow-up on top of `75c0e8a` (vague change/reply variants, polite refusals, and trailing clue words):**
+- **Vague change/reply variants, polite refusals, and trailing clue words:**
   - B3: `VAGUE_CHANGE_CLUE` now accepts change verbs followed by direction words (`往後`, `延後`, `提前`, `提早`, `延遲`, with or without `一點`/`一些`), repeated degree words before bare `早`/`晚` (`改得更早`, `改成更早`), and `時間`/`時段` prefixes (`時間晚一點`, `時間再晚一點`), while ordinary phrases such as `改晚班` remain unrelated chat. `parseQuietHoursReply` checks every stripped variant, and `QUIET_REPLY_VAGUE` accepts `一點點`, repeated modifiers, optional `時間`/`時段`, and direction words at the end, so `晚一點啦`, `晚一點吧`, `晚一點啊`, `晚一點喔`, `晚一點呢`, `晚一點點`, `早一點點`, `稍微晚一點點`, `稍微再早一點`, and `晚一點啦，謝謝` clarify, clear `pendingQuietHours`, and a later `可以` does not write.
   - B2: `REPLY_REFUSAL` now covers `先不想`, `暫時不用`, `暫且不用`, `暫時不要`, `先不想要`, `暫時不想`, and `暫時不想要`; noun-first refusal branches accept `太多`, `太快`, `太大`, `太過`, `這麼多`, `那麼多`, and `太多太多`. `暫時不用了`, `暫時不用了，謝謝`, `暫且不用了`, `暫時不要了`, `先不想改`, `暫時不想改`, `先不想要`, `暫時不想要`, `這個設定不要改太多`, `這個時間不要改太多`, `安靜時段不要改太多`, `時間不要改太多`, `這個設定先不要改太多`, and `先不用了，謝謝` return `deny`, while `我不要吃這個`, `太早了，我還沒睡`, `電影有點長`, `這個不好`, `不要改天再約`, `不要改密碼`, and `不用設定鬧鐘` remain `unknown`.
   - Non-blocking B1 trailing words: `QUIET_CLUE_SELF_BOUNDARY` also accepts `謝謝你`, `感謝`, `感謝你`, and `一下下`, so `不要打擾我了謝謝你`, `不要打擾我謝謝你`, `不要打擾謝謝你`, `不要打擾我嘛謝謝你`, `不要打擾我一下謝謝你`, `不要打擾我了感謝`, `不要打擾我了感謝你`, `請勿打擾謝謝你`, `勿打擾謝謝你`, and `不要打擾我一下下` get clarification and clear the candidate.
-  - Regression cases added to the existing tests in `test/quiet-hours.test.mjs` (11 tests total) and `test/local-host.test.mjs` (53), including proposal → vague reply → `quiet-hours-clarify` → cleared candidate → later `可以` does not write, proposal → polite refusal → `quiet-hours-kept` → later `可以`/`好` do not write, and the new trailing clue phrases; test count remains 253/253. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 253/253 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Completion-acceptance follow-up on top of `3d07e65` (quiet-hours clue trailing particles and softeners):**
+- **Quiet-hours clue trailing particles and softeners:**
   - `QUIET_CLUE_SELF_BOUNDARY` now also accepts `嘛`, `囉`, `唷`, `呦`, `耶`, `欸`, `嗎`, `一下`, and `謝謝` before the sentence or punctuation boundary, so `不要打擾我嘛`, `不要吵我嘛`, `不要打擾我囉`, `不要打擾我唷`, `不要打擾我呦`, `不要打擾我耶`, `不要打擾我欸`, `不要打擾我嗎`, `不要打擾我一下`, and `不要打擾我了謝謝` (with or without trailing punctuation) get clarification and clear `pendingQuietHours`; third-person or unrelated uses (`不要打擾他`, `不要打擾她`, `不要打擾別人`, `不要打擾我朋友`, `不要打擾他了`, `請勿打擾模式怎麼關`, `勿打擾貼圖`, `勿擾模式怎麼關`, `免打擾模式怎麼關`, and `靜音模式怎麼關`) remain `none`.
-  - Regression cases added to `test/quiet-hours.test.mjs` (11 tests total) and `test/local-host.test.mjs` (53), including proposal → particle clue → `quiet-hours-clarify` → cleared candidate → later `可以` does not write; test count remains 253/253. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 253/253 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Completion-acceptance and vulnerability-review follow-up fixes on top of `5786064` (quiet-hours particle boundaries, short and polite refusals, and vague replies):**
+- **Quiet-hours particle boundaries, short and polite refusals, and vague replies:**
   - B1: `QUIET_CLUE` now allows trailing particles and question tags after all `打擾` / `吵` forms, so `不要打擾我了`, `不要打擾我啦`, `別打擾了`, `請勿打擾了`, `勿打擾了`, `不要打擾我啊`, `別打擾我喔`, `不要吵我了`, `不要吵我啦`, `別吵我了`, and `不要吵我好不好` get clarification and clear `pendingQuietHours`; third-person or unrelated uses (`不要打擾他`, `不要打擾她`, `不要打擾別人`, `不要打擾我朋友`, `不要打擾他了`, `請勿打擾模式怎麼關`, `勿打擾貼圖`, `勿擾模式怎麼關`, `免打擾模式怎麼關`, and `靜音模式怎麼關`) remain `none`.
   - B2: `REPLY_REFUSAL` adds `先不`, `暫時不`, and `暫且不`; `REPLY_TIME_OBJECT` includes `設定`, `時段設定`, `時間設定`, and `區間設定`; trailing thanks are stripped for refusals, and trailing particles are stripped one at a time. `算了啦`, `算了吧`, `算了喔`, `算了呀`, `我不要改時間，謝謝`, `這個時間不要改，謝謝`, `不改時間，謝謝`, `不要更改時間，謝謝`, `這個時間別動，謝謝`, `我不要改這個`, `這個不要改`, `這個別動`, `先別改這個`, `先不改`, `先不改時間`, `先不改了吧`, `先不調整`, `暫時不改`, `暫且不改`, `不要改設定`, `不要改這個設定`, `我不要改這個設定`, `這個設定不要改`, `設定不要改`, `安靜時段設定不要改`, and `這個設定先不改` return `deny`; `我不要吃這個`, `太早了，我還沒睡`, `電影有點長`, `這個不好`, `不要改天再約`, `不要改密碼`, and `不用設定鬧鐘` remain `unknown`.
   - B3: `VAGUE_CHANGE_CLUE` accepts modifiers such as `再`, `得`, `往後`, `延後`, `提前`, and `提早`, so `改成再晚一點`, `改再晚一點`, `調整成再早一點`, and `改得晚一點` clarify; when a pending proposal is answered with `晚一點`, `再晚一點`, `早一點`, `往後一點`, `延後一點`, or `提前一點`, `parseQuietHoursReply` returns `clarify`, the host clears `pendingQuietHours`, and the companion asks for the three fixed patterns instead of keeping the old proposal.
-  - Regression tests updated in `test/quiet-hours.test.mjs` (11 tests total), `test/local-host.test.mjs` (53), and `test/life.test.mjs` (31); docs updated in README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, `docs/host/state-contract.md`, `docs/persona/README.md`, `docs/write/platform-writes.md`, `SECURITY.md`, and `CHANGELOG.md`; test counts remain 253/253. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 253/253 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Vulnerability-review fixes on top of `d80795a` (B1–B4 quiet-hours clues, short refusals, day-shift/vague clues, and cross-midnight wake counts):**
+- **Quiet-hours clues, short refusals, day-shift/vague clues, and cross-midnight wake counts:**
   - B1: `QUIET_CLUE` now treats polite or standalone do-not-disturb phrases such as `請勿打擾`, `請勿打擾我`, `勿打擾`, `勿打擾我`, `不要打擾`, `別打擾`, `晚上不要打擾`, and `夜間不要打擾` as quiet-hours clues, while ordinary chat such as `不要打擾他`, `不要打擾她`, and `不要打擾別人` remains `none`. With a pending proposal these phrases get clarification and clear `pendingQuietHours`, so a later `可以` cannot write the old proposal.
   - B2: `QUIET_REPLY_DENY` now recognizes optional-subject + refusal + change verb + optional time object, bare refusals, and time-object-first refusals, covering `不改`, `先別改`, `先不用`, `不改時間`, `不要改動`, `不要更改`, `不要修改`, `不要變更`, `我不要改時間`, `我不想改時間`, `這個時間不要改`, `這個時段不要調整`, `這個時間別動`, `算了`, `先不用了`, and `太早了呢`. `parseQuietHoursReply` checks the original and stripped strings around trailing particles, so `算了` and `太早了呢` are recognized; `我不要吃這個` and `太早了，我還沒睡` remain `unknown`.
   - B3: the strict `FIXED_*` patterns still use only `PERIOD_SOURCE`; clue-only `CLUE_PERIOD_SOURCE` (早上／上午／凌晨／中午／下午／傍晚／晚上／半夜／夜間／夜晚), optional day-shift words (隔天／次日／明天／隔日／後天／翌日), and `VAGUE_CHANGE_CLUE` (改成／改到／調整成…＋早一點／晚一點／早點／晚點／晚些／早一些) only trigger `unclear`/clarification and never propose or write. `安靜時段改成 23:00 到 07:00` still parses as `clear`, while `安靜時段改成晚上11點到隔天早上7點` remains `unclear`.
   - B4: per-window wake counts are now summed across all `wakeLog` date buckets for the same `windowKey` via `#wakesInWindow`; `#recordWake` stores the window count under the window's start-date bucket (`windowKey.slice(0, 10)`) and removes duplicate copies from other buckets, while the daily total still counts by calendar day. `wake()` and the post-wake `nextWakeAt` check use the same accumulated count. Because `d80795a` already checks per-window and daily caps before rescheduling, the full cross-midnight flow skips at 00:30 (`skipped-window`) instead of scheduling 00:31; a restored/evaluated plan at 00:31 returns `window-limit`, and the window total remains 1.
   - Non-blocking review: confirmed the pre-reschedule cap check is already fixed in `d80795a` with regressions; the documented tradeoff that quiet end with no existing plan follows the normal flow (including `skipChance`) is kept; short comments such as `有點長`, `很晚`, `很長`, and `很短` still stay as safe refusals; `別打擾我，我在忙` still counts as a clue because of its comma boundary, while `不要打擾他`／`她`／`別人` are excluded.
-  - Regression tests added in `test/quiet-hours.test.mjs` (11 tests total), `test/local-host.test.mjs` (53), and `test/life.test.mjs` (31), including pending → clue/refusal → cleared → a later `可以` does not write, clue-only sentences, and cross-midnight wake counting. Docs updated in README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, `docs/host/state-contract.md`, `docs/persona/README.md`, `docs/write/platform-writes.md`, `SECURITY.md`, and `CHANGELOG.md`; test counts now read 253/253. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 253/253 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Completion-acceptance recheck fixes on top of `db6278a` (quiet-start skipChance and short time-setting refusals):**
+- **Quiet-start skipChance and short time-setting refusals:**
   - Blocker 1: when quiet hours start a wake window and no wake plan exists yet, `LifeLoop` leaves the window without a plan so the normal plan creation at quiet end still rolls `skipChance` before picking a time. A quiet-interrupted plan that already exists still reschedules, but `#scheduleWakeAfterQuiet` now checks `maxWakesPerWindow` and `maxWakesPerDay` before picking and marks the window skipped when a cap is already reached, instead of returning `scheduled` for a wake that cannot happen. Core and host regressions cover a 19:00–22:00 window with quiet hours 19:00–20:30 and `skipChance: 0.2`: `random() = 0.1` returns `skipped-window` at quiet end and never wakes, `random() = 0.9` schedules a future time and wakes once, and a window that already used its wake cap is skipped after quiet hours end.
   - Blocker 2: `parseQuietHoursReply` now strips repeated trailing particles and `QUIET_REPLY_DENY` recognizes short refusals such as `不要改了吧`, `先不要改了吧`, `不要改時間了吧`, `不要改這個`, `不要改它`, and `不要這個`, clearing `pendingQuietHours` so a later `可以` cannot write. `我不要吃這個` and `太早了，我還沒睡` remain normal chat (`unknown`).
-  - Docs updated in README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, `docs/host/state-contract.md`, `docs/persona/README.md`, `docs/write/platform-writes.md`, `SECURITY.md`, and `CHANGELOG.md`; test counts now read 248/248 (`test/quiet-hours.test.mjs` 9, `test/local-host.test.mjs` 52, `test/life.test.mjs` 29). Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 248/248 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Completion-acceptance recheck fixes on top of `bba2012` (reschedulable quiet-interrupted wake plans and time-setting refusals):**
+- **Reschedulable quiet-interrupted wake plans and time-setting refusals:**
   - Blocker 1: a wake plan interrupted by quiet hours is no longer marked permanently `skipped`. `LifeLoop` now marks it with `reschedule: true` (persisted and validated in `wakePlans` snapshots/restores); after quiet hours end, it picks a strictly future time in the remaining part of the same window, returns `scheduled` without waking immediately, and skips the window only when no usable time remains. Core and host regressions cover the 19:00–22:00 window with quiet hours 19:45–20:30 and a 19:30 plan: 19:50 returns `quiet-hours`, 20:31 reschedules to 20:45 without waking, and 20:45 wakes once; a window with no remaining usable time is skipped.
   - Blocker 2: `QUIET_REPLY_DENY` now treats time-setting refusals such as `不要改時間`, `不要調整時間`, `不要換時間`, `先不要改時間`, `時間不要改`, `時段不要調整`, `安靜時段不要改`, and `安靜時段先不要改` as `deny`, clearing `pendingQuietHours` so a later `可以` cannot write; `我不要吃這個` and `太早了，我還沒睡` remain normal chat (`unknown`).
-  - Docs updated in README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, `docs/host/state-contract.md`, `docs/persona/README.md`, `docs/write/platform-writes.md`, `SECURITY.md`, and `CHANGELOG.md`; test counts remain 246/246 (`test/quiet-hours.test.mjs` 9, `test/local-host.test.mjs` 51, `test/life.test.mjs` 28). Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 246/246 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Completion-acceptance fixes on top of `ed1a664` (ordinary chat clues, deep-night wake plan, natural refusals):**
+- **Ordinary chat clues, deep-night wake plan, and natural refusals:**
   - Blocker 1: narrowed `QUIET_CLUE` and the time clues in `src/quiet-hours.mjs` so everyday `一點`, `三點`, `第3點`, a bare `1:20`, `安靜`, `深夜`, `靜音`, `別吵`, and `不打擾` no longer trigger a quiet-hours clarification. Only strong quiet-hours phrases, explicit time ranges (`X點到Y點`, `8:00到10:00`), or a change verb plus a time count as clues. Messages such as `我今天有一點累`, `我想吃一點東西`, `我晚一點再回你`, `我有三點建議`, `第3點很重要`, `比分1:20`, `圖書館很安靜`, `深夜食堂很好看`, `手機靜音了`, `別吵醒他`, and `不打擾你了` now return `{ status: 'none' }`, reach the model as normal chat, and neither create nor clear a pending candidate.
   - Blocker 2: added `LifeSchedule.isQuietTime()` and `LifeSchedule.windowKey(date, { ignoreQuietHours: true })`. `LifeLoop.wake()` now invalidates a wake plan interrupted by quiet hours (marking it skipped) and checks plans whose time falls inside or overlaps quiet hours before waking, so a window interrupted mid-way does not catch up at the instant quiet hours end. Core and host regressions cover the 19:00–22:00 window with quiet hours 19:45–20:30, a 19:30 plan, a 19:50 quiet check, and 20:31 not returning `woke: true`.
   - Blocker 3: `parseQuietHoursReply` now recognizes natural short whole-sentence refusals such as `太早了，不要`, `先不要，謝謝`, `不要改太多`, `不要改太快`, `太早了`, and `不用，謝謝` as `deny`, while unrelated chat such as `我不要吃這個` stays `unknown` and keeps the candidate. Host regressions cover proposal → refusal → `pendingQuietHours` null → a later `可以` does not write.
-  - Docs updated in README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, `docs/host/state-contract.md`, `docs/persona/README.md`, `docs/write/platform-writes.md`, `SECURITY.md`, and `CHANGELOG.md`; test counts now read 246/246 (`test/quiet-hours.test.mjs` 9, `test/local-host.test.mjs` 51, `test/life.test.mjs` 28). CI notes now record that remote `review/installer` HEAD is `55f12c7`, while `ed1a664` and this round's fixes are local and not pushed with no CI run. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 246/246 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Quiet hours fixed three patterns and deep-night priority (on top of `bb631eb`):**
+- **Quiet hours fixed three patterns and deep-night priority:**
   - `src/quiet-hours.mjs` was rewritten as a strict whole-message parser that accepts only the three fixed patterns `安靜時段改成 <time> 到 <time>`, `以後<time>後不要吵我`, and `深夜不要打擾我，<time> 到 <time>` (leading/trailing whitespace and trailing punctuation allowed; 24-hour `HH:MM` or 上午/下午/晚上 plus point hours such as `晚上十一點`, `晚上11點`, and `上午七點半`). Pattern 2 has one time and changes only the start while keeping the current end; patterns 1 and 3 are full ranges, and pattern 3 puts the comma and `深夜不要打擾我` first. The accumulated negation, whitelist, 24-character window, A-not-A, preposition/date-word rules, request-level refusals, and `possible-negation` safety net were removed.
   - Anything that does not match is not a change request: quiet-hours or time talk (including negation, vague wording, multiple ranges, extra content, or unrelated schedules) returns `{ status: 'unclear', reason: 'not-fixed-phrase' }` and the host asks for clarification with all three pattern examples, proposes nothing, writes nothing, and clears any old proposal; completely unrelated chat returns `none`, gets a normal reply, and keeps `pendingQuietHours`. A matching request still creates a candidate first and writes only after the user agrees with a short whole-sentence reply; refusal keeps the old value and clears the candidate.
   - Deep-night priority is enforced in `src/life.mjs`: `LifeSchedule` accepts the user's quiet hours, clips overlapping wake windows to the remaining part, returns `quiet-hours` without a window key when the wake time falls inside quiet hours, and cancels a window fully covered by quiet hours (no postponement or make-up wake). `LifeLoop` passes the resolved quiet hours to the schedule and wake policy, and after deep night ends there is no immediate proactive contact while cooldowns and daily caps still count as usual. `src/local-host.mjs` passes the shared quiet-hours setting and keeps the existing sleep, diary, and appointment behavior.
-  - Tests rewritten for the new contract: `test/quiet-hours.test.mjs` (9 tests: the three patterns, 24-hour and point-hour formats, single-sided pattern 2, empty-range rejection, clarification with examples, unrelated chat, and short-reply agreement/refusal), `test/local-host.test.mjs` (49 tests: proposal and agreement write, persistence and clearing, unrelated chat keeps the candidate, non-pattern clarification clears and does not write, same start/end rejection, host deep-night clipping/cancellation/no make-up), and `test/life.test.mjs` (27 tests, including core clipping, full cancellation, split windows, cross-midnight ranges, and no immediate proactive contact). Docs updated in README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, `docs/host/state-contract.md`, `docs/persona/README.md`, `docs/write/platform-writes.md`, and `SECURITY.md`; test counts now read 243/243. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 243/243 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Follow-up review fixes on top of `b6bd299` (time-range-only refusals, no-comma refusal scope, prepositions and date words, reminder compounds, and a negation safety net):**
+- **Time-range-only refusals, no-comma refusal scope, prepositions and date words, reminder compounds, and a negation safety net:**
   - Completion-acceptance blocker 1: refusals that only reject a time range or use a demonstrative time word now return `deny` and clear any pending proposal: `不要8:00到10:00，太早了`, `不要8:00到10:00`, `不要23:00到8:00，太晚了`, `不要這個時間`, `不要這時間`, `不要這個時段`, `不要這個區間`, `不要，8:00到10:00`, `不好，8:00到10:00`, and `不要8:00到10:00太早了`; `parseQuietHoursReply` also reports `deny`, and a later `可以` cannot write the rejected range.
   - Completion-acceptance blocker 2: a refusal only governs the first action after it in the same clause, so an unrelated leading negation without a comma no longer blocks a valid change: `不要改投影片安靜時段改成23:00到8:00`, `不要設定鬧鐘安靜時段改成23:00到8:00`, `不要調整開會時間安靜時段改成23:00到8:00`, and `安靜時段不要設定鬧鐘改成8:00到10:00` return `clear` with the expected interval.
   - Vulnerability-review blocker 1: prepositions and date words between the change verb and the time now count as targeting the quiet setting, so `安靜時段不要改在8:00到10:00`, `不要把安靜時段改在8:00到10:00`, `不要幫我把安靜時段改在8:00到10:00`, `不要把時間改在8:00到10:00`, `不要改成從8:00到10:00`, `不要改成今天8:00到10:00` (also `今晚`, `明晚`, `後天`), `不要調整在8:00到10:00`, `不要改至8:00到10:00`, and `不要改於8:00到10:00` return `deny`; the positive forms `改成從8:00到10:00`, `改成今天8:00到10:00`, `調整在8:00到10:00`, `改至8:00到10:00`, and `改於8:00到10:00` propose the interval.
   - Vulnerability-review non-blocking 2 and 3: additional refusal phrases (`不考慮`, `不願`, `不準備`, `沒計畫`, `沒計劃`, `沒有計畫` and simplified variants) return `deny`, while positive reminders and compounds (`別忘了`, `別忘記`, `不要忘記`, `不要忘了`, `別的事情`) and adverb-separated bare `不` (`不馬上改成`, `不直接改成`, `不先改成`, `不立刻改成`) are classified correctly.
   - Negation safety net: if a message would otherwise be a `clear` quiet-hours proposal but still contains unexplained negation after removing known positive phrases, A-not-A questions, and refusals that clearly govern an unrelated action, it returns `{ status: 'unclear', reason: 'possible-negation' }` and asks for clarification instead of proposing or writing anything. Unknown forms such as `安靜時段莫要改成23:00到8:00`, `安靜時段甭改成23:00到8:00`, `安靜時段未打算改成23:00到8:00`, and `不然安靜時段莫要改成23:00到8:00` are covered; existing positive phrases (`不然`, `不如`, `不過`, `不知道`, `不好意思`, `別忘了`, `要不要`, `能不能`) remain proposals.
-  - Regression tests: `test/quiet-hours.test.mjs` now has 34 tests and `test/local-host.test.mjs` 70 tests; README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, and `docs/host/state-contract.md` describe the new refusal and safety-net behavior, and README/INSTALL test counts now read 287/287. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 287/287 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Follow-up review fixes on top of `c3a2ac1` (clause-scoped refusal action targeting, positive 不 phrases, explicit refusal verbs, and unbounded reasons):**
+- **Clause-scoped refusal action targeting, positive 不 phrases, explicit refusal verbs, and unbounded reasons:**
   - Quiet-hours refusal detection now uses one clause-level rule: a refusal expression must actually govern a change action that targets the quiet setting or the time range. The fixed `24`-character window and the generic single-character `不` negation were removed, so long reasons such as `安靜時段不要因為明天早上要開會而且下午還有很多其他事情要處理就把它改成8:00到10:00` still return `deny` at any filler length.
   - Positive suggestions containing `不` are no longer misread as refusals: `不然安靜時段改成23:00到8:00`, `不然改成23:00到8:00`, `不如把安靜時段改成23:00到8:00`, `不過安靜時段改成23:00到8:00好了`, `不知道安靜時段改成23:00到8:00好不好`, `不確定安靜時段改成23:00到8:00可不可以`, `不介意的話安靜時段改成23:00到8:00`, `不好意思安靜時段改成23:00到8:00`, `如果不會太麻煩安靜時段改成23:00到8:00`, and `安靜時段不是改成23:00到8:00嗎` propose the interval.
   - Explicit refusal verbs and `沒` phrases now return `deny` and clear a pending proposal: `我沒有打算把安靜時段改成23:00到8:00`, `我沒有想要把安靜時段改成23:00到8:00`, `我沒想要把安靜時段改成23:00到8:00`, `我沒想把安靜時段改成23:00到8:00`, `我沒同意把安靜時段改成23:00到8:00`, `我還沒同意把安靜時段改成23:00到8:00`, `我拒絕把安靜時段改成23:00到8:00`, `我反對把安靜時段改成23:00到8:00`, and `我無意把安靜時段改成23:00到8:00`.
   - A-not-A questions are excluded generically by checking for a matching character on both sides of `不`, so `該不該`, `應不應該`, `想不想`, `改不改`, and `願不願意` questions propose or ask instead of refusing.
   - Unrelated negated actions inside a quiet-hours clause no longer block a valid change (`安靜時段不要設定鬧鐘，改成8:00到10:00` returns `clear`), while trailing refusals with an object (`安靜時段8:00到10:00不要改時間`, `安靜時段改成8:00到10:00不要改太多`) return `deny` and unrelated trailing instructions still clear.
-  - Table-driven regression tests cover all reported sentences plus host tests for explicit refusals, long-reason refusals with a later agreement, object trailing refusals, positive `不` phrases, and unrelated negated actions; README and INSTALL test counts now read 279/279. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 279/279 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Follow-up review fixes on top of `a720fbd` (bounded clause-scoped refusals, natural refusals, trailing refusals, and pure-change alternatives):**
+- **Bounded clause-scoped refusals, natural refusals, trailing refusals, and pure-change alternatives:**
   - Negated quiet-hours changes no longer rely on a closed list of words between the negation and the verb. Within a clause that references the quiet setting, any negation before the time range (or with no range) whose bounded window (`24` characters) contains a change action (`改`, `設`, `調`, `換`, `碰`, `動`, `動到`, and their compounds) or a time range returns `deny`. This covers `安靜時段不要直接改成8:00到10:00`, `安靜時段不要重新設定成8:00到10:00`, `不要把安靜時段重新設定成8:00到10:00`, `安靜時段不要重設成8:00到10:00`, `安靜時段不要重新調整成8:00到10:00`, `不要再次設定安靜時段成8:00到10:00`, `安靜時段不要馬上改成8:00到10:00`, `不要立刻改成8:00到10:00`, `不要只改成8:00到10:00`, `不要也改成8:00到10:00`, `不要一起改成8:00到10:00`, `不要順便改成8:00到10:00`, `不要切換成8:00到10:00`, `不要碰8:00到10:00`, `安靜時段別動8:00到10:00`, `安靜時段不要動到23:00到8:00`, `不要亂改安靜時段到23:00到8:00`, `不要真的把安靜時段改成23:00到8:00`, `不要現在把安靜時段改成23:00到8:00`, `不要隨便改安靜時段到23:00到8:00`, `不要一下子就把安靜時段改成23:00到8:00`, `我不要幫你把安靜時段改成23:00到8:00`, and the no-time `不要亂改安靜時段`.
   - Natural refusals without a quiet-hours reference now return `deny` and clear a pending proposal instead of being ignored: `不要把時間改到23:00到8:00`, `不要改成23:00到8:00`, `不要把時間改成23:00到8:00`, `不要幫我把它改成23:00到8:00`, `不想改成23:00到8:00`, `不要調整成23:00到8:00`, and `先不要改成23:00到8:00`. `parseQuietHoursReply` also reports `deny` for these sentences.
   - A-not-A questions are no longer misread as negations: negative lookbehinds exclude `要不要`, `能不能`, `可不可以`, `需不需要`, `好不好`, `行不行`, `是不是`, and `用不用`; `要不要` and `可不可以` are also accepted as pure-change prefixes, so `安靜時段要不要改成23:00到07:30？`, `要不要把安靜時段改成23:00到07:30？`, `能不能把安靜時段改成23:00到07:30？`, `可不可以把安靜時段改成23:00到07:30？`, `需不需要把安靜時段改成23:00到07:30？`, `要不要改成8:00到10:00`, and `可不可以改成8:00到10:00` propose the interval instead of refusing.
@@ -150,21 +191,18 @@
   - Negations after the time range only count when they are bare trailing refusals; unrelated trailing instructions without a comma no longer cancel a change, so `安靜時段改成23:00到8:00不要設定鬧鐘` and `安靜時段改成23:00到8:00不改其他設定` return `clear`.
   - Pure-change alternative ranges now ask for clarification instead of returning `none`: `改成晚上11點到隔天8點或10點到隔天6點`, `我想改成8:00到10:00或11:00到12:00`, `可以改成8:00到10:00還是9:00到11:00嗎`, and `把時間改成8:00到10:00或11:00到12:00` return `{ status: 'unclear', reason: 'ambiguous-range' }`; unrelated alternatives such as `8:00到10:00要開會或11:00到12:00要出門` still return `none`.
   - Pure-change phrasing also accepts sentence-final checks and day prefixes: `改成8:00到10:00好不好`, `改成8:00到10:00行不行`, and `明天要改8:00到10:00`.
-  - Table-driven regression tests cover every reported sentence, plus host tests for natural refusals after a proposal, A-not-A questions, trailing refusals, trailing unrelated negations, and pure-change alternative ranges; README and INSTALL test counts now read 279/279. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 279/279 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Follow-up review fixes on top of `5c2a5cb` (clause-scoped quiet-hours refusals, unrelated clauses, and natural phrasing):**
+- **Clause-scoped quiet-hours refusals, unrelated clauses, and natural phrasing:**
   - Refusal and negated-change detection is now clause-based: only a clause that contains a quiet-hours reference or is a pure change command can refuse a change, and the negation pattern accepts common particles, causatives, and passives (`讓`, `幫我`, `給我`, `被`, `把`, `將`, `再`) as well as additional verbs (`修改`, `更改`, `變更`, `更動`, `變動`, `改動`, `改掉`, and their `成`／`為` forms) and negations (`不可以`, `不能`, `請勿`, `不打算`, `沒要`, and similar). `不要讓安靜時段改到23:00到8:00`, `別讓安靜時段改成23:00到8:00`, `不要幫我把安靜時段改成23:00到8:00`, `不用幫我改安靜時段23:00到8:00`, `安靜時段不要被改成23:00到8:00`, `我不想讓安靜時段改成23:00到8:00`, `安靜時段不要修改成8:00到10:00`, `安靜時段不要更改成8:00到10:00`, `安靜時段不要變更成8:00到10:00`, `安靜時段不要更動成8:00到10:00`, `安靜時段不要改動成8:00到10:00`, `安靜時段不改成8:00到10:00`, `不要把安靜時段修改成8:00到10:00`, `安靜時段不可以改成8:00到10:00`, `請勿把安靜時段改成8:00到10:00`, and the no-time `安靜時段不要修改` all return `deny` and never propose the rejected range.
   - Negations in unrelated clauses no longer cancel a quiet-hours change: `不要設定鬧鐘，安靜時段改成23:00到8:00`, `不要改投影片，安靜時段改成23:00到8:00`, `不要調整開會時間，安靜時段改成23:00到8:00`, `安靜時段改成23:00到07:30，不要設定鬧鐘`, `安靜時段改成23:00到07:30，不要改其他東西`, and the trailing-clause single-time update `安靜時段改到23:00，不要調整其他設定` return `clear`.
   - Pure change commands accept natural prefixes and sentence-final particles (`改成8:00到10:00吧`, `我想改成晚上11點到隔天8點`, `我要改成晚上11點到隔天8點`, `可以改成晚上11點到隔天8點嗎`, `把時間改成8:00到10:00`, `修改成8:00到10:00`, `更改成8:00到10:00`), while activity descriptions such as `明天8:00到10:00要調整投影片`, `要設定投影機`, and `設定鬧鐘8:00到10:00` still return `none`.
   - Alternative-range clarification is triggered only when at least one adjacent pair has quiet or pure-change intent, or the whole sentence has quiet intent; unrelated alternatives such as `8:00到10:00要開會或11:00到12:00要出門` (also with `哪個比較好？`) return `none` and preserve any pending proposal.
-  - Regression tests cover all reported cases; README and INSTALL test counts now read 279/279. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 279/279 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
-- **Follow-up review fixes on top of `4ddd0e8` (quiet-hours refusals, pending safety, clause pairing):**
+- **Quiet-hours refusals, pending safety, and clause pairing:**
   - `parseQuietHoursRequest` now recognizes explicit refusals and negated changes before token parsing (`安靜時段不要改`, `安靜時段先不要改`, `安靜時段不要調整`, `維持原本`, `維持原本就好`, `先不要改`, `不要調整`, `安靜時段不要改成8:00到10:00`, `不要把安靜時段改成8:00到10:00`, `不要設定安靜時段8:00到10:00`, `我不想把安靜時段改成8:00到10:00`, and `明天8:00到10:00要開會，安靜時段先不要改`) and returns `deny`; `parseQuietHoursReply` also recognizes `先不要改`, `不要調整`, and `維持現狀`.
   - An unclear or ambiguous quiet-hours request now clears `pendingQuietHours` after asking for clarification, so a later short reply such as `可以`, `好`, or `嗯` cannot agree to an old proposal; only a message unrelated to quiet hours keeps the pending proposal. Refusals also clear it.
   - Pure change commands are accepted only when the clause is structurally just a change command plus the range (for example `改成8:00到10:00` or `請幫我改成8:00到10:00`). Activity descriptions that merely contain a change verb (`明天8:00到10:00要調整投影片`, `要設定投影機`, `要設定電腦`, `要調整簡報`) return `none` and neither create nor replace a proposal.
   - Time ranges are paired only inside one clause and only when the text between the two tokens is a range connector (`到`, `至`, `~`, `-`, and similar). `明天8:00到10:00要開會，安靜時段改到23:00` (also with `；`, `調整到`, or `設到`) no longer forms a false 10:00–23:00 interval; the quiet clause's single time uses the single-time rule and asks for direction clarification when unclear, while `明天8:00到10:00要開會，安靜時段改到23:00到隔天8:00` still proposes 23:00–08:00 and `安靜時段23:00後不要吵` / `23:00前不要吵` update one side.
-  - Docs and tests updated: README (Chinese and English), `INSTALL-ME-FIRST_zh-TW.md`, and `docs/host/state-contract.md` describe refusal and unclear-request behavior; regression tests cover all reported cases. Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with 279/279 tests, secret scan 0 findings, and `local-host --check` / `--smoke` pass locally; committed locally on `review/installer`, not pushed, no CI run.
 
-- **Follow-up review fixes on top of `50207bd` (quiet-hours scoping, parallel ranges, DST gaps):**
+- **Quiet-hours scoping, parallel ranges, and DST gaps:**
   - `parseQuietHoursRequest` now scopes quiet intent to the clause that contains
     the range. Unrelated schedules such as `明天8:00到10:00要調整開會時間` and
     `設定鬧鐘8:00到10:00` return `none`; a change word alone counts only for a
@@ -192,13 +230,8 @@
   - Docs/UI alignment: the installer Q&A notice and its `INSTALL-ME-FIRST_zh-TW.md`
     sample now mention automatic platform posting as a proactive action; the
     English README proactive-message paragraph matches the Chinese text; and
-    the README and INSTALL test counts now read 279/279.
-  - Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with
-    279/279 tests, secret scan with 0 findings, and `local-host --check` /
-    `--smoke` pass locally. Committed locally on `review/installer`, not
-    pushed, so no CI run has been made for this fix set.
 
-- **Vulnerability-review fixes on top of `31c7b97` (quiet hours and DST):**
+- **Quiet hours and DST fixes:**
   - Blocking 1: pending quiet-hours proposals can no longer be accepted,
     refused, or cleared by unrelated chat. `parseQuietHoursReply` is now
     whole-sentence anchored and only accepts short replies with optional
@@ -231,12 +264,8 @@
     (`post`, `reply`, `like`, `postWithUrl`, `replyWithUrl`, defaults
     $0.015 / $0.015 / $0.015 / $0.200 / $0.200, each 0.001–1000 USD) to match
     the English section.
-  - Verification: `SHA256SUMS` regenerated (69 files), `npm run check` with
-    279/279 tests, secret scan with 0 findings, and `local-host --check` /
-    `--smoke` pass locally. Committed locally on `review/installer`, not
-    pushed, so no CI run has been made for this fix set.
 
-- **Pre-acceptance adjustment: user-configurable quiet hours and automatic time zone:**
+- **User-configurable quiet hours and automatic time zone:**
   - Quiet hours are now a user setting instead of a hard-coded constant. The
     default stays 22:30–07:30 and may cross midnight. The installer Q&A
     (`scripts/first-run.mjs`), chat, and the settings page write the same
@@ -270,33 +299,8 @@
     bilingual. `INSTALL-ME-FIRST_zh-TW.md`, `docs/persona/README.md`,
     `docs/host/state-contract.md`, `docs/write/platform-writes.md`, and
     `SECURITY.md` were updated to match.
-  - Verification: `SHA256SUMS` regenerated (69 files), `npm run check`,
-    secret scan with 0 findings, `local-host --check` / `--smoke`, and
-    279/279 tests pass locally. This adjustment is committed locally on
-    `review/installer` and not pushed, so no CI run has been made for it; all
-    other values remain as declared in `55f12c7`.
 
-- **Stage-2 push and three-platform CI (ea7bd98):**
-  - The pushed `review/installer` HEAD for this stage is `ea7bd98`; CI run
-    52080697775 passed all three jobs (Ubuntu, Windows, and macOS; overall
-    conclusion success). `cf26c17` was delivered as `c3a34ea` (content
-    identical), and `ea7bd98` adds only the Windows test-mode guard.
-  - CI run 52079693668 on `c3a34ea` (content identical to `cf26c17`) passed
-    Ubuntu and macOS but failed Windows because two POSIX file-mode
-    assertions in `test/local-host.test.mjs` (`statSync(envPath).mode &
-    0o777 === 0o600`, around the settings and batch `.env` tests) returned
-    `0o666` on Windows. `ea7bd98` guards both with `process.platform !==
-    'win32'`, matching existing guards in the same test file; all other
-    `test/` mode assertions were already guarded. No product behavior
-    changed; tests remain 217/217.
-  - Docs record the current pushed HEAD `ea7bd98` and run 52080697775, the
-    Windows-only failure and its fix, and keep the earlier `7d64260` run
-    51999821836 as previous-stage history. `SHA256SUMS` was regenerated;
-    local `npm run check`, secret scan, and `local-host --check` / `--smoke`
-    pass. Native Windows/macOS double-click and Gatekeeper verification
-    remain outstanding. This documentation update is local and not pushed.
-
-- **Seventh review fixes (Z1 prefix TLDs, long domains, supplemental TLDs, docs):**
+- **Z1 prefix TLDs, long domains, supplemental TLDs, and docs:**
   - Z1: X URL-cost detection now checks every dot-separated prefix, so a
     valid TLD is not hidden by a trailing non-TLD label:
     `example.com.zzzz`, `example.com。zzzz`, `sub.example.com.zzzz`, and
@@ -324,14 +328,8 @@
     13,954-shape differential sweep found no twitter-text-true /
     `xTextContainsUrl`-false misses, with the remaining differences being
     conservative overcounts.
-  - Verification: integrity, secret scan with 0 findings, 217/217 tests,
-    and `local-host --check` / `--smoke`; still mock-only for real
-    credentials and OAuth, manual browser notifications, and native
-    Windows/macOS hosts. Initially not pushed; the stage was later pushed as
-    `c3a34ea` (content identical) and `ea7bd98` — see the stage-2 push/CI
-    entry above.
 
-- **Sixth review fixes (Z1 IDN edge punctuation, xn-- TLDs, docs):**
+- **Z1 IDN edge punctuation, xn-- TLDs, and docs:**
   - Z1: each candidate label is checked both raw and with edge `_`, `-`,
     combining marks, whitespace, and punctuation trimmed before IDNA;
     fullwidth dots and trailing punctuation are handled, and IDN TLDs with
@@ -348,12 +346,8 @@
   - Docs: README and persona README Chinese capacity wording now also notes
     that a repeatedly failing persistence callback can leave the map above 32
     keys; URL-cost docs describe label edge trimming and `xn--` handling.
-  - Verification: integrity, secret scan with 0 findings, 216/216 tests at that commit, and
-    `local-host --check` / `--smoke`; still mock-only for real credentials and
-    OAuth, manual browser notifications, and native Windows/macOS hosts.
-    Not pushed.
 
-- **Fifth review fixes (Z1 combining-mark residual, capacity docs):**
+- **Z1 combining-mark residual and capacity docs:**
   - Z1: X URL-cost labels now include Unicode combining marks (`\p{M}`),
     underscores, and edge hyphens, and the conservative fallback also
     recognizes non-ASCII marks after a dot or fullwidth dot. NFD forms such as
@@ -368,12 +362,8 @@
     document that a repeatedly failing persistence callback keeps those
     sessions protected and can leave the map above 32 keys indefinitely
     (intentional tradeoff to avoid losing a single-use refresh token).
-  - Verification: integrity, secret scan with 0 findings, 215/215 tests at that commit, and
-    `local-host --check` / `--smoke`; still mock-only for real credentials and
-    OAuth, manual browser notifications, and native Windows/macOS hosts.
-    Not pushed.
 
-- **Fourth review fixes (Z1 IDN blocking, L4/L2 residuals, docs consistency):**
+- **Z1 IDN blocking, L4/L2 residuals, and docs consistency:**
   - Z1: X URL-cost detection now normalizes candidate domains with IDNA
     (`url.domainToASCII`) before checking the embedded IANA TLD list and
     accepts Unicode labels and fullwidth dots, so `example.公司`,
@@ -412,17 +402,12 @@
     reservation without charging the day for host pre-dispatch refusals;
     `FileQuotaStore` documentation is aligned.
   - Upgrade note: `bdd123b` used the old X OAuth fingerprint (`x` plus the
-    refresh token) and was never pushed; a local test state from that build
-    resets that day's X OAuth spend once when first loaded by the current
-    `x-oauth-quota` + client id fingerprint. Documented in README, SECURITY,
-    state-contract, platform-writes, and persona README.
-  - Regression tests added; local Linux sandbox verification passes
-    integrity, secret scan with 0 findings, 214/214 tests at that commit, and
-    `local-host --check` / `--smoke`. Not verified with real credentials or
-    OAuth, manual browser notifications, or native Windows/macOS hosts.
-    Not pushed.
+    refresh token); a local test state from that build resets that day's X
+    OAuth spend once when first loaded by the current `x-oauth-quota` + client
+    id fingerprint. Documented in README, SECURITY, state-contract,
+    platform-writes, and persona README.
 
-- **Third independent vulnerability review fixes (Z1–Z3 blocking, L1–L6 non-blocking):**
+- **Z1–Z3 blocking and L1–L6 non-blocking fixes:**
   - Z1: X URL-cost detection now uses the complete embedded IANA TLD list
     (1435 entries in `src/x-url-tlds.mjs`, snapshot 2026-12-26, no runtime
     network request), so `example.zip`, `example.mov`, and
@@ -469,13 +454,8 @@
   - L6: `#tryWake` rechecks sleep after `model.generate` resolves (success
     and failure paths) before recording messages/diary or counting wakes.
     Test added.
-  - Regression tests were added for Z1–Z3 and L1–L6; local Linux sandbox
-    verification passes integrity, secret scan with 0 findings, 208/208
-    tests at that commit, and `local-host --check` / `--smoke`. Not verified with real
-    platform credentials or OAuth flows, manual browser notifications,
-    or native Windows/macOS hosts. Not pushed.
 
-- **Second-round review follow-up summary (R1–R3):**
+- **Second-round follow-up summary:**
   - R1 extended X URL-cost detection from `http(s)://`/`www.` to
     conservative bare domains; R2 added per-request/post-await sleep
     checks across platform fetch loops and `WriteService` dispatch
@@ -484,7 +464,7 @@
   - These follow-ups are summarized here so the earlier review notes do
     not point to missing sections.
 
-- **Stage-2 independent review fixes (vulnerability + completion review):**
+- **Stage-2 vulnerability and completion fixes:**
   - B1: X OAuth refresh now posts to `https://api.x.com/2/oauth2/token`,
     uses a per-credential single-flight promise, keeps a rotated single-use
     `refresh_token` in memory, and hands it to the host callback; the
@@ -555,12 +535,6 @@
     official Google/X/Meta hosts, `target="_blank"` with
     `rel="noopener noreferrer"`); the supply-chain allowlist test was
     updated accordingly.
-  - Regression tests were added for B1–B4, V1–V8, N5/N6/N7, and the
-    official links; local Linux sandbox verification passes integrity,
-    secret scan with 0 findings, 198/198 tests, and `local-host --check` /
-    `--smoke`. Not verified with real platform credentials or OAuth flows,
-    manual browser notifications, or native Windows/macOS hosts. Not
-    pushed.
 
 - **Local-host write disclosure + platform reads + life loop (level 2,
   stage 2: host and API guides):**
@@ -622,11 +596,9 @@
     `docs/write/platform-writes.md`, and `docs/persona/README.md` are
     synchronized. `docs/foundation/`, `docs/governance/future-adoption.md`,
     and `NOTICE.md` are unchanged.
-  - Tests cover the above with mocks only; local Linux sandbox verification
-    passes integrity, secret scan with 0 findings, 198/198 tests, and
-    `local-host --check` / `--smoke`. Not verified with real platform
+  - Tests cover the above with mocks only; not verified with real platform
     credentials, real OAuth flows, manual browser notifications, or native
-    Windows/macOS hosts. Not pushed.
+    Windows/macOS hosts.
 
 - **Platform writes on by default with disclosure + life-loop core (level 2,
   stage 1: core and governance docs):**
@@ -680,10 +652,7 @@
     `NOTICE.md` are unchanged.
   - New tests `test/write-policy.test.mjs` and `test/life.test.mjs`, plus
     updated write/default/layering assertions (pure-logic check for
-    `life.mjs` and `write-policy.mjs`). Local Linux sandbox verification
-    passes integrity, secret scan with 0 findings, and 152/152 tests;
-    this commit has not been pushed or run through CI. No real platform
-    credentials were used.
+    `life.mjs` and `write-policy.mjs`). No real platform credentials were used.
 - **Review bare-domain spacing and separator follow-up (behavior unchanged):**
   - `src/host/requests.mjs` adds a whitespace-preserving `bareView` that
     removes `[ ] ( ) { } < > _ -` and U+2010–U+2015, restoring rejection of
@@ -697,12 +666,7 @@
     `Hello. World!`, `Good. News`, `Nice. Fun`, `Hello. Today`,
     `我學了 Hello. World`) remain allowed; a lowercase TLD after period+space
     (for example `hello. world`) is treated as domain-like and rejected.
-  - Tests and docs updated; local Linux ARM64 sandbox verification passes
-    133/133 tests. Commit `7d64260` was pushed to `review/installer`; CI run
-    51999821836 passed all three jobs: Ubuntu and Windows succeeded on the
-    first run, while macOS was initially cancelled before starting for runner
-    capacity (not a test failure) and succeeded after re-running the failed
-    job (2026-12-26T20:06:50Z–20:07:38Z), giving overall conclusion success.
+  - Tests and docs updated.
 - **Review sentence-period and word-form follow-up (behavior unchanged):**
   - `src/host/requests.mjs` separates explicit-link detection (a compact view)
     from bare-domain detection (a dot-normalized view that preserves ordinary
@@ -718,8 +682,6 @@
     `donor`/`donors`, `sponsoring`, `sponsorships`, `billings`, `paypals`,
     `venmos`, `kofis`, and `cashapps`; tests cover them and confirm ordinary
     English `pay` in a normal sentence is still allowed.
-  - Local Linux ARM64 sandbox verification passes 133/133 tests; this work
-    was later included in the pushed `7d64260` commit (see above).
 - **Review residual follow-up (Hangul fillers, common TLDs, word forms;
   behavior unchanged):**
   - `src/host/requests.mjs` removes Hangul fillers (U+115F, U+1160, U+3164,
@@ -865,25 +827,9 @@
   fixed low-entropy placeholder labels from a closed word list, or
   low-entropy values instead of matching a short substring or arbitrary
   alphanumeric label segments.
-- **CI and docs:** CI run 51950895518 on `main` `639313d` passed Ubuntu,
-  Windows, and macOS. On `review/installer`, run 51979383362 on `2c10fd4`
-  also passed all three jobs. At the previous stage, the branch HEAD
-  `7d64260` was pushed to `review/installer`; run 51999821836 passed all
-  three jobs: Ubuntu and
-  Windows succeeded on the first run, while macOS was initially cancelled
-  before starting due to runner capacity (not a test failure) and succeeded
-  after re-running the failed job (2026-12-26T20:06:50Z–20:07:38Z), giving
-  overall conclusion success. Earlier run 51979648605 on `0c05a59` failed
-  overall because the macOS job was cancelled before starting for runner
-  capacity (Ubuntu and Windows passed). Docs state exact per-commit status.
-  At that stage, this documentation-only update commit itself had not been
-  run through CI; current-stage push and CI status are recorded in the entry
-  at the top of this Unreleased section. Local Linux ARM64 sandbox
-  verification then passed integrity, secret scan, and 133/133 tests.
-- Still unverified: Windows/macOS native double-click and Gatekeeper,
-  three-platform CI for that earlier documentation-only commit, real platform
-  credentials/writes, real model connections, DNS rebinding/redirect residual
-  risk, and real browser screenshots.
+- Still unverified: Windows/macOS native double-click and Gatekeeper, real
+  platform credentials/writes, real model connections, DNS
+  rebinding/redirect residual risk, and real browser screenshots.
 
 ## 0.2.0 — public release
 

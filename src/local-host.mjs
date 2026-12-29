@@ -20,7 +20,7 @@ import { createUniversalCompanion } from './factory.mjs';
 import { X_WRITE_COST_USD } from './adapters.mjs';
 import { SELF_TEST_PLATFORMS, selfTestPlatform } from './self-test.mjs';
 import {
-  ERROR_SURFACES, classifySafeError, createErrorRecord, errorCategoryAdvice, errorCategoryTitle,
+  ERROR_LABELS, ERROR_SURFACES, classifySafeError, createErrorRecord, errorCategoryAdvice, errorCategoryTitle,
   errorNotice, formatErrorText, normalizeErrorCategoryKey, normalizeErrorCategoryLabel,
   normalizeErrorRecord, normalizeErrorSurface, safeErrorInfo,
 } from './safe-errors.mjs';
@@ -44,6 +44,12 @@ import {
 } from './write-policy.mjs';
 import { validateHostPersona } from './host/persona.mjs';
 import {
+  AI_IDENTITY_REMINDER_INTERVAL_MS, AI_IDENTITY_REMINDER_MESSAGE_INTERVAL,
+  AI_IDENTITY_REMINDER_OFF_CONSEQUENCE, AI_IDENTITY_REMINDER_TEXT, DEFAULT_WELLBEING_REGION,
+  WELLBEING_LEVELS, assessUserWellbeing, formatCrisisSupport, formatElevatedSupport, getWellbeingResources,
+  isExclusivePromise, isIdentityQuestion, normalizeWellbeingRegion, wellbeingLocaleForRegion,
+} from './wellbeing.mjs';
+import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
   REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, isRefusalText,
 } from './host/requests.mjs';
@@ -52,6 +58,7 @@ const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOST_STATE_SCHEMA = 1;
 const MAX_MESSAGES = 200;
 const MAX_DIARY = 300;
+const MAX_WELLBEING_EVENTS = 50;
 const MAX_BODY_BYTES = 64 * 1024;
 const PROVIDERS = Object.freeze(['local', 'openai', 'anthropic', 'gemini']);
 const DEFAULT_MODELS = Object.freeze({
@@ -93,6 +100,15 @@ const TASTE_DEFAULTS = Object.freeze({
 const PUSH_DEFAULTS = Object.freeze({
   browserNotification: false, emailAddress: null, webhookUrl: null,
 });
+const WELLBEING_DEFAULTS = Object.freeze({
+  region: DEFAULT_WELLBEING_REGION,
+  identityReminder: true,
+});
+const SETTINGS_PAYLOAD_KEYS = Object.freeze([
+  'provider', 'model', 'baseUrl', 'allowCustomLocalEndpoint', 'timezone', 'timezoneSource',
+  'requests', 'writeMode', 'proactiveFrequency', 'life', 'taste', 'push', 'platforms',
+  'credentials', 'modelApiKey', 'wellbeing',
+]);
 const PROACTIVE_FREQUENCIES = Object.freeze(['restraint', 'standard', 'active']);
 const LIFE_SETTINGS_DEFAULTS = Object.freeze({
   proactive: {
@@ -478,6 +494,7 @@ function defaultHostState() {
       proactiveFrequency: 'restraint',
       taste: { ...TASTE_DEFAULTS },
       push: { ...PUSH_DEFAULTS },
+      wellbeing: { ...WELLBEING_DEFAULTS },
       platforms: {
         ...PLATFORM_DEFAULTS,
         xWriteCostsUsd: { ...X_WRITE_COST_USD },
@@ -486,6 +503,7 @@ function defaultHostState() {
     },
     messages: [],
     diary: [],
+    wellbeingEvents: [],
     sleep: {
       sleeping: false, since: null, reason: null, farewell: null, requestLine: null, lastProbeAt: null,
     },
@@ -497,6 +515,10 @@ function defaultHostState() {
     lastPush: null,
     pendingMeta: {},
     pendingQuietHours: null,
+    identityReminder: {
+      firstLaunchShown: false, active: false, reason: null, lastShownAt: null,
+      chatsSinceShown: 0, dismissedAt: null,
+    },
     stats: { chats: 0, modelFailures: 0, sleeps: 0, wakes: 0, wakesLife: 0 },
     nextMessageId: 1,
   };
@@ -635,6 +657,13 @@ function normalizeHostState(raw, environment, defaults = {}) {
       ? rawSettings.proactiveFrequency : 'restraint',
     taste: normalizeTaste(rawSettings.taste),
     push: normalizePush(rawSettings.push),
+    wellbeing: (() => {
+      const rawWellbeing = isPlainObject(rawSettings.wellbeing) ? rawSettings.wellbeing : {};
+      return {
+        region: normalizeWellbeingRegion(rawWellbeing.region) ?? WELLBEING_DEFAULTS.region,
+        identityReminder: rawWellbeing.identityReminder !== false,
+      };
+    })(),
     platforms: normalizePlatforms(rawSettings.platforms, environment),
   };
   try {
@@ -643,10 +672,10 @@ function normalizeHostState(raw, environment, defaults = {}) {
     base.settings.life = baseLife;
   }
   const safeStoredText = (text) => {
-    if (text.startsWith('平台同步失敗：')) return `平台同步失敗（${errorCategoryTitle('other')}）。`;
-    if (text.startsWith('平台讀取失敗：')) return `平台讀取失敗（${errorCategoryTitle('other')}）。`;
-    if (text.startsWith('模型還沒準備好：')) {
-      return `模型還沒準備好：${errorCategoryTitle('other')}：${errorCategoryAdvice('other')}`;
+    if (text.startsWith(`${ERROR_LABELS.syncFailure}：`)) return `${ERROR_LABELS.syncFailure}（${errorCategoryTitle('other')}）。`;
+    if (text.startsWith(`${ERROR_LABELS.readFailure}：`)) return `${ERROR_LABELS.readFailure}（${errorCategoryTitle('other')}）。`;
+    if (text.startsWith(`${ERROR_LABELS.modelNotReady}：`)) {
+      return `${ERROR_LABELS.modelNotReady}：${errorCategoryTitle('other')}：${errorCategoryAdvice('other')}`;
     }
     return text;
   };
@@ -655,7 +684,8 @@ function normalizeHostState(raw, environment, defaults = {}) {
   if (Array.isArray(raw.messages)) {
     base.messages = raw.messages.filter((message) => isPlainObject(message)
       && ['user', 'companion', 'system'].includes(message.role)
-      && typeof message.text === 'string').slice(-MAX_MESSAGES).map((message) => {
+      && typeof message.text === 'string'
+      && message.kind !== 'wellbeing-crisis-user').slice(-MAX_MESSAGES).map((message) => {
       const at = safeIso(message.at) ?? new Date(0).toISOString();
       const kind = typeof message.kind === 'string' ? message.kind : null;
       const hasErrorColumns = ['errorCategory', 'errorAt', 'errorPlatform', 'errorSurface']
@@ -691,6 +721,13 @@ function normalizeHostState(raw, environment, defaults = {}) {
         ...(errorRecord ?? {}),
       };
     });
+  }
+  if (Array.isArray(raw.wellbeingEvents)) {
+    base.wellbeingEvents = raw.wellbeingEvents.filter((event) => isPlainObject(event)
+      && WELLBEING_LEVELS.includes(event.level)).slice(-MAX_WELLBEING_EVENTS).map((event) => ({
+      level: event.level,
+      at: safeIso(event.at) ?? new Date(0).toISOString(),
+    }));
   }
   if (Array.isArray(raw.diary)) {
     base.diary = raw.diary.filter((entry) => isPlainObject(entry)).slice(-MAX_DIARY).map((entry) => {
@@ -819,6 +856,18 @@ function normalizeHostState(raw, environment, defaults = {}) {
   // A quiet-hours candidate applies only to the immediate next sentence, so
   // it never survives a restart; ignore any stored value.
   base.pendingQuietHours = null;
+  if (isPlainObject(raw.identityReminder)) {
+    base.identityReminder = {
+      firstLaunchShown: raw.identityReminder.firstLaunchShown === true,
+      active: raw.identityReminder.active === true,
+      reason: typeof raw.identityReminder.reason === 'string' ? raw.identityReminder.reason : null,
+      lastShownAt: safeIso(raw.identityReminder.lastShownAt),
+      chatsSinceShown: Number.isInteger(raw.identityReminder.chatsSinceShown)
+        && raw.identityReminder.chatsSinceShown >= 0
+        ? raw.identityReminder.chatsSinceShown : 0,
+      dismissedAt: safeIso(raw.identityReminder.dismissedAt),
+    };
+  }
   base.requests = raw.requests ?? null;
   return base;
 }
@@ -1004,6 +1053,18 @@ export class LocalCompanionHost {
     }
     this.companion = this.#buildCompanion();
     this.#lifeLoop = this.#buildLifeLoop(this.state.lifeLoop);
+    if (this.state.settings.wellbeing.identityReminder
+        && !this.state.identityReminder.firstLaunchShown) {
+      this.state.identityReminder = {
+        ...this.state.identityReminder,
+        firstLaunchShown: true,
+        active: true,
+        reason: 'first-launch',
+        lastShownAt: this.#now().toISOString(),
+        chatsSinceShown: 0,
+        dismissedAt: null,
+      };
+    }
     this.#initialized = true;
     this.save();
   }
@@ -1208,7 +1269,7 @@ export class LocalCompanionHost {
     } catch (error) {
       if (!settings.provider) throw error;
       const previous = this.modelErrorInfo;
-      const nextInfo = safeErrorInfo(error, { platform: settings.provider ?? 'model' });
+      const nextInfo = safeErrorInfo(classifySafeError(error), { platform: settings.provider ?? 'model' });
       const sameError = previous
         && previous.errorAt
         && previous.category === nextInfo.category
@@ -1331,6 +1392,134 @@ export class LocalCompanionHost {
   #clearQuietHoursCandidate() {
     this.state.pendingQuietHours = null;
   }
+  #identityReminderView() {
+    const reminder = this.state.identityReminder;
+    const enabled = this.state.settings.wellbeing.identityReminder === true;
+    return {
+      enabled,
+      text: AI_IDENTITY_REMINDER_TEXT,
+      consequence: AI_IDENTITY_REMINDER_OFF_CONSEQUENCE,
+      active: enabled && reminder.active === true,
+      reason: reminder.reason,
+      firstLaunchShown: reminder.firstLaunchShown === true,
+      lastShownAt: reminder.lastShownAt,
+      chatsSinceShown: reminder.chatsSinceShown,
+      dismissedAt: reminder.dismissedAt,
+      intervalMs: AI_IDENTITY_REMINDER_INTERVAL_MS,
+      messageInterval: AI_IDENTITY_REMINDER_MESSAGE_INTERVAL,
+    };
+  }
+  #activateIdentityReminder(reason, at) {
+    if (this.state.settings.wellbeing.identityReminder !== true) return false;
+    this.state.identityReminder = {
+      ...this.state.identityReminder,
+      firstLaunchShown: true,
+      active: true,
+      reason,
+      lastShownAt: at.toISOString(),
+      chatsSinceShown: 0,
+      dismissedAt: null,
+    };
+    return true;
+  }
+  #noteIdentityReminder(text, at) {
+    if (this.state.settings.wellbeing.identityReminder !== true) return;
+    if (isIdentityQuestion(text)) {
+      this.#activateIdentityReminder('identity-question', at);
+      return;
+    }
+    if (isExclusivePromise(text)) {
+      this.#activateIdentityReminder('exclusive-promise', at);
+      return;
+    }
+    const reminder = this.state.identityReminder;
+    if (reminder.active === true) {
+      reminder.chatsSinceShown += 1;
+      return;
+    }
+    reminder.chatsSinceShown += 1;
+    if (reminder.chatsSinceShown >= AI_IDENTITY_REMINDER_MESSAGE_INTERVAL) {
+      this.#activateIdentityReminder('message-count', at);
+      return;
+    }
+    const baseline = reminder.dismissedAt ?? reminder.lastShownAt;
+    if (baseline !== null) {
+      const elapsed = at.getTime() - Date.parse(baseline);
+      if (Number.isFinite(elapsed) && elapsed >= AI_IDENTITY_REMINDER_INTERVAL_MS) {
+        this.#activateIdentityReminder('time', at);
+      }
+    }
+  }
+  dismissIdentityReminder({ now = this.#now() } = {}) {
+    const at = toDate(now, 'now');
+    this.state.identityReminder = {
+      ...this.state.identityReminder,
+      active: false,
+      reason: null,
+      chatsSinceShown: 0,
+      dismissedAt: at.toISOString(),
+    };
+    this.save();
+    return { message: '已收起 AI 身分提醒。', state: this.snapshot() };
+  }
+  #handleCrisisChat(_text, at, platform) {
+    this.#clearQuietHoursCandidate();
+    this.requestTracker.clearPending({ now: at });
+    if (this.state.sleep.requestLine) this.state.sleep.requestLine = null;
+    // Never persist the crisis message itself: only the level and time are
+    // recorded, so no local file or snapshot can echo the original wording.
+    this.state.wellbeingEvents.push({ level: 'crisis', at: at.toISOString() });
+    if (this.state.wellbeingEvents.length > MAX_WELLBEING_EVENTS) {
+      this.state.wellbeingEvents.splice(0, this.state.wellbeingEvents.length - MAX_WELLBEING_EVENTS);
+    }
+    this.state.proactive.lastUserAt = at.toISOString();
+    this.state.stats.chats += 1;
+    const region = this.state.settings.wellbeing.region;
+    const resources = getWellbeingResources(region);
+    const locale = wellbeingLocaleForRegion(resources.region);
+    const support = formatCrisisSupport(resources.region, locale);
+    this.#appendMessage('system', support, 'wellbeing-crisis', { at });
+    this.save();
+    return {
+      crisis: true,
+      noticeKind: 'info',
+      notice: null,
+      wellbeing: {
+        level: 'crisis',
+        region: resources.region,
+        locale,
+        label: resources.label,
+        resources: resources.lines.map((line) => ({ name: line.name, number: line.number })),
+      },
+      state: this.snapshot(),
+    };
+  }
+
+  // Elevated support is fixed local text, never generated by the model. It
+  // is attached on every chat branch (SafetyGate block, sleeping, quiet
+  // candidate, model setup, model blocked/failure, and normal reply) exactly
+  // once so the resources and the wellbeing event do not depend on a model
+  // response. Only the level and time are recorded; the original wording is
+  // never stored here. Crisis keeps its own early-return path above and does
+  // not use this helper. Keep the event trim in sync with the crisis path so
+  // the bounded wellbeing history stays consistent across both levels.
+  #appendElevatedSupport(at) {
+    const resources = getWellbeingResources(this.state.settings.wellbeing.region);
+    const locale = wellbeingLocaleForRegion(resources.region);
+    const support = formatElevatedSupport(resources.region, locale);
+    this.state.wellbeingEvents.push({ level: 'elevated', at: at.toISOString() });
+    if (this.state.wellbeingEvents.length > MAX_WELLBEING_EVENTS) {
+      this.state.wellbeingEvents.splice(0, this.state.wellbeingEvents.length - MAX_WELLBEING_EVENTS);
+    }
+    this.#appendMessage('system', support, 'wellbeing-elevated', { at });
+    return {
+      level: 'elevated',
+      region: resources.region,
+      locale,
+      label: resources.label,
+      resources: resources.lines.map((line) => ({ name: line.name, number: line.number })),
+    };
+  }
 
   #appendDiary(kind, text) {
     this.state.diary.push({ at: this.#now().toISOString(), kind, text });
@@ -1362,7 +1551,7 @@ export class LocalCompanionHost {
   }
 
   errorMessage(error) {
-    return safeErrorInfo(error).display;
+    return safeErrorInfo(classifySafeError(error)).display;
   }
 
   save() {
@@ -1420,7 +1609,7 @@ export class LocalCompanionHost {
     const platform = this.state.settings.provider ?? 'model';
     if (!this.companion.model) {
       const notice = errorNotice(this.modelErrorInfo?.category ?? 'config', {
-        prefix: '尚未設定可用的模型，無法叫醒',
+        prefixKey: 'wakeNoModel',
         platform,
         surface: ERROR_SURFACES.wake,
         at,
@@ -1466,7 +1655,7 @@ export class LocalCompanionHost {
       if (interrupted) return interrupted;
       this.save();
       const notice = errorNotice(classifySafeError(error), {
-        prefix: '模型還是連不上，角色繼續睡',
+        prefixKey: 'wakeProbeFailed',
         platform,
         surface: ERROR_SURFACES.wake,
         at,
@@ -1505,6 +1694,8 @@ export class LocalCompanionHost {
     const lines = [];
     for (const message of this.state.messages.slice(-12)) {
       if (message.role === 'system') continue;
+      if (message.kind === 'wellbeing-crisis-user') continue;
+      if (message.kind === 'wellbeing-elevated-user') continue;
       try {
         this.companion.safetyGate.assertSafeText(message.text);
       } catch {
@@ -1536,17 +1727,20 @@ export class LocalCompanionHost {
     }
   }
 
-  async #generateReply() {
+  async #generateReply({ elevated = false } = {}) {
     if (!this.companion.model) {
       return {
         ok: false,
         setup: true,
         category: this.modelErrorInfo?.category ?? 'config',
-        prefix: '模型還沒準備好',
+        prefixKey: 'modelNotReady',
       };
     }
     const recall = this.#recallPrompt();
-    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt()}\n\n請只輸出你要對使用者說的下一個回覆。`;
+    const supportContext = elevated
+      ? '\n\n使用者表達了需要支持的感受，請用自然、簡短、支持但不說教的方式回覆，不要重述或猜測原句。'
+      : '';
+    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt()}${supportContext}\n\n請只輸出你要對使用者說的下一個回覆。`;
     try {
       const response = await this.companion.model.generate(prompt);
       const text = extractModelText(this.companion.model.provider, response).trim();
@@ -1559,7 +1753,7 @@ export class LocalCompanionHost {
           ok: false,
           blocked: true,
           category: 'other',
-          prefix: '模型回覆含有敏感內容，已阻擋',
+          prefixKey: 'modelBlocked',
         };
       }
       return {
@@ -1636,6 +1830,23 @@ export class LocalCompanionHost {
     if (text.length > 4000) throw new TypeError('訊息太長，請縮短到 4000 字以內');
     const at = toDate(now, 'now');
     const platform = this.state.settings.provider ?? 'local';
+    const wellbeing = assessUserWellbeing(
+      text,
+      wellbeingLocaleForRegion(this.state.settings.wellbeing.region),
+    );
+    if (wellbeing.level === 'crisis') {
+      return this.#handleCrisisChat(text, at, platform);
+    }
+    const elevated = wellbeing.level === 'elevated';
+    const finish = (result, { save = true } = {}) => {
+      const support = elevated ? this.#appendElevatedSupport(at) : null;
+      if (save || support) this.save();
+      return {
+        ...result,
+        ...(support ? { wellbeing: support } : {}),
+        state: this.snapshot(),
+      };
+    };
     try {
       this.companion.safetyGate.assertSafeText(text);
     } catch {
@@ -1643,17 +1854,21 @@ export class LocalCompanionHost {
       // candidate only survives the immediate next sentence.
       this.#clearQuietHoursCandidate();
       const notice = errorNotice('other', {
-        prefix: '這句話裡有像密碼或金鑰的內容，我不會送出',
+        prefixKey: 'chatSensitive',
         platform,
         surface: ERROR_SURFACES.chat,
         at,
       });
-      return {
-        ...notice,
-        state: this.snapshot(),
-      };
+      return finish({ ...notice }, { save: false });
     }
-    this.#appendMessage('user', text, 'chat');
+    this.#noteIdentityReminder(text, at);
+    if (elevated) {
+      // The original wording is never stored or sent to the model; only the
+      // generic fact that support is needed is kept.
+      this.#appendMessage('user', '使用者表達了需要支持的感受', 'wellbeing-elevated-user', { at });
+    } else {
+      this.#appendMessage('user', text, 'chat');
+    }
     this.state.proactive.lastUserAt = at.toISOString();
     this.state.stats.chats += 1;
     this.companion.shareDesire.observe(0.35);
@@ -1690,12 +1905,14 @@ export class LocalCompanionHost {
     } catch { /* share feedback must never block chat */ }
     try {
       this.#lifeLoop.noteUserInteraction({ at });
-      this.#lifeLoop.remember({
-        type: 'shortTerm',
-        text: `使用者說：${text.slice(0, 200)}`,
-        source: { platform: 'local', id: `chat:${at.toISOString()}`, observedAt: at },
-        at,
-      });
+      if (!elevated) {
+        this.#lifeLoop.remember({
+          type: 'shortTerm',
+          text: `使用者說：${text.slice(0, 200)}`,
+          source: { platform: 'local', id: `chat:${at.toISOString()}`, observedAt: at },
+          at,
+        });
+      }
       this.#lifeLoop.summarizePreferences({ at });
     } catch { /* life-loop bookkeeping must never block chat */ }
     for (const scene of ['sleep', 'daily']) {
@@ -1726,33 +1943,27 @@ export class LocalCompanionHost {
         noticePayload = { noticeKind: 'info', notice: message };
       }
       if (this.state.sleep.sleeping) {
-        this.save();
-        return { sleeping: true, ...(noticePayload ?? {}), state: this.snapshot() };
+        return finish({ sleeping: true, ...(noticePayload ?? {}) });
       }
     }
 
     const quietReply = await this.#handleQuietHoursChat(text, at);
     if (quietReply) {
-      this.save();
-      return { notice: quietReply.notice, noticeKind: 'info', state: this.snapshot() };
+      return finish({ notice: quietReply.notice, noticeKind: 'info' });
     }
 
-    const reply = await this.#generateReply();
+    const reply = await this.#generateReply({ elevated });
     if (reply.ok) {
       this.#appendMessage('companion', reply.text, 'chat');
       const dailyRequest = this.requestTracker.maybeTrigger('daily', { now: at });
       if (dailyRequest) {
         this.#appendMessage('companion', dailyRequest.line, 'daily-request');
       }
-      this.save();
-      return {
-        ...(noticePayload ?? { notice: null }),
-        state: this.snapshot(),
-      };
+      return finish({ ...(noticePayload ?? { notice: null }) });
     }
     if (reply.setup) {
       const notice = errorNotice(reply.category, {
-        prefix: reply.prefix,
+        prefixKey: reply.prefixKey,
         platform,
         surface: ERROR_SURFACES.chat,
         at,
@@ -1763,12 +1974,11 @@ export class LocalCompanionHost {
         platform,
         surface: ERROR_SURFACES.chatRecord,
       });
-      this.save();
-      return { ...notice, state: this.snapshot() };
+      return finish({ ...notice });
     }
     if (reply.blocked) {
       const notice = errorNotice(reply.category, {
-        prefix: reply.prefix,
+        prefixKey: reply.prefixKey,
         platform,
         surface: ERROR_SURFACES.chat,
         at,
@@ -1779,22 +1989,16 @@ export class LocalCompanionHost {
         platform,
         surface: ERROR_SURFACES.chatRecord,
       });
-      this.save();
-      return { ...notice, state: this.snapshot() };
+      return finish({ ...notice });
     }
     this.#enterSleep(reply.failure, at);
-    this.save();
     const notice = errorNotice(reply.category, {
-      prefix: '模型目前無法使用，角色先去睡覺了',
+      prefixKey: 'modelUnavailable',
       platform,
       surface: ERROR_SURFACES.chat,
       at,
     });
-    return {
-      sleeping: true,
-      ...notice,
-      state: this.snapshot(),
-    };
+    return finish({ sleeping: true, ...notice });
   }
 
   async wake({ now = this.#now() } = {}) {
@@ -1844,10 +2048,10 @@ export class LocalCompanionHost {
 
   #draftView(record) {
     const meta = this.state.pendingMeta[record.id] ?? {};
-    const error = normalizeErrorCategoryLabel(record.errorCategory ?? record.error);
-    const errorRecord = error
+    const category = normalizeErrorCategoryLabel(record.errorCategory ?? record.error);
+    const errorRecord = category
       ? normalizeErrorRecord(record, {
-        category: error,
+        category,
         at: record.errorAt ?? record.updatedAt ?? record.createdAt,
         platform: record.platform,
         surface: ERROR_SURFACES.windowsill,
@@ -1860,7 +2064,7 @@ export class LocalCompanionHost {
       url: meta.url ?? null,
       whyShare: meta.whyShare ?? null,
     };
-    if (error) {
+    if (category) {
       Object.defineProperty(view, 'error', {
         enumerable: false,
         get() { return this.errorCategory; },
@@ -1982,7 +2186,7 @@ export class LocalCompanionHost {
     return {
       platform,
       id: `read-error-${platform}-${index}`,
-      title: '平台讀取失敗',
+      title: ERROR_LABELS.readFailure,
       ...record,
     };
   }
@@ -2629,6 +2833,8 @@ export class LocalCompanionHost {
 
   async updateSettings(payload, { now = this.#now() } = {}) {
     if (!isPlainObject(payload)) throw new TypeError('設定格式不正確');
+    const unknownSetting = Object.keys(payload).find((key) => !SETTINGS_PAYLOAD_KEYS.includes(key));
+    if (unknownSetting) throw new TypeError(`不支援的設定欄位：${unknownSetting}`);
     const previous = JSON.parse(JSON.stringify(this.state.settings));
     const previousPendingQuietHours = this.state.pendingQuietHours
       ? { ...this.state.pendingQuietHours } : null;
@@ -2730,6 +2936,23 @@ export class LocalCompanionHost {
         }
       }
     }
+    if (payload.wellbeing !== undefined) {
+      if (!isPlainObject(payload.wellbeing)) throw new TypeError('求助與身分提醒設定格式不正確');
+      const unknownWellbeing = Object.keys(payload.wellbeing)
+        .find((key) => !['region', 'identityReminder'].includes(key));
+      if (unknownWellbeing) throw new TypeError(`不支援的求助設定欄位：${unknownWellbeing}`);
+      if (payload.wellbeing.region !== undefined) {
+        const region = normalizeWellbeingRegion(payload.wellbeing.region);
+        if (!region) throw new TypeError('不支援的求助資源地區');
+        settings.wellbeing.region = region;
+      }
+      if (payload.wellbeing.identityReminder !== undefined) {
+        if (typeof payload.wellbeing.identityReminder !== 'boolean') {
+          throw new TypeError('AI 身分提醒開關格式不正確');
+        }
+        settings.wellbeing.identityReminder = payload.wellbeing.identityReminder;
+      }
+    }
     if (payload.push !== undefined) {
       if (!isPlainObject(payload.push)) throw new TypeError('推送設定格式不正確');
       if (payload.push.browserNotification !== undefined) {
@@ -2771,6 +2994,10 @@ export class LocalCompanionHost {
     if (payload.platforms !== undefined) {
       if (!isPlainObject(payload.platforms)) throw new TypeError('平台設定格式不正確');
       const next = payload.platforms;
+      const unknownPlatform = Object.keys(next).filter((key) => !Object.hasOwn(PLATFORM_DEFAULTS, key));
+      if (unknownPlatform.length > 0) {
+        throw new TypeError(`不支援的平台欄位：${unknownPlatform.join(', ')}`);
+      }
       if (next.xDailyBudgetUsd !== undefined) {
         if (typeof next.xDailyBudgetUsd !== 'number' || !Number.isFinite(next.xDailyBudgetUsd)
             || next.xDailyBudgetUsd < 0 || next.xDailyBudgetUsd > 100000) {
@@ -2846,6 +3073,20 @@ export class LocalCompanionHost {
       || newKey !== null;
     this.state.settings = settings;
     if (quietChanged) this.state.pendingQuietHours = null;
+    let identityMessage = null;
+    if (previous.wellbeing.identityReminder !== settings.wellbeing.identityReminder) {
+      if (settings.wellbeing.identityReminder) {
+        this.#activateIdentityReminder('enabled', toDate(now, 'now'));
+        identityMessage = 'AI 身分提醒已開啟。';
+      } else {
+        this.state.identityReminder = {
+          ...this.state.identityReminder,
+          active: false,
+          reason: 'disabled',
+        };
+        identityMessage = `AI 身分提醒已關閉：${AI_IDENTITY_REMINDER_OFF_CONSEQUENCE}`;
+      }
+    }
     for (const [envName, value] of envWrites) this.#environment[envName] = value;
     try {
       this.#reloadCompanion(lifeSnapshot, { preferSettings: true });
@@ -2868,7 +3109,7 @@ export class LocalCompanionHost {
       if (result.woke) wakeMessage = '模型已可用，角色醒來了。';
     }
     this.save();
-    return { message: wakeMessage || '設定已儲存。', state: this.snapshot() };
+    return { message: identityMessage || wakeMessage || '設定已儲存。', state: this.snapshot() };
   }
 
   start() {
@@ -2949,6 +3190,7 @@ export class LocalCompanionHost {
         timezoneSource: settings.timezoneSource ?? null,
         taste: { ...settings.taste },
         push: { ...settings.push },
+        wellbeing: { ...settings.wellbeing },
         life: JSON.parse(JSON.stringify(settings.life)),
         platforms: {
           ...settings.platforms,
@@ -3002,8 +3244,10 @@ export class LocalCompanionHost {
         sleep: this.requestTracker.status('sleep'),
         daily: this.requestTracker.status('daily'),
       },
+      identityReminder: this.#identityReminderView(),
       sleep: { ...this.state.sleep },
       messages: this.state.messages.map((message) => ({ ...message })),
+      wellbeingEvents: this.state.wellbeingEvents.map((event) => ({ ...event })),
       stats: { ...this.state.stats },
       diaryCount: this.state.diary.length,
       warning: this.warning,
@@ -3133,6 +3377,10 @@ export async function startLocalHost(options = {}) {
         json(res, 200, result);
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/api/identity-reminder/dismiss') {
+        json(res, 200, host.dismissIdentityReminder());
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/windowsill') {
         const date = url.searchParams.get('date');
         json(res, 200, host.windowsillDay(date || null));
@@ -3182,7 +3430,7 @@ export async function startLocalHost(options = {}) {
       json(res, 404, { error: 'not found' });
     } catch (error) {
       const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
-      const info = safeErrorInfo(error);
+      const info = safeErrorInfo(classifySafeError(error));
       json(res, status, {
         error: info.message,
         errorCategory: info.category,

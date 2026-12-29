@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "maxEntries": 13,
+  "digest": "736f0cf5f660aa586877fbbf1cad2a55a30cf65946ecb71b32df95fd37bf0c43",
+  "entries": [
+    {
+      "file": "scripts/first-run.mjs",
+      "line": 572,
+      "rule": "naked-stderr",
+      "snippet": "if (result.stderr) process.stderr.write(result.stderr);"
+    },
+    {
+      "file": "scripts/first-run.mjs",
+      "line": 961,
+      "rule": "naked-console-error",
+      "snippet": "console.error(`\\n安裝或檢查未完成：${safeText}`);"
+    },
+    {
+      "file": "scripts/first-run.mjs",
+      "line": 962,
+      "rule": "naked-console-error",
+      "snippet": "console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');"
+    },
+    {
+      "file": "scripts/local-host.mjs",
+      "line": 143,
+      "rule": "naked-console-error",
+      "snippet": "console.error('本地宿主無法啟動：請確認 Node.js 可執行後再試。');"
+    },
+    {
+      "file": "scripts/minimal-host.mjs",
+      "line": 171,
+      "rule": "naked-console-error",
+      "snippet": "console.error('本地示範宿主無法啟動：請確認 Node.js 可執行後再試。');"
+    },
+    {
+      "file": "scripts/secret-scan.mjs",
+      "line": 266,
+      "rule": "naked-console-error",
+      "snippet": "console.error('secret 掃描未完成：請確認 Node.js 可執行後再試。');"
+    },
+    {
+      "file": "scripts/verify-integrity.mjs",
+      "line": 11,
+      "rule": "naked-console-error",
+      "snippet": "console.error(`完整性檢查失敗：${message}`);"
+    },
+    {
+      "file": "src/local-host.mjs",
+      "line": 3320,
+      "rule": "hardcoded-http-error",
+      "snippet": "json(res, 403, { error: 'loopback only' });"
+    },
+    {
+      "file": "src/local-host.mjs",
+      "line": 3325,
+      "rule": "hardcoded-http-error",
+      "snippet": "json(res, 403, { error: 'invalid host' });"
+    },
+    {
+      "file": "src/local-host.mjs",
+      "line": 3339,
+      "rule": "hardcoded-http-error",
+      "snippet": "json(res, 404, { error: 'not found' });"
+    },
+    {
+      "file": "src/local-host.mjs",
+      "line": 3343,
+      "rule": "hardcoded-http-error",
+      "snippet": "json(res, 403, { error: 'invalid local token' });"
+    },
+    {
+      "file": "src/local-host.mjs",
+      "line": 3350,
+      "rule": "hardcoded-http-error",
+      "snippet": "json(res, 403, { error: 'invalid origin' });"
+    },
+    {
+      "file": "src/local-host.mjs",
+      "line": 3430,
+      "rule": "hardcoded-http-error",
+      "snippet": "json(res, 404, { error: 'not found' });"
+    }
+  ]
+}

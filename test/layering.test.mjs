@@ -139,13 +139,13 @@ test('core persona validation ignores the host block while the host layer valida
   assert.deepEqual(hostPersona.host.dailyRequestLines, ['今天也想吃點甜的']);
   assert.throws(() => validatePersonaHost({ sleepFarewell: 'token: abcdefghijklmnop' }), /possible secret/);
   assert.throws(() => validatePersonaHost({ dailyRequestLines: ['https://example.com'] }),
-    /must not include payment, subscription, or link content/);
+    /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/);
   assert.throws(() => validatePersonaHost({ sleepRequestLines: ['訂閱我的頻道'] }),
-    /must not include payment, subscription, or link content/);
+    /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/);
   assert.throws(() => validatePersonaHost({ sleepFarewell: '訂閱我的頻道' }),
-    /must not include payment, subscription, or link content/);
+    /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/);
   assert.throws(() => validatePersonaHost({ sleepFarewell: '訂·閱我的頻道' }),
-    /must not include payment, subscription, or link content/);
+    /must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content/);
   assert.throws(() => validateHostPersona({ name: 'x', host: { surprise: true } }),
     /unknown persona\.host key/);
 });

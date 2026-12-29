@@ -20,6 +20,75 @@ const codeFiles = roots.flatMap(filesUnder).filter((file) => file.endsWith('.mjs
 for (const file of codeFiles) {
   execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
 }
+const isCI = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
+function gitOutput(args) {
+  return execFileSync('git', args, {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+}
+function resolveCommit(ref) {
+  if (!ref) return null;
+  try {
+    return gitOutput(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  } catch {
+    return null;
+  }
+}
+function failClosed(message) {
+  console.log(`check: ${message}`);
+  process.exit(1);
+}
+let baselineParent = null;
+if (isCI) {
+  const event = process.env.GITHUB_EVENT_NAME || '';
+  if (event === 'pull_request' || event.startsWith('pull_request_')) {
+    const baseSha = process.env.GITHUB_PR_BASE_SHA || '';
+    const headSha = process.env.GITHUB_PR_HEAD_SHA || '';
+    if (!baseSha || !headSha) {
+      failClosed('CI pull_request is missing base/head SHA; refusing to skip parent baseline comparison');
+    }
+    try {
+      baselineParent = gitOutput(['merge-base', baseSha, headSha]);
+    } catch {
+      failClosed(`CI pull_request could not compute merge-base for ${baseSha}..${headSha}; refusing to skip parent baseline comparison`);
+    }
+  } else if (event === 'push') {
+    const before = process.env.GITHUB_EVENT_BEFORE || '';
+    if (!before || /^0+$/.test(before)) {
+      failClosed('CI push is missing github.event.before; refusing to skip parent baseline comparison');
+    }
+    baselineParent = resolveCommit(before);
+    if (!baselineParent) {
+      failClosed(`CI push parent commit ${before} is not available; refusing to skip parent baseline comparison`);
+    }
+  } else {
+    failClosed(`CI event "${event || 'unknown'}" has no parent commit source; refusing to skip parent baseline comparison`);
+  }
+} else {
+  const head = resolveCommit('HEAD');
+  if (!head) {
+    console.log('check: no Git history is available in this checkout; running error-exits --check without parent baseline comparison');
+  } else {
+    baselineParent = resolveCommit('HEAD^');
+    if (!baselineParent) {
+      console.log('check: local checkout has no parent commit; running error-exits --check without parent baseline comparison');
+    }
+  }
+}
+const BASELINE_BASE = '81d280a';
+const baselineBaseAvailable = resolveCommit(BASELINE_BASE) !== null;
+if (!baselineBaseAvailable) {
+  if (isCI) {
+    failClosed(`CI checkout is missing baseline base ${BASELINE_BASE}; refusing to skip relative baseline comparison`);
+  }
+  console.log(`check: baseline base ${BASELINE_BASE} is not available in this checkout; running error-exits --check without 81d280a baseline comparison`);
+}
+execFileSync(process.execPath, [
+  'scripts/error-exits.mjs',
+  '--check',
+  ...(baselineBaseAvailable ? ['--baseline-base', BASELINE_BASE] : []),
+  ...(baselineParent ? ['--baseline-parent', baselineParent] : []),
+], { stdio: 'inherit' });
 
 const isTestFile = (file) => {
   const basename = file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1);

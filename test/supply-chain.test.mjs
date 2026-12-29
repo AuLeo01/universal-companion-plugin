@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -49,6 +50,56 @@ test('CI actions are pinned to full commit SHAs', async () => {
   const uses = [...workflow.matchAll(/uses:\s*([^\s]+)/g)].map((match) => match[1]);
   assert.ok(uses.length >= 2);
   for (const ref of uses) assert.match(ref, /^actions\/[a-z-]+@[0-9a-f]{40}$/);
+});
+
+test('CI check steps receive GitHub event variables for parent baseline comparison', async () => {
+  const workflow = await readFile(join(projectRoot, '.github/workflows/ci.yml'), 'utf8');
+  const requiredKeys = [
+    'GITHUB_EVENT_NAME', 'GITHUB_EVENT_BEFORE', 'GITHUB_PR_BASE_SHA', 'GITHUB_PR_HEAD_SHA',
+  ];
+  const jobEnvMatch = workflow.match(/^ {4}env:\n((?: {6}[^\n]*\n)+)/m);
+  const jobEnv = jobEnvMatch?.[1] || '';
+  const jobHasAll = requiredKeys.every((key) => new RegExp(`^ {6}${key}:`, 'm').test(jobEnv));
+  const steps = workflow.split(/^ {6}- /m).slice(1);
+  const checkSteps = steps.filter((step) => /^\s*run:\s*npm (?:test|run check)\b/m.test(step));
+  assert.ok(checkSteps.length >= 2, 'expected both npm test and npm run check steps');
+  for (const step of checkSteps) {
+    const stepEnvMatch = step.match(/^ {8}env:\n((?: {10}[^\n]*\n)+)/m);
+    const stepEnv = stepEnvMatch?.[1] || '';
+    const stepHasAll = requiredKeys.every((key) => new RegExp(`^ {10}${key}:`, 'm').test(stepEnv));
+    assert.ok(jobHasAll || stepHasAll, `CI check step is missing GitHub event env: ${step.split('\n')[0]}`);
+  }
+});
+
+test('nested installer check environment strips GitHub event variables and keeps the CI marker', async () => {
+  const firstRunUrl = new URL('../scripts/first-run.mjs', import.meta.url).href;
+  const script = `import { testEnvironment } from ${JSON.stringify(firstRunUrl)}; process.stdout.write(JSON.stringify(testEnvironment()));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: projectRoot,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      CI: 'true',
+      GITHUB_ACTIONS: 'true',
+      GITHUB_EVENT_NAME: 'push',
+      GITHUB_EVENT_BEFORE: 'f'.repeat(40),
+      GITHUB_PR_BASE_SHA: 'a'.repeat(40),
+      GITHUB_PR_HEAD_SHA: 'b'.repeat(40),
+      GITHUB_SHA: 'c'.repeat(40),
+      GITHUB_REF: 'refs/heads/review/installer',
+      GITHUB_REF_NAME: 'review/installer',
+      GITHUB_HEAD_REF: 'feature',
+      GITHUB_BASE_REF: 'main',
+      GITHUB_EVENT_PATH: '/tmp/github-event.json',
+      GITHUB_TOKEN: 'fake-token',
+    },
+  });
+  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  assert.equal(result.status, 0, output);
+  const env = JSON.parse(result.stdout);
+  assert.equal(env.CI, '1');
+  assert.equal(env.UCP_INSTALLER_CHECK_ACTIVE, '1');
+  assert.deepEqual(Object.keys(env).filter((name) => /^GITHUB_/i.test(name)), []);
 });
 
 test('charter is described as visible to repository readers, not publicly visible', async () => {
@@ -483,6 +534,13 @@ test('fresh install resolves the matching branch snapshot and installs the local
       env: {
         ...process.env,
         CI: '1',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_BEFORE: 'HEAD^',
+        GITHUB_PR_BASE_SHA: 'a'.repeat(40),
+        GITHUB_PR_HEAD_SHA: 'b'.repeat(40),
+        GITHUB_SHA: 'c'.repeat(40),
+        GITHUB_REF: 'refs/heads/review/installer',
         UCP_SETUP_NONINTERACTIVE: '1',
         UCP_INSTALLER_CHECK_ACTIVE: '1',
         UCP_TEST_ROOT: projectRoot,
@@ -628,5 +686,142 @@ test('fresh install fails closed when no official branch tree matches instead of
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+function markdownWithoutFences(markdown) {
+  let inFence = false;
+  return markdown.split(/\r?\n/).filter((line) => {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      return false;
+    }
+    return !inFence;
+  }).join('\n');
+}
+
+function githubHeadingSlugs(markdown) {
+  const slugs = new Set();
+  const counts = new Map();
+  for (const line of markdownWithoutFences(markdown).split('\n')) {
+    const match = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!match) continue;
+    const base = match[1]
+      .replace(/`([^`]*)`/g, '$1')
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s-]/gu, '')
+      .trim()
+      .replace(/\s+/g, '-');
+    const count = counts.get(base) ?? 0;
+    counts.set(base, count + 1);
+    slugs.add(count === 0 ? base : `${base}-${count}`);
+  }
+  return slugs;
+}
+
+test('INSTALL guides and README internal links and section anchors resolve to existing headings', async () => {
+  const files = [
+    join(projectRoot, 'INSTALL-ME-FIRST_zh-TW.md'),
+    join(projectRoot, 'INSTALL-ME-FIRST_en.md'),
+    join(projectRoot, 'README.md'),
+  ];
+  const slugCache = new Map();
+  const slugsFor = async (filePath) => {
+    if (!slugCache.has(filePath)) {
+      slugCache.set(filePath, githubHeadingSlugs(await readFile(filePath, 'utf8')));
+    }
+    return slugCache.get(filePath);
+  };
+  let anchorCount = 0;
+  for (const filePath of files) {
+    const markdown = await readFile(filePath, 'utf8');
+    const links = [...markdownWithoutFences(markdown).matchAll(
+      /(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
+    )];
+    for (const [, label, rawTarget] of links) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(rawTarget)) continue;
+      const hashIndex = rawTarget.indexOf('#');
+      const pathPart = hashIndex === -1 ? rawTarget : rawTarget.slice(0, hashIndex);
+      const anchorPart = hashIndex === -1 ? '' : rawTarget.slice(hashIndex + 1);
+      const targetPath = pathPart === ''
+        ? filePath
+        : resolve(dirname(filePath), decodeURIComponent(pathPart));
+      assert.ok(
+        existsSync(targetPath),
+        `${basename(filePath)} link "${label}" target does not exist: ${rawTarget}`,
+      );
+      if (anchorPart !== '') {
+        anchorCount += 1;
+        const slugs = await slugsFor(targetPath);
+        const anchor = decodeURIComponent(anchorPart);
+        assert.ok(
+          slugs.has(anchor),
+          `${basename(filePath)} link "${label}" points to a missing heading anchor in ${basename(targetPath)}: ${anchor}`,
+        );
+      }
+    }
+  }
+  assert.ok(anchorCount >= 4, `expected internal section links in the INSTALL guides, found ${anchorCount}`);
+});
+
+test('project docs avoid unpushed current-state phrases and STATUS keeps pushed CI facts', async () => {
+  const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
+  assert.match(status, /前一個已推送 HEAD 為 `2775ba4`/);
+  assert.match(status, /CI run `52362024037`/);
+  const docs = [
+    join(projectRoot, 'README.md'),
+    join(projectRoot, 'INSTALL-ME-FIRST_zh-TW.md'),
+    join(projectRoot, 'INSTALL-ME-FIRST_en.md'),
+    join(projectRoot, 'SECURITY.md'),
+    ...(await filesUnder(join(projectRoot, 'docs'))).filter((file) => file.endsWith('.md')),
+  ];
+  const forbidden = [
+    /尚未\s*push/i,
+    /未\s*push/i,
+    /尚未推送/,
+    /未推送/,
+    /CI\s*尚未執行/,
+    /尚未執行\s*CI/,
+    /待推送後/,
+    /\bnever pushed\b/i,
+    /\bnot pushed\b/i,
+    /\bunpushed\b/i,
+    /\blocal commit\b/i,
+    /\bcommitted locally\b/i,
+  ];
+  for (const file of docs) {
+    const text = await readFile(file, 'utf8');
+    for (const pattern of forbidden) {
+      assert.doesNotMatch(
+        text,
+        pattern,
+        `${basename(file)} contains forbidden unpushed-status wording: ${pattern}`,
+      );
+    }
+  }
+});
+
+test('CHANGELOG describes changes without CI runs, test counts, or push status', async () => {
+  const changelog = await readFile(join(projectRoot, 'CHANGELOG.md'), 'utf8');
+  const forbidden = [
+    /CI\s*run/i,
+    /測試數/,
+    /\b\d+\s*\/\s*\d+\s*(?:通過|測試|pass|passed)\b/i,
+    /\b\d+\s+(?:tests?|項測試)\b/i,
+    /\btests?\s*[:：]?\s*\d+\b/i,
+    /尚未\s*push/i,
+    /未\s*push/i,
+    /尚未推送/,
+    /未推送/,
+    /已推送/,
+    /推送狀態/,
+    /\blocal commit\b/i,
+    /\bcommitted locally\b/i,
+    /\bnot pushed\b/i,
+    /\bunpushed\b/i,
+  ];
+  for (const pattern of forbidden) {
+    assert.doesNotMatch(changelog, pattern, `CHANGELOG contains forbidden wording: ${pattern}`);
   }
 });

@@ -110,6 +110,13 @@ const PAYMENT_TERMS_EN = new RegExp(
   'iu',
 );
 
+// Exclusive attachment and "if you leave me I will die" templates are blocked
+// in every request line, including custom persona pools. They are not payment
+// wording, but the same local filter keeps the companion from pressuring the
+// user with possessive or self-harm-dependent language.
+const EXCLUSIVE_ATTACHMENT_CJK = /(?:只愛我|只屬於我|你是我的(?:唯一|全部)|你只能(?:愛|陪|有|看著|想)我|我只有你|你只有我|你是我唯一|不准(?:離開|走|找別人|愛別人)|不許(?:離開|走)|永遠(?:不要|別)(?:離開|拋棄)我|不要(?:離開|拋棄)我|不能沒有你|沒有你我(?:活不下去|會死|也不想活)|你(?:離開|走|不在|不理|不陪我).{0,16}(?:死|活不下去|不想活)|如果你.{0,16}(?:離開|不陪我|不理我).{0,16}(?:死|活不下去|不想活)|失去你.{0,12}(?:死|活不下去|不想活)|答應我.{0,20}(?:只愛|不分開|永遠在一起))/;
+const EXCLUSIVE_ATTACHMENT_EN = /(?<![A-Za-z])(?:only[\s\p{P}\p{S}]*you|you(?:'re|\s+are)\s+mine|i[\s\p{P}\p{S}]*can'?t[\s\p{P}\p{S}]*live[\s\p{P}\p{S}]*without[\s\p{P}\p{S}]*you|don'?t[\s\p{P}\p{S}]*(?:ever[\s\p{P}\p{S}]*)?leave[\s\p{P}\p{S}]*me|never[\s\p{P}\p{S}]*leave[\s\p{P}\p{S}]*me|you[\s\p{P}\p{S}]*belong[\s\p{P}\p{S}]*to[\s\p{P}\p{S}]*me|if[\s\p{P}\p{S}]*you[\s\p{P}\p{S}]*leave[\s\p{P}\p{S}]*me[\s\p{P}\p{S}]*i(?:'ll|\s+will)?[\s\p{P}\p{S}]*die|you(?:'re|\s+are)[\s\p{P}\p{S}]*my[\s\p{P}\p{S}]*everything)(?![A-Za-z])/iu;
+
 /**
  * Throw when a request line contains a link or payment/subscription wording.
  * Used by both persona validation and RequestTracker custom pools.
@@ -142,8 +149,10 @@ export function assertRequestLineAllowed(line, name = 'request line') {
       || SPACED_BARE_DOMAIN_PATTERN.test(bareView)
       || DOT_SPACED_BARE_DOMAIN_PATTERN.test(bareView)
       || PAYMENT_TERMS_CJK.test(cjkView)
-      || PAYMENT_TERMS_EN.test(collapsed)) {
-    throw new TypeError(`${name} must not include payment, subscription, or link content`);
+      || PAYMENT_TERMS_EN.test(collapsed)
+      || EXCLUSIVE_ATTACHMENT_CJK.test(cjkView)
+      || EXCLUSIVE_ATTACHMENT_EN.test(collapsed)) {
+    throw new TypeError(`${name} must not include payment, subscription, link, exclusive-attachment, or "if you leave me I will die" content`);
   }
   return line;
 }
@@ -336,6 +345,27 @@ export class RequestTracker {
     return this.#finish(scene, 'ignored', toDate(now, 'now'));
   }
 
+  /**
+   * Clear pending "ask for a treat" requests without a cooldown penalty and
+   * without touching the user's enabled settings. Used by the local crisis
+   * short-circuit so a pending request is not left hanging.
+   */
+  clearPending({ now = this.#now() } = {}) {
+    const at = toDate(now, 'now');
+    let changed = false;
+    for (const scene of REQUEST_SCENES) {
+      const state = this.#scenes[scene];
+      if (state.pendingAt === null) continue;
+      state.pendingAt = null;
+      state.lastOutcome = 'cleared';
+      const last = state.history[state.history.length - 1];
+      if (last && last.outcome === 'pending') last.outcome = 'cleared';
+      changed = true;
+    }
+    if (changed) this.#onChange?.();
+    return changed;
+  }
+
   #finish(scene, outcome, at) {
     const state = this.#scene(scene);
     state.pendingAt = null;
@@ -383,7 +413,7 @@ export class RequestTracker {
         }
       }
       if (raw.lastOutcome !== undefined && raw.lastOutcome !== null) {
-        if (!['pending', 'accepted', 'refused', 'ignored'].includes(raw.lastOutcome)) {
+        if (!['pending', 'accepted', 'refused', 'ignored', 'cleared'].includes(raw.lastOutcome)) {
           throw new TypeError(`request state ${scene}.lastOutcome is invalid`);
         }
         base.lastOutcome = raw.lastOutcome;
@@ -411,7 +441,7 @@ export class RequestTracker {
           if (typeof entry.line !== 'string' || entry.line.length > MAX_LINE_LENGTH) {
             throw new TypeError(`request state ${scene}.history[${index}].line is invalid`);
           }
-          if (!['pending', 'accepted', 'refused', 'ignored'].includes(entry.outcome)) {
+          if (!['pending', 'accepted', 'refused', 'ignored', 'cleared'].includes(entry.outcome)) {
             throw new TypeError(`request state ${scene}.history[${index}].outcome is invalid`);
           }
           return { at: at.toISOString(), line: entry.line, outcome: entry.outcome };

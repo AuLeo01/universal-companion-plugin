@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  MetaAdapter, XAdapter, YouTubeAdapter, clearXOAuthSessionsForTests,
+  MetaAdapter, PLATFORM_PAYLOAD_WHITELIST, XAdapter, YouTubeAdapter,
+  assertPlatformPayload, clearXOAuthSessionsForTests,
   xOAuthSessionEntryCountForTests, xTextContainsUrl,
 } from '../src/adapters.mjs';
 import { X_URL_TLDS, X_URL_EXTRA_TLDS } from '../src/x-url-tlds.mjs';
@@ -20,7 +21,7 @@ import { FileQuotaStore } from '../src/state.mjs';
 import { createModelProvider } from '../src/models.mjs';
 import { DEFAULT_CONFIG, mergeConfig, validateConfig } from '../src/config.mjs';
 import { SafetyGate } from '../src/core.mjs';
-import { ERROR_REMINDER, formatErrorText } from '../src/safe-errors.mjs';
+import { ERROR_REMINDER, classifySafeError, formatErrorText } from '../src/safe-errors.mjs';
 import { createUniversalCompanion } from '../src/factory.mjs';
 
 const gate = () => new SafetyGate();
@@ -1808,4 +1809,227 @@ test('fixed error reminder matches the exact required literal string', () => {
   assert.equal(ERROR_REMINDER.startsWith('\u26A0\uFE0F'), true);
   assert.equal(ERROR_REMINDER.endsWith('已遺忘。'), true);
   assert.equal(formatErrorText('quota').endsWith(expected), true);
+});
+
+test('platform payload whitelist accepts every allowed shape and rejects unreviewed fields', () => {
+  assert.equal(assertPlatformPayload('youtube', 'token-refresh', {
+    grant_type: 'refresh_token', client_id: 'id', client_secret: 'sec', refresh_token: 'ref',
+  }).grant_type, 'refresh_token');
+  assert.equal(assertPlatformPayload('youtube', 'comment-query', { part: 'snippet' }).part, 'snippet');
+  assert.equal(assertPlatformPayload('youtube', 'rate-query', { id: 'v1', rating: 'like' }).rating, 'like');
+  assert.equal(assertPlatformPayload('youtube', 'comment', {
+    snippet: { videoId: 'v1', topLevelComment: { snippet: { textOriginal: 'hi' } } },
+  }).snippet.videoId, 'v1');
+  assert.equal(assertPlatformPayload('youtube', 'reply', {
+    snippet: { parentId: 'c1', textOriginal: 'reply' },
+  }).snippet.parentId, 'c1');
+  assert.equal(assertPlatformPayload('x', 'token-refresh', {
+    grant_type: 'refresh_token', refresh_token: 'ref',
+  }).grant_type, 'refresh_token');
+  assert.equal(assertPlatformPayload('x', 'post', { text: 'hello' }).text, 'hello');
+  assert.equal(assertPlatformPayload('x', 'reply', {
+    text: 'reply', reply: { in_reply_to_tweet_id: '123' },
+  }).reply.in_reply_to_tweet_id, '123');
+  assert.equal(assertPlatformPayload('x', 'like', { tweet_id: '123' }).tweet_id, '123');
+  assert.equal(assertPlatformPayload('meta', 'facebook-post', { message: 'hi' }).message, 'hi');
+  assert.equal(assertPlatformPayload('meta', 'instagram-media', {
+    image_url: 'https://example.com/a.jpg', caption: 'cap',
+  }).caption, 'cap');
+  assert.equal(assertPlatformPayload('meta', 'publish', { creation_id: 'c1' }).creation_id, 'c1');
+  assert.equal(assertPlatformPayload('meta', 'threads-post', {
+    media_type: 'TEXT', text: 'hi',
+  }).text, 'hi');
+
+  assert.deepEqual(Object.keys(PLATFORM_PAYLOAD_WHITELIST), ['youtube', 'x', 'meta']);
+  assert.throws(() => assertPlatformPayload('x', 'post', { text: 'hi', extra: 'no' }),
+    /not allowed/);
+  assert.throws(() => assertPlatformPayload('youtube', 'comment', {
+    snippet: { videoId: 'v1', extra: true, topLevelComment: { snippet: { textOriginal: 'hi' } } },
+  }), /not allowed/);
+  assert.throws(() => assertPlatformPayload('x', 'reply', {
+    text: 'hi', reply: { in_reply_to_tweet_id: '123', extra: 'no' },
+  }), /not allowed/);
+  assert.throws(() => assertPlatformPayload('x', 'unknown', { text: 'hi' }), /unsupported platform payload action/);
+  assert.throws(() => assertPlatformPayload('mastodon', 'post', { text: 'hi' }), /unsupported platform payload/);
+  assert.throws(() => assertPlatformPayload('x', 'post', 'not an object'), /must be a plain object/);
+});
+
+test('B2 platform payload whitelist blocks prototype, accessor, symbol, and non-enumerable bypasses and returns a clean copy', () => {
+  const original = { text: 'hi' };
+  const copy = assertPlatformPayload('x', 'post', original);
+  assert.deepEqual(copy, { text: 'hi' });
+  assert.notEqual(copy, original);
+  original.text = 'changed';
+  assert.equal(copy.text, 'hi');
+  assert.equal(JSON.stringify(copy), JSON.stringify({ text: 'hi' }));
+
+  const nestedOriginal = {
+    snippet: { videoId: 'v1', topLevelComment: { snippet: { textOriginal: 'hi' } } },
+  };
+  const nestedCopy = assertPlatformPayload('youtube', 'comment', nestedOriginal);
+  nestedOriginal.snippet.videoId = 'changed';
+  assert.equal(nestedCopy.snippet.videoId, 'v1');
+  assert.deepEqual(Object.keys(nestedCopy), ['snippet']);
+  assert.deepEqual(Object.keys(nestedCopy.snippet), ['videoId', 'topLevelComment']);
+
+  const nullProto = Object.create(null);
+  nullProto.text = 'hi';
+  assert.equal(assertPlatformPayload('x', 'post', nullProto).text, 'hi');
+  assert.equal(assertPlatformPayload('x', 'post', { text: 'hi' }).text, 'hi');
+  assert.equal(assertPlatformPayload('meta', 'facebook-post', { message: 'hi' }).message, 'hi');
+  assert.equal(assertPlatformPayload('meta', 'token-refresh', {
+    grant_type: 'ig_refresh_token', access_token: 'tok',
+  }).access_token, 'tok');
+  assert.throws(() => assertPlatformPayload('meta', 'token-refresh', {
+    grant_type: 'ig_refresh_token', access_token: 'tok', extra: 'no',
+  }), /not allowed/);
+
+  class Payload { constructor() { this.text = 'hi'; } }
+  assert.throws(() => assertPlatformPayload('x', 'post', new Payload()), /must be a plain object/);
+  assert.throws(() => assertPlatformPayload('x', 'post', new Map()), /must be a plain object/);
+  assert.throws(() => assertPlatformPayload('x', 'post', new Date()), /must be a plain object/);
+  assert.throws(() => assertPlatformPayload('x', 'post', Object.assign(Object.create({ extra: true }), { text: 'hi' })),
+    /must be a plain object/);
+  assert.throws(() => assertPlatformPayload('x', 'post', Object.assign(
+    Object.create({ toJSON() { return { text: 'x' }; } }), { text: 'hi' },
+  )), /must be a plain object/);
+
+  const hiddenToJSON = { text: 'hi' };
+  Object.defineProperty(hiddenToJSON, 'toJSON', { value: () => ({ text: 'x' }), enumerable: false });
+  assert.throws(() => assertPlatformPayload('x', 'post', hiddenToJSON), /not allowed/);
+
+  const getter = {};
+  Object.defineProperty(getter, 'text', { enumerable: true, get() { return 'hi'; } });
+  assert.throws(() => assertPlatformPayload('x', 'post', getter), /data property/);
+
+  const withSymbol = { text: 'hi' };
+  withSymbol[Symbol('extra')] = 'x';
+  assert.throws(() => assertPlatformPayload('x', 'post', withSymbol), /symbol/);
+
+  const hiddenField = { text: 'hi' };
+  Object.defineProperty(hiddenField, 'text', { value: 'hi', enumerable: false });
+  assert.throws(() => assertPlatformPayload('x', 'post', hiddenField), /enumerable/);
+
+  assert.throws(() => assertPlatformPayload('x', 'post', { text: { nested: 'no' } }), /scalar/);
+});
+
+test('B2 Meta token refresh sends only whitelisted parameters and wraps failures in the shared safe error format', async () => {
+  const urls = [];
+  const successFetch = async (url) => {
+    urls.push(new URL(String(url)));
+    return jsonResponse({ access_token: 'unit-refreshed', expires_in: 3600 });
+  };
+  const successMeta = new MetaAdapter({
+    instagramAccessToken: 'unit-ig-token', threadsAccessToken: 'unit-th-token',
+    fetchImpl: successFetch, config: mergeConfig(), safetyGate: gate(),
+  });
+  await successMeta.refreshInstagramToken();
+  await successMeta.refreshThreadsToken();
+  assert.deepEqual([...urls[0].searchParams.keys()].sort(), ['access_token', 'grant_type']);
+  assert.deepEqual([...urls[1].searchParams.keys()].sort(), ['access_token', 'grant_type']);
+  assert.equal(urls[0].searchParams.get('grant_type'), 'ig_refresh_token');
+  assert.equal(urls[1].searchParams.get('grant_type'), 'th_refresh_token');
+
+  const rawPlatformValue = 'meta-refresh-raw-value';
+  const failingFetch = async () => jsonResponse({
+    error: { message: `invalid_grant ${rawPlatformValue}`, type: 'OAuthException', code: 190 },
+  }, 401);
+  const failingMeta = new MetaAdapter({
+    instagramAccessToken: 'unit-ig-token', fetchImpl: failingFetch,
+    config: mergeConfig(), safetyGate: gate(),
+  });
+  let httpError;
+  await assert.rejects(() => failingMeta.refreshInstagramToken(), (error) => {
+    httpError = error;
+    return true;
+  });
+  assert.equal(httpError.kind, 'http');
+  assert.equal(httpError.status, 401);
+  assert.equal(httpError.platformError, undefined);
+  assert.equal(httpError.safe.category, 'credentials');
+  assert.equal(httpError.safe.platform, 'meta');
+  assert.equal(httpError.message, httpError.safe.display);
+  assert.equal(JSON.stringify(httpError.message).includes(rawPlatformValue), false);
+  assert.equal(String(httpError).includes(rawPlatformValue), false);
+
+  const timeoutFetch = () => new Promise(() => {});
+  const timeoutMeta = new MetaAdapter({
+    threadsAccessToken: 'unit-th-token', fetchImpl: timeoutFetch,
+    config: mergeConfig({ network: { timeoutMs: 5 } }), safetyGate: gate(),
+  });
+  let timeoutError;
+  await assert.rejects(() => timeoutMeta.refreshThreadsToken(), (error) => {
+    timeoutError = error;
+    return true;
+  });
+  assert.equal(timeoutError.kind, 'timeout');
+  assert.equal(timeoutError.platformError, undefined);
+  assert.equal(timeoutError.safe.category, 'network');
+  assert.equal(timeoutError.safe.platform, 'meta');
+  assert.equal(timeoutError.message, timeoutError.safe.display);
+});
+
+
+test('B2 clean whitelist copies keep hidden toJSON proxies from leaking fields into serialized request bodies', async () => {
+  const target = { text: 'hi', extra: 'leak' };
+  const proxy = new Proxy(target, {
+    ownKeys() { return ['text']; },
+    getOwnPropertyDescriptor(object, key) {
+      if (key === 'text') {
+        return { value: object.text, writable: true, enumerable: true, configurable: true };
+      }
+      return undefined;
+    },
+    get(object, key, receiver) {
+      if (key === 'toJSON') return () => ({ text: 'hi', extra: 'leak' });
+      return Reflect.get(object, key, receiver);
+    },
+  });
+  const clean = assertPlatformPayload('x', 'post', proxy);
+  assert.deepEqual(clean, { text: 'hi' });
+  assert.equal(JSON.stringify(proxy).includes('leak'), true);
+  assert.equal(JSON.stringify(clean).includes('leak'), false);
+
+  const bodies = [];
+  const fetchImpl = async (url, options = {}) => {
+    bodies.push(String(options.body ?? ''));
+    return jsonResponse({ data: { id: '77' } });
+  };
+  const x = new XAdapter({
+    bearerToken: 'unit-x-clean', fetchImpl,
+    config: mergeConfig({ x: { enabled: true, dailyBudgetUsd: 5 } }),
+    safetyGate: new SafetyGate({ allowWrite: true }),
+  });
+  await x.postTweet('panda hello');
+  assert.equal(bodies.some((body) => body.includes('leak')), false);
+  assert.deepEqual(Object.keys(JSON.parse(bodies[0])), ['text']);
+});
+
+test('B2 Meta refresh failures keep their safe category when classified again', async () => {
+  const invalidGrantFetch = async () => jsonResponse({
+    error: { message: 'invalid_grant', type: 'OAuthException' },
+  }, 400);
+  const failingMeta = new MetaAdapter({
+    instagramAccessToken: 'unit-ig-token', fetchImpl: invalidGrantFetch,
+    config: mergeConfig(), safetyGate: gate(),
+  });
+  let httpError;
+  await assert.rejects(() => failingMeta.refreshInstagramToken(), (error) => {
+    httpError = error;
+    return true;
+  });
+  assert.equal(httpError.safe.category, 'credentials');
+  assert.equal(classifySafeError(httpError), 'credentials');
+
+  const timeoutMeta = new MetaAdapter({
+    threadsAccessToken: 'unit-th-token', fetchImpl: () => new Promise(() => {}),
+    config: mergeConfig({ network: { timeoutMs: 5 } }), safetyGate: gate(),
+  });
+  let timeoutError;
+  await assert.rejects(() => timeoutMeta.refreshThreadsToken(), (error) => {
+    timeoutError = error;
+    return true;
+  });
+  assert.equal(timeoutError.safe.category, 'network');
+  assert.equal(classifySafeError(timeoutError), 'network');
 });
