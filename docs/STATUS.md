@@ -6,11 +6,11 @@ This file summarizes the current release status, automated test status, and item
 
 ## 目前版本現況 / Current release status
 
-- P1 已完成於 review/installer；main 048f6f9 CI 綠。
-- main CI run `52520641877`：Ubuntu、Windows、macOS 三平台 success。
+- P1（Token 預算煞車與用量儀表板）已合併進 main（`3fb86a7`）。
+- main CI：Ubuntu 與 Windows 通過；macOS 這次未取得 GitHub hosted runner 並遇 server error 而取消，不是測試失敗。
 - 目前版本包含 Token 預算煞車與用量儀表板、心理危機本地支援與 AI 身分提醒、可設定安靜時段與時區、平台連線自檢與費用透明、統一錯誤出口與靜態掃描，以及本地宿主生活閉環與窗台。
-- P1 is complete on `review/installer`; `main` at `048f6f9` is CI green.
-- CI run `52520641877` on `main` passes on Ubuntu, Windows, and macOS.
+- P1 (token budget brake and usage dashboard) is merged into `main` (`3fb86a7`).
+- Main CI: Ubuntu and Windows pass; the macOS job was cancelled after failing to obtain a GitHub-hosted runner with a server error, which is not a test failure.
 - The current version includes the token budget brake and usage dashboard, local crisis support and AI identity reminder, configurable quiet hours and time zone, platform connection self-checks and cost transparency, the unified error exit and static scan, and the local host life loop and windowsill.
 
 ## 自動化測試狀態 / Automated test status
