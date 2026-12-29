@@ -329,7 +329,11 @@ own data under `stateDir` in two separate subdirectories:
   `monthlyTokens` default `4000000`, each an integer 1000–1000000000 or
   `null`; `dailyUsd` and `monthlyUsd`, each 0.01–100000 or `null`, default
   `null`; at least one limit is required while enabled; `confirmRisk` is
-  accepted only in settings updates and is never stored)),
+  accepted only in settings updates and is never stored), `nickname` (`value`
+  string or `null`, up to 20 characters; `reviewEnabled` default `true`;
+  `lastReviewAt` ISO time or `null`; `reviewIntervalDays` default `30`,
+  integer 1–365), `replyReview` (`enabled` default `true`; `timeoutMinutes`
+  default `1440`, integer 1–43200)),
   `identityReminder` (`firstLaunchShown`, `active`, `reason`,
   `lastShownAt`, `chatsSinceShown`, `dismissedAt`), `messages` (last 200: `id`, `role`
   `user`/`companion`/`system`, `text`, `kind`, `at`), `diary` (last 300:
@@ -361,7 +365,9 @@ own data under `stateDir` in two separate subdirectories:
   `free` with local `calls`, `estimate` (calls/input/output/total),
   `actual` (calls/input/output/total), and `models` keyed by model with
   the same estimate/actual split; only the latest 62 local days are kept),
-  and `nextMessageId`.
+  `notes` (local notes, newest kept up to 300), `dream` (`at`, `text`,
+  `sourceDates`, `sourceCount`, `localOnly` or `null`), and
+  `nextMessageId`.
 - **Model token budget and usage ledger:** `settings.budget` is validated
   on update; only changing from enabled to disabled requires
   `confirmRisk: true` and states the risk text, while saving other settings
@@ -389,6 +395,32 @@ own data under `stateDir` in two separate subdirectories:
   「我餓到無法動了，去睡覺囉」, and resumes with a wake probe once usage
   falls below 100%. Accounting failures are fail-open and write one safe
   four-column error record on surface `chatRecord`. See `docs/budget.md`.
+- **Expression enrichment state:** `settings.nickname` and
+  `settings.replyReview` are validated on load and update. Memory decay
+  uses `settings.life.memory.decayHalfLifeDays` (default `30`, 0.01–3650),
+  `decayMinWeight` (default `0.05`, 0.001–1), and `pinWeight` (default
+  `1`, 0.001–1). Notes live in the host state (up to 300); a sleep-time
+  dream summary is built locally from recent diary entries and notes
+  without a model call and is stored in `dream`; `snapshot()` exposes
+  `dream`, `notes`, `stickers`, `profiles`, and `settings.life.memoryEntries`.
+  Stickers are scanned from `stateDir/stickers` (subdirectories included;
+  accepted extensions and size limits in `docs/expression.md`) and are
+  checked by SafetyGate before any platform send. Drafts submitted through
+  `POST /api/drafts/platform` for `reply`/`comment` stay pending while
+  review is enabled; preview, edit, approve, and reject use
+  `POST /api/drafts/preview`, `/edit`, `/approve`, `/reject`, and expiry
+  never auto-sends. Memory pin/export/import use `POST /api/memory/pin`,
+  `GET /api/memory/export?format=json|markdown`, and `POST /api/memory/import`;
+  notes use `GET`/`POST /api/notes`; stickers use `GET /api/stickers` and
+  `POST /api/stickers/add|delete|check`; profiles use `GET /api/profiles`
+  and `POST /api/profiles/create|switch`. The default profile keeps
+  `stateDir/host/state.json` and `stateDir/core/state.json`; any other
+  profile uses `stateDir/profiles/<id>/host/state.json` and
+  `stateDir/profiles/<id>/core/state.json`, with stickers in
+  `stateDir/stickers` (default) or `stateDir/profiles/<id>/stickers`, so
+  memory, diary, budget, drafts, stickers, and usage stay isolated per
+  profile. Profile IDs are normalized to safe characters and path
+  traversal is rejected. See `docs/expression.md`.
 - **Quiet hours and time zone:** `settings.life.proactive.quietStart` /
   `quietEnd` (defaults `22:30` / `07:30`, may cross midnight) are the same
   shared setting changed by the installer Q&A, chat, and the settings page
@@ -673,7 +705,12 @@ own data under `stateDir` in two separate subdirectories:
   `estimate` 與 `actual` 各自含 calls/input/output/total，`models` 依
   模型分開同樣的估計與實際統計）；只保留最近 62 天；本機模型不計入
   煞車，`counted` 有服務商實際 usage 時用實際值否則用估算）與下一個
-  訊息編號；信封同樣是 `companion-state`、
+  訊息編號；另有 `settings.nickname`（`value` 最多 20 字、`reviewEnabled`
+  預設 `true`、`lastReviewAt`、`reviewIntervalDays` 預設 `30`，整數
+  1–365）、`settings.replyReview`（`enabled` 預設 `true`、`timeoutMinutes`
+  預設 `1440`，整數 1–43200）、隨筆 `notes`（最多 300 筆）與做夢摘要
+  `dream`（`at`、`text`、`sourceDates`、`sourceCount`、`localOnly`）；
+  信封同樣是 `companion-state`、
   `schemaVersion: 1`，內層 `schema: 1`。
 - `stateDir/core/state.json`（以及需要時的 `quota.json`／`quota.lock`）：
   陪伴核心狀態，規則同本文件前述核心狀態契約。
@@ -696,6 +733,29 @@ own data under `stateDir` in two separate subdirectories:
   預設、門檻、精簡旗標、`brakeApplies` 與說明；本機模型回報
   `brakeApplies: false`、等級 `normal`）。記帳失敗採 fail-open，只在畫面
   「聊天紀錄」寫入一筆四欄安全錯誤紀錄。詳見 `docs/budget.md`。
+
+- **表達豐富化狀態：** 設定更新與載入時驗證 `settings.nickname` 與
+  `settings.replyReview`。記憶衰減使用 `settings.life.memory` 的
+  `decayHalfLifeDays`（預設 `30`，0.01–3650）、`decayMinWeight`
+  （預設 `0.05`，0.001–1）與 `pinWeight`（預設 `1`，0.001–1）。隨筆
+  存在宿主狀態（最多 300 筆）；睡眠時本地以近日日記與隨筆整理做夢摘要，
+  不呼叫模型，存於 `dream`；`snapshot()` 回傳 `dream`、`notes`、
+  `stickers`、`profiles` 與 `settings.life.memoryEntries`。貼圖從
+  `stateDir/stickers`（含子目錄）掃描，允許副檔名與大小限制見
+  `docs/expression.md`，送往平台前經 SafetyGate 檢查。二級審核開啟時，
+  經 `POST /api/drafts/platform` 送出的 `reply`／`comment` 草稿維持
+  pending；預覽、修改、核准、駁回分別使用 `POST /api/drafts/preview`、
+  `/edit`、`/approve`、`/reject`，逾時不自動送出。記憶釘選／匯出／匯入
+  使用 `POST /api/memory/pin`、`GET /api/memory/export?format=json|markdown`
+  與 `POST /api/memory/import`；隨筆使用 `GET`／`POST /api/notes`；
+  貼圖使用 `GET /api/stickers` 與 `POST /api/stickers/add|delete|check`；
+  實例使用 `GET /api/profiles` 與 `POST /api/profiles/create|switch`。
+  預設實例沿用 `stateDir/host/state.json` 與 `stateDir/core/state.json`，
+  其他實例使用 `stateDir/profiles/<id>/host/state.json` 與
+  `stateDir/profiles/<id>/core/state.json`，貼圖分別在
+  `stateDir/stickers` 與 `stateDir/profiles/<id>/stickers`；記憶、日記、
+  預算、草稿、貼圖與用量各自隔離；實例 ID 會正規化為安全字元並拒絕
+  路徑穿越。詳見 `docs/expression.md`。
 
 預設狀態目錄依序為 `UCP_STATE_DIR`、Windows 的 `%APPDATA%\UniversalCompanion`、
 macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的

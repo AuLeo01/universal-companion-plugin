@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -402,11 +402,47 @@ test('manifest hashes match checkout line-ending conversion', async () => {
   for (const line of manifest.split('\n')) {
     if (!line.trim()) continue;
     const [expected, path] = [line.slice(0, 64), line.slice(66)];
+    if (/\.(?:webp|png|jpe?g|gif|ico)$/i.test(path)) {
+      const bytes = await readFile(join(projectRoot, path));
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, path);
+      continue;
+    }
     let text = (await readFile(join(projectRoot, path), 'utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     if (/\.(bat|ps1)$/.test(path)) text = text.replace(/\n/g, '\r\n');
     else if (!text.endsWith('\n')) text += '\n';
     const content = Buffer.from(text, 'utf8');
     assert.equal(createHash('sha256').update(content).digest('hex'), expected, path);
+  }
+});
+
+test('binary manifest hashes use raw bytes and detect a one-byte change', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-binary-integrity-'));
+  try {
+    await mkdir(join(sandbox, 'scripts'));
+    await mkdir(join(sandbox, 'src'));
+    await mkdir(join(sandbox, 'test'));
+    await mkdir(join(sandbox, 'assets'));
+    await cp(join(projectRoot, 'scripts', 'verify-integrity.mjs'), join(sandbox, 'scripts', 'verify-integrity.mjs'));
+    const bytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0xff, 0x0a, 0x0d, 0x57, 0x45, 0x42, 0x50]);
+    const binaryPath = join(sandbox, 'assets', 'host-character-8bit.webp');
+    await writeFile(binaryPath, bytes);
+    const expected = createHash('sha256').update(bytes).digest('hex');
+    const verifier = await readFile(join(sandbox, 'scripts', 'verify-integrity.mjs'));
+    const verifierHash = createHash('sha256').update(verifier).digest('hex');
+    const manifest = `${expected}  assets/host-character-8bit.webp\n${verifierHash}  scripts/verify-integrity.mjs\n`;
+    await writeFile(join(sandbox, 'SHA256SUMS'), manifest);
+    const pass = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], { cwd: sandbox, encoding: 'utf8' });
+    assert.equal(pass.status, 0, `${pass.stdout}\n${pass.stderr}`);
+    const sha256sum = spawnSync('sha256sum', ['-c', 'SHA256SUMS'], { cwd: sandbox, encoding: 'utf8' });
+    if (!sha256sum.error) assert.equal(sha256sum.status, 0, `${sha256sum.stdout}\n${sha256sum.stderr}`);
+    const changed = Buffer.from(bytes);
+    changed[changed.length - 1] ^= 0x01;
+    await writeFile(binaryPath, changed);
+    const failed = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], { cwd: sandbox, encoding: 'utf8' });
+    assert.notEqual(failed.status, 0);
+    assert.match(`${failed.stdout}\n${failed.stderr}`, /檔案與 manifest 不符：assets\/host-character-8bit\.webp/);
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
   }
 });
 

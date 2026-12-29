@@ -382,6 +382,34 @@ export class WriteJournal {
     return journalRecordView(record);
   }
 
+  // Edit the human-visible text of a pending draft. Kept separate from
+  // update() so platform/action/text stay immutable through the generic
+  // transition path; only pending records can be edited.
+  editPending(id, patch) {
+    const record = this.#records.get(id);
+    if (!record) throw new TypeError(`unknown write record: ${id}`);
+    if (!isPlainObject(patch)) throw new TypeError('patch must be an object');
+    for (const key of Object.keys(patch)) {
+      if (key !== 'text') throw new TypeError(`pending draft field is not editable: ${key}`);
+    }
+    if (record.status !== 'pending') {
+      throw new Error(`blocked: write record is ${record.status}, not pending`);
+    }
+    if (record.action === 'like') throw new TypeError('like drafts do not carry editable text');
+    if (typeof patch.text !== 'string' || patch.text.trim() === '') {
+      throw new TypeError('draft.text is required');
+    }
+    const text = this.#gate.assertSafeText(patch.text);
+    const limit = TEXT_LIMITS[`${record.platform}:${record.action}`];
+    if (limit !== undefined && text.length > limit) {
+      throw new TypeError(`draft.text exceeds ${limit} characters`);
+    }
+    record.text = text;
+    record.updatedAt = this.#nowIso();
+    this.#onChange?.();
+    return journalRecordView(record);
+  }
+
   snapshot() {
     return {
       records: [...this.#records.values()].map((record) => journalRecordView(record, false)),
@@ -701,6 +729,10 @@ export class WriteService {
       throw new Error(`blocked: write record is ${record.status}, cannot discard`);
     }
     return this.#journal.update(id, { status: 'discarded', error: null });
+  }
+
+  edit(id, { text } = {}) {
+    return this.#journal.editPending(id, { text });
   }
 
   // Host disposition of an unknown record after manual/read-back checks.

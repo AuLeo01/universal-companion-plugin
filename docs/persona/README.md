@@ -224,6 +224,16 @@ Cyrillic U+0430、Cyrillic U+0455、希臘 U+03B1 等長得很像的
   預設全開，設定頁可切換。你明確說喜歡／不喜歡，會被
   規則式歸納成長期偏好（去重、有上限）。來源只接受
   youtube／x／facebook／instagram／threads，或無網址的 local。
+  記憶依年齡衰減（預設半衰期 30 天、最低權重 0.05），釘選權重固定為 1
+  且永不衰減；可匯出 JSON 或白話 Markdown，匯入先驗證再還原。
+
+- **表達豐富化（`src/expression.mjs`、宿主設定）**
+  聊天可用四種固定句型改稱呼（最長 20 字），每 30 天回顧一次且可關閉；
+  隨筆與睡眠時本地整理的做夢摘要不呼叫模型、附來源日期且不假裝經歷；
+  本機貼圖目錄依情緒標籤對應，送平台前過 SafetyGate；平台回覆與留言
+  預設二級審核（預覽／修改／核准／駁回，逾時不自動送出）；多實例人設
+  以設定檔目錄隔離記憶、日記與預算。完整數值見
+  [表達豐富化說明](../expression.md)。
 
 - **窗台足跡（`WindowsillBook`）**
   按天記錄看過的內容、想法、預約與日記，`day(dateKey)`／
@@ -568,6 +578,20 @@ host settings page exposes them.
   are rule-summarized into long-term preferences with dedupe and a
   cap. Sources must be youtube / x / facebook / instagram /
   threads, or local with no URL.
+  Memories decay with age (default half-life 30 days, minimum weight
+  0.05); pinned memories keep weight 1 and never decay. Export supports
+  JSON and plain-language Markdown, and import validates before restoring.
+
+- **Expression enrichment (`src/expression.mjs`, host settings)**
+  Four fixed chat sentences change the nickname (up to 20 characters),
+  with a review reminder every 30 days that can be disabled; notes and
+  a local dream summary built during sleep call no model, include source
+  dates, and never pretend to be an experienced dream; the local sticker
+  catalog maps files to emotion tags and passes SafetyGate before any
+  platform send; platform replies and comments default to second-level
+  review (preview, edit, approve, reject; expiry never auto-sends);
+  multiple persona profiles isolate memory, diary, and budget by profile
+  directory. See [expression enrichment](../expression.md) for every value.
 
 - **Windowsill footprint (`WindowsillBook`)**
   Per-day record of seen items, thoughts, appointments, and diary

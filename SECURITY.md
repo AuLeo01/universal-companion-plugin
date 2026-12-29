@@ -22,6 +22,7 @@
 - 有宿主（host，負責實際跑起來的那一層程式）狀態目錄時，狀態檔與額度檔會以**原子寫入（atomic write，要嘛整份寫好、要嘛維持原樣，不會寫到一半壞掉）** 方式儲存，目錄權限 `0700`、檔案權限 `0600`（白話說：只有你自己的帳號能看，其他人看不到），並附 SHA-256 校驗碼（checksum，像檔案的指紋，內容被改過就對不起來）。
 - 檔案損壞時會直接拒絕使用，**絕不默默覆寫**；要復原必須明確執行隔離（quarantine，把壞檔隔開保存），也就是 `StateStore.quarantine()` / `FileQuotaStore.quarantine()`。
 - 額度帳本只存憑據的 SHA-256 指紋，不存憑據本身。細節見 `docs/host/state-contract.md`。
+- 完整性清單 `SHA256SUMS` 對文字檔使用正規化換行後的 SHA-256，對二進位圖片（`.webp`／`.png`／`.jpg`／`.jpeg`／`.gif`／`.ico`）使用原始位元組 SHA-256，清單值可直接以 `sha256sum -c` 驗證；二進位檔在 `.gitattributes` 標記為 `binary`，避免換行轉換，任何一個位元組變動都會使雜湊不符。
 
 ## 4. SafetyGate（安全閘門）：是後盾，不是保證
 
@@ -148,8 +149,13 @@
 - **估計與實際分開（保守計）。** 估算 Token／金額與服務商回傳的 `usage`／`usageMetadata` 分開保存；實際總量採 `max(回報 total, input+output)`，不重複加總，只有 total 時仍算實際，超出 input+output 的 Token 以 output 單價保守計；Anthropic 的 cache read／cache creation Token 併入 input。有實際 usage 的那次以實際值計入煞車，否則以估算值計入，儀表板白話標示；金額以微美元整數比較，價格表為估算參考而非帳單。本機模型的 estimate 與 actual 也分開保存並依模型統計，仍不計入煞車。記帳失敗採 fail-open，不影響回覆，只在日記寫入一筆四欄安全錯誤紀錄（畫面「聊天紀錄」），不輸出原始錯誤。用量帳本保留 62 天，不含憑據或訊息原文。
 - **無充值誘導。** 預算功能與相關文字不附任何付費、訂閱、充值或外部連結；關閉風險與本機免費文字通過既有請求台詞過濾規則，撒嬌兩場景的 0.001 機率、7 天冷卻與台詞分池不變。精簡模式聊天後仍可能出現的 0.001 每日請求屬聊天互動，不是主動聯繫。所有可調數值與位置見 `docs/budget.md`。
 
+## 18. 表達豐富化的安全邊界
+- **稱呼與做夢摘要。** 稱呼只接受四種固定句型與 1–20 字名稱，拒絕控制字元；聊天更改稱呼即時回覆、不呼叫模型，回顧提醒每 30 天最多一次且可關閉。做夢摘要在睡眠期間由本地日記與隨筆整理，不呼叫模型、不發網路請求，明確標示是本地摘要而非真實經歷，並排除帶 `errorCategory` 的錯誤紀錄。
+- **貼圖。** 貼圖只從本機 `stickers/` 目錄掃描，限 `.png`／`.jpg`／`.jpeg`／`.gif`／`.webp`／`.svg`、單檔 2 MB、最多 100 張；刪除與新增都限制在該目錄內並拒絕路徑穿越。送往平台前，名稱、情緒與中文標籤必須通過 SafetyGate；未通過或已被刪除的貼圖不送出，也不會自動上傳到任何平台。
+- **二級回覆審核。** 平台 `reply`／`comment` 草稿預設保持 pending，須經預覽、修改、核准或駁回；修改仍走 SafetyGate 與文字長度限制。審核逾時（預設 1440 分鐘）只標示逾時，不自動送出；核准時附帶的貼圖會重新檢查存在與 SafetyGate。`post` 流程不變，關閉審核後回覆與留言才可直接送出。
+- **記憶匯出／匯入與多實例。** 匯出提供 JSON 與白話 Markdown；匯入先在暫存記憶體驗證格式與政策欄位，失敗時不覆蓋現有記憶。多實例以設定檔目錄隔離，實例 ID 限英數字、底線與連字號並拒絕路徑穿越；切換只改變使用中的狀態檔，不複製或合併資料，匯出匯入只影響單一實例。
+- **安全行為不變。** 表達豐富化不新增付費、訂閱、充值或外部連結；P0 危機干預（不呼叫模型、不存原句、清除撒嬌與待處理安靜時段候選）、elevated 本地支持、AI 身分提醒、錯誤分類、三處拆分與憲章逐字皆維持不變。所有可調數值與位置見 `docs/expression.md`。
 ---
-
 謝謝你讀完！如果只記三件事，請記這三件：憑據不要提交、錯誤原文不要外傳、unknown 不要重發。其他的，交給上面這些檢查慢慢守著就好。
 
 ---
@@ -172,6 +178,12 @@
   refused, never silently overwritten; recovery is explicit quarantine
   (`StateStore.quarantine()` / `FileQuotaStore.quarantine()`). Quota ledgers store only SHA-256
   credential fingerprints. See `docs/host/state-contract.md`.
+- The integrity manifest `SHA256SUMS` hashes text files after newline
+  normalization and hashes binary images (`.webp`/`.png`/`.jpg`/`.jpeg`/
+  `.gif`/`.ico`) as raw bytes, so entries can be verified with
+  `sha256sum -c`. Binary formats are marked `binary` in `.gitattributes`
+  to prevent line-ending conversion; changing any single byte changes the
+  hash.
 - X owned-read pricing and likes trust only the API-verified token identity.
 - The safety gate's secret detection is heuristic: it blocks common
   credential formats and assignments, but cannot guarantee catching every
@@ -726,6 +738,35 @@
   daily request that can follow a compact chat is a chat interaction, not
   proactive contact. Every adjustable value and its location are listed in
   `docs/budget.md`.
+- **Expression enrichment boundaries.** Nicknames accept only four fixed
+  chat sentences and 1–20 characters, rejecting control characters; chat
+  changes reply immediately without a model call, and the review reminder
+  appears at most once every 30 days and can be disabled. Sleep-time dream
+  summaries are built locally from diary entries and notes with no model
+  call and no network request, state plainly that they are local summaries
+  rather than experienced dreams, and exclude entries carrying
+  `errorCategory`. Stickers are scanned only from the local `stickers/`
+  directory (`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.svg`, 2 MB per file, at
+  most 100), add/delete stays inside that directory and rejects path
+  traversal, and the name, emotion, and label must pass SafetyGate before
+  any platform send; failed or deleted stickers are not sent, and nothing
+  uploads automatically. Platform `reply`/`comment` drafts stay pending by
+  default for preview, edit, approve, or reject; edits still pass
+  SafetyGate and length limits, timeout (default 1440 minutes) marks the
+  draft expired without auto-sending, and approval re-checks any attached
+  sticker. `post` is unchanged, and only disabling review allows direct
+  reply/comment sends. Memory export offers JSON and plain-language
+  Markdown; import validates format and policy fields in temporary memory
+  and never overwrites existing memory on failure. Profiles isolate state
+  by directory, restrict profile IDs to letters, digits, underscore, and
+  hyphen, and reject path traversal; switching changes only the active
+  state file without copying or merging data, and export/import affects one
+  profile only. Expression enrichment adds no paid, subscription, top-up,
+  or external links; P0 crisis handling (no model call, no original text
+  stored, affection and pending quiet-hours candidates cleared), elevated
+  local support, the AI identity reminder, error classification, the
+  three-part split, and verbatim charter text are unchanged. Every
+  adjustable value and its location are listed in `docs/expression.md`.
 - **Risk circuit breakers** back off per platform on repeated
   429/403/5xx: reads are refused and auto writes held as pending during
   cooldown, then a single half-open probe decides recovery. Breaker

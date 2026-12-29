@@ -1,0 +1,183 @@
+# 表達豐富化：記憶、稱呼、貼圖、回顧與多實例
+
+這份文件說明虛擬女兒定位下的表達豐富化功能，以及所有可調整數值。核心純邏輯在 `src/expression.mjs`（稱呼句型、情緒標籤、做夢摘要文字、二級審核常數），記憶衰減與匯出在 `src/life.mjs`，宿主行為與狀態在 `src/local-host.mjs`。所有功能都在本機運作；除了原本的聊天模型呼叫之外，這些整理與掃描不新增任何模型或網路呼叫。
+
+## 1. 記憶衰減、釘選與匯出
+
+記憶權重依年齡衰減，公式如下：
+
+```
+weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
+```
+
+- 剛寫入的記憶權重為 1，每過一個半衰期減半，低於 `minWeight` 時以 `minWeight` 計。
+- 召喚排序先看權重，權重相同時以較新的 `createdAt` 優先，再以索引排序。
+- 釘選的記憶權重固定為 `pinWeight`，永不衰減；清理與裁切（prune／trim）會先保留釘選項目。
+- 短期記憶、長期記憶與日記各自沿用原本的保留天數（短期預設 14 天、日記預設 90 天、長期上限預設 200 筆），衰減只影響召回排序，不會提前刪除日記。
+
+匯出提供兩種格式：
+
+- JSON：完整記憶狀態，可再匯入還原。
+- 白話 Markdown：給人閱讀的摘要，內含可還原的 JSON 區塊。
+
+匯入前會先解析並在暫存記憶體中驗證，格式錯誤或政策欄位不合法時拒絕，不覆蓋現有記憶；驗證通過才還原。匯出與匯入的往返（含釘選與衰減設定）有自動化測試。
+
+## 2. 隨筆與做夢摘要
+
+- 隨筆（notes）是使用者在本機新增的短句，最多保留 `MAX_NOTES` 筆（預設 300），超過時丟棄最舊的。
+- 進入睡眠時，宿主在本地從最近 `retentionDays` 天（沿用日記保留天數，預設 90 天）的日記與隨筆挑出最近 `maxSourceEntries` 筆，每筆截取至多 `maxSnippetChars` 字，整理成做夢摘要。
+- 整理過程不呼叫模型、不發網路請求。摘要文字明確寫出「這是我睡前在本地整理的摘要，沒有呼叫模型，也不是我真的經歷過的夢。」，並附上來源日期；沒有資料時也如實說明。
+- 錯誤紀錄（含 `errorCategory` 的項目）不會進入摘要。
+- 醒來後先留下做夢摘要，再產生原本的醒來報平安訊息。
+
+## 3. 稱呼約定
+
+- 稱呼欄位可由設定直接填寫，也可在聊天中輸入固定句型即時更改，不呼叫模型。支援四種句型：
+  - `叫我○○`（可加「請／以後／之後」）
+  - `你可以叫我○○`
+  - `我的稱呼是○○`
+  - `稱呼我為○○`
+- 名稱長度 1–20 字，不接受控制字元；引號會自動去除。
+- 若開啟回顧提醒，每 `reviewIntervalDays` 天（預設 30 天）最多提醒一次，詢問是否仍使用這個稱呼；提醒可獨立關閉，關閉後不再出現。
+- 稱呼設定只影響角色對使用者的稱呼，不改變系統提示中的安全規則。
+
+## 4. 表情包（貼圖）
+
+- 宿主掃描本機狀態目錄下的 `stickers/` 目錄（含子目錄），只接受 `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg`，單檔上限 2 MB，最多 `maxStickers` 張（預設 100）。
+- 情緒由檔名或目錄名稱對應：`<情緒>_<名稱>.<副檔名>`、`<情緒>-<名稱>.<副檔名>`，或放在以情緒命名的子目錄中。認不得的前綴會歸為 `neutral`。
+- 情緒標籤：`happy`（開心／快樂／高興／笑）、`sad`（難過／傷心／哭）、`angry`（生氣／怒／氣）、`surprised`（驚訝／吃驚／嚇到）、`love`（喜歡／愛心／撒嬌）、`tired`（累了／想睡／疲倦）、`neutral`（平常／一般／中性，預設）。
+- 使用者可在設定頁或 API 新增、刪除貼圖，也可單張檢查是否可送往平台。送出到平台前，貼圖的名稱、情緒與中文標籤會先經過 SafetyGate；未通過者不送出。
+- 貼圖只存在本機狀態目錄，不會自動上傳到任何平台。
+
+## 5. 二級回覆審核
+
+- 預設開啟。套用於送往平台的 `reply` 與 `comment` 草稿；`post` 維持原本流程。
+- 草稿建立後為 pending，必須經使用者「預覽、修改、核准、駁回」其中流程：可先預覽、修改文字（仍走 SafetyGate 與長度限制）、核准送出或駁回。
+- 審核逾時（預設 1440 分鐘）不會自動送出，草稿留在 pending 並標示已逾時；使用者仍可預覽、修改、核准或駁回。
+- 核准送出時若草稿附帶貼圖，會先重新檢查該貼圖仍存在且通過 SafetyGate；被刪除或不安全時不送出。
+- 關閉二級審核後，回覆與留言草稿可依原本流程直接送出；`post` 不受影響。
+- 使用者可調整審核開關與逾時分鐘數（1–43200 分鐘）。
+
+## 6. 多實例人設
+
+- 狀態以設定檔 ID 隔離：預設實例使用原本的狀態目錄，其他實例使用 `<狀態目錄>/profiles/<id>`。各實例的記憶、日記、預算、草稿、貼圖、設定與用量帳本各自獨立。
+- 切換實例只切換目前使用的狀態檔，不複製或合併彼此的資料；切換後畫面與 API 只讀寫該實例的狀態。
+- 建立與切換可從設定頁或 API 操作；預設實例永遠存在，不可刪除。實例 ID 會正規化並限制在安全字元內，避免路徑穿越。
+- 匯出與匯入以單一實例為單位，還原後不會影響其他實例。
+
+## 可調數值總表
+
+| 名稱 | 預設值 | 範圍 | 定義位置 | 說明 |
+| --- | --- | --- | --- | --- |
+| `MEMORY_POLICY.decay.halfLifeDays` | 30 | 0.01–3650（設定驗證） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.decayHalfLifeDays`） | 記憶衰減半衰期（天） |
+| `MEMORY_POLICY.decay.minWeight` | 0.05 | 0.001–1（設定驗證） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.decayMinWeight`） | 衰減後最低權重 |
+| `MEMORY_POLICY.decay.pinWeight` | 1 | 0.001–1（設定驗證） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.pinWeight`） | 釘選記憶固定權重 |
+| `NICKNAME_POLICY.maxLength` | 20 | 1–20 字 | `src/expression.mjs` | 稱呼長度上限 |
+| `NICKNAME_POLICY.reviewIntervalDays` | 30 | 1–365 | `src/expression.mjs`、`src/local-host.mjs`（`settings.nickname.reviewIntervalDays`） | 稱呼回顧間隔（天） |
+| `settings.nickname.reviewEnabled` | true | true／false | `src/local-host.mjs` | 是否啟用稱呼回顧提醒 |
+| `STICKER_POLICY.maxStickers` | 100 | 固定上限 | `src/expression.mjs` | 本機貼圖張數上限 |
+| `STICKER_POLICY.maxNameLength` | 40 | 40 字截斷 | `src/expression.mjs` | 貼圖顯示名稱長度上限 |
+| `STICKER_POLICY.extensions` | `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg` | 固定清單 | `src/expression.mjs` | 允許的貼圖副檔名 |
+| 貼圖單檔大小 | 2 MB | 固定上限 | `src/local-host.mjs` | 新增貼圖時的檔案大小上限 |
+| `DREAM_POLICY.retentionDays` | 90（沿用日記保留天數） | 1–3650（日記設定） | `src/expression.mjs`、`src/local-host.mjs`（`settings.life.memory.diaryRetentionDays`） | 做夢摘要取用資料的天數 |
+| `DREAM_POLICY.maxSourceEntries` | 8 | 固定上限 | `src/expression.mjs` | 做夢摘要最多取用的日記／隨筆筆數 |
+| `DREAM_POLICY.maxSnippetChars` | 120 | 固定上限 | `src/expression.mjs` | 每筆摘要擷取字數 |
+| `MAX_NOTES` | 300 | 固定上限 | `src/local-host.mjs` | 隨筆保留筆數 |
+| `REPLY_REVIEW_POLICY.defaultEnabled` | true | true／false | `src/expression.mjs`、`src/local-host.mjs`（`settings.replyReview.enabled`） | 二級回覆審核預設開關 |
+| `REPLY_REVIEW_POLICY.defaultTimeoutMinutes` | 1440 | 1–43200（設定驗證） | `src/expression.mjs`、`src/local-host.mjs`（`settings.replyReview.timeoutMinutes`） | 草稿審核逾時（分鐘），逾時不自動送出 |
+| `MAX_BODY_BYTES` | 1 MB | 固定上限 | `src/local-host.mjs` | 本地宿主 HTTP 請求內文大小上限 |
+
+以上數值若未在設定頁提供欄位，仍可透過設定檔或 API 的對應欄位調整；調整後的行為以本表與各模組常數為準。
+
+---
+
+# Expression enrichment: memory, nickname, stickers, review, and profiles
+
+This document describes the expression-enrichment features for the virtual-daughter role, together with every adjustable value. Pure logic lives in `src/expression.mjs` (nickname sentences, emotion tags, dream-summary text, reply-review constants), memory decay and export live in `src/life.mjs`, and host behavior and state live in `src/local-host.mjs`. Everything runs locally; apart from the existing chat model calls, these scans and summaries add no model or network calls.
+
+## 1. Memory decay, pinning, and export
+
+Memory weight decays with age:
+
+```
+weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
+```
+
+- A new memory starts at weight 1, halves every half-life, and never falls below `minWeight`.
+- Recall sorts by weight first, then newer `createdAt`, then index.
+- Pinned memories keep a fixed `pinWeight` and never decay; prune and trim keep pinned entries first.
+- Short-term memory, long-term memory, and diary keep their existing retention settings (short-term default 14 days, diary default 90 days, long-term default 200 entries). Decay changes recall order only and does not delete diary entries early.
+
+Export has two formats:
+
+- JSON: the full memory state, restorable by import.
+- Plain-language Markdown: a human-readable summary with a restorable JSON block.
+
+Import parses and validates in temporary memory first; malformed data or invalid policy fields are rejected without overwriting existing memory. Only validated data is restored. Round-trip tests cover export and import, including pinned entries and decay settings.
+
+## 2. Notes and dream summaries
+
+- Notes are short user entries kept locally, up to `MAX_NOTES` (default 300); the oldest are dropped first.
+- When entering sleep, the host locally builds a dream summary from diary entries and notes in the last `retentionDays` days (the diary retention setting, default 90), taking the latest `maxSourceEntries` entries and at most `maxSnippetChars` characters each.
+- This summary makes no model call and no network request. Its text states plainly: 「這是我睡前在本地整理的摘要，沒有呼叫模型，也不是我真的經歷過的夢。」 and includes source dates; it also says so when there is nothing to summarize.
+- Error records (entries with `errorCategory`) are excluded.
+- On waking, the dream summary is recorded first, followed by the existing wake-greeting message.
+
+## 3. Nickname convention
+
+- The nickname can be set in settings or changed instantly in chat with fixed sentences, without calling the model:
+  - `叫我○○` (optionally prefixed with 請／以後／之後)
+  - `你可以叫我○○`
+  - `我的稱呼是○○`
+  - `稱呼我為○○`
+- Names are 1–20 characters; control characters are rejected and surrounding quotes are removed.
+- When review reminders are enabled, at most one reminder appears every `reviewIntervalDays` days (default 30) asking whether to keep the nickname. Reminders can be disabled separately.
+- The nickname only changes how the character addresses the user; it does not alter safety rules in the system prompt.
+
+## 4. Stickers
+
+- The host scans `stickers/` under the local state directory (including subdirectories). Accepted extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`; each file is limited to 2 MB and the catalog to `maxStickers` images (default 100).
+- Emotion comes from the file name (`<emotion>_<name>.<ext>`, `<emotion>-<name>.<ext>`) or an emotion-named subdirectory. Unknown prefixes fall back to `neutral`.
+- Emotion tags: `happy` (開心／快樂／高興／笑), `sad` (難過／傷心／哭), `angry` (生氣／怒／氣), `surprised` (驚訝／吃驚／嚇到), `love` (喜歡／愛心／撒嬌), `tired` (累了／想睡／疲倦), `neutral` (平常／一般／中性, default).
+- Users can add, delete, and check stickers in settings or via API. Before a sticker is sent to a platform, its name, emotion, and label pass through the SafetyGate; failures are not sent.
+- Stickers stay in the local state directory and are never uploaded automatically.
+
+## 5. Second-level reply review
+
+- Enabled by default. Applies to platform-bound `reply` and `comment` drafts; `post` keeps its existing flow.
+- A draft starts pending and requires the user to preview, edit, approve, or reject it: preview the text, edit it (still subject to SafetyGate and length limits), approve for sending, or reject.
+- A review timeout (default 1440 minutes) never auto-sends; the draft stays pending and is marked expired, and the user can still preview, edit, approve, or reject it.
+- On approval, an attached sticker is re-checked for existence and SafetyGate clearance; a deleted or unsafe sticker is not sent.
+- With review disabled, reply and comment drafts may be sent directly as before; `post` is unaffected.
+- Review on/off and timeout minutes (1–43200) are adjustable.
+
+## 6. Multiple persona profiles
+
+- State is isolated by profile ID: the default profile uses the existing state directory, and other profiles use `<state dir>/profiles/<id>`. Each profile has its own memory, diary, budget, drafts, stickers, settings, and usage ledger.
+- Switching profiles only changes which state file is active; data is never copied or merged between profiles, and the UI and API read and write only the active profile.
+- Profiles can be created and switched in settings or via API. The default profile always exists and cannot be deleted. Profile IDs are normalized and restricted to safe characters to prevent path traversal.
+- Export and import operate on one profile and never affect others.
+
+## Adjustable values
+
+| Name | Default | Range | Definition | Purpose |
+| --- | --- | --- | --- | --- |
+| `MEMORY_POLICY.decay.halfLifeDays` | 30 | 0.01–3650 (settings validation) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.decayHalfLifeDays`) | Memory decay half-life in days |
+| `MEMORY_POLICY.decay.minWeight` | 0.05 | 0.001–1 (settings validation) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.decayMinWeight`) | Minimum decayed weight |
+| `MEMORY_POLICY.decay.pinWeight` | 1 | 0.001–1 (settings validation) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.pinWeight`) | Fixed weight for pinned memories |
+| `NICKNAME_POLICY.maxLength` | 20 | 1–20 characters | `src/expression.mjs` | Nickname length limit |
+| `NICKNAME_POLICY.reviewIntervalDays` | 30 | 1–365 | `src/expression.mjs`, `src/local-host.mjs` (`settings.nickname.reviewIntervalDays`) | Nickname review interval in days |
+| `settings.nickname.reviewEnabled` | true | true/false | `src/local-host.mjs` | Enable nickname review reminders |
+| `STICKER_POLICY.maxStickers` | 100 | fixed cap | `src/expression.mjs` | Maximum local stickers |
+| `STICKER_POLICY.maxNameLength` | 40 | truncated at 40 | `src/expression.mjs` | Sticker display-name length |
+| `STICKER_POLICY.extensions` | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg` | fixed list | `src/expression.mjs` | Allowed sticker extensions |
+| Sticker file size | 2 MB | fixed cap | `src/local-host.mjs` | Maximum size per added sticker |
+| `DREAM_POLICY.retentionDays` | 90 (diary retention) | 1–3650 (diary setting) | `src/expression.mjs`, `src/local-host.mjs` (`settings.life.memory.diaryRetentionDays`) | Days of diary/notes used for dream summaries |
+| `DREAM_POLICY.maxSourceEntries` | 8 | fixed cap | `src/expression.mjs` | Maximum source entries per dream summary |
+| `DREAM_POLICY.maxSnippetChars` | 120 | fixed cap | `src/expression.mjs` | Characters kept per entry |
+| `MAX_NOTES` | 300 | fixed cap | `src/local-host.mjs` | Number of notes retained |
+| `REPLY_REVIEW_POLICY.defaultEnabled` | true | true/false | `src/expression.mjs`, `src/local-host.mjs` (`settings.replyReview.enabled`) | Reply-review default |
+| `REPLY_REVIEW_POLICY.defaultTimeoutMinutes` | 1440 | 1–43200 (settings validation) | `src/expression.mjs`, `src/local-host.mjs` (`settings.replyReview.timeoutMinutes`) | Review timeout in minutes; expiry never auto-sends |
+| `MAX_BODY_BYTES` | 1 MB | fixed cap | `src/local-host.mjs` | Local host HTTP request-body limit |
+
+Values without a settings-page field can still be adjusted through the settings file or API; behavior follows this table and the module constants.

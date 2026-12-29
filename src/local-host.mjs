@@ -10,10 +10,11 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync,
+  statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createUniversalCompanion } from './factory.mjs';
@@ -58,13 +59,19 @@ import {
   defaultBudgetSettings, estimateTokens, evaluateBudget, normalizeBudgetSettings,
   normalizeUsageLedger, pruneUsageLedger, recordModelUsage, usageSummary, validateBudgetSettings,
 } from './host/budget.mjs';
+import {
+  DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY, buildDreamSummary,
+  emotionLabel, isStickerExtension, nicknameReviewMessage, normalizeEmotionTag, normalizeNickname,
+  parseNicknameCommand, parseStickerFileName, stickerSafetyText,
+} from './expression.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOST_STATE_SCHEMA = 1;
 const MAX_MESSAGES = 200;
 const MAX_DIARY = 300;
+const MAX_NOTES = 300;
 const MAX_WELLBEING_EVENTS = 50;
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 1024 * 1024;
 const PROVIDERS = Object.freeze(['local', 'openai', 'anthropic', 'gemini']);
 const DEFAULT_MODELS = Object.freeze({
   local: 'llama3.2',
@@ -109,10 +116,20 @@ const WELLBEING_DEFAULTS = Object.freeze({
   region: DEFAULT_WELLBEING_REGION,
   identityReminder: true,
 });
+const NICKNAME_DEFAULTS = Object.freeze({
+  value: null,
+  reviewEnabled: true,
+  lastReviewAt: null,
+  reviewIntervalDays: NICKNAME_POLICY.reviewIntervalDays,
+});
+const REPLY_REVIEW_DEFAULTS = Object.freeze({
+  enabled: REPLY_REVIEW_POLICY.defaultEnabled,
+  timeoutMinutes: REPLY_REVIEW_POLICY.defaultTimeoutMinutes,
+});
 const SETTINGS_PAYLOAD_KEYS = Object.freeze([
   'provider', 'model', 'baseUrl', 'allowCustomLocalEndpoint', 'timezone', 'timezoneSource',
   'requests', 'writeMode', 'proactiveFrequency', 'life', 'taste', 'push', 'platforms',
-  'credentials', 'modelApiKey', 'wellbeing', 'budget',
+  'credentials', 'modelApiKey', 'wellbeing', 'budget', 'nickname', 'replyReview',
 ]);
 const PROACTIVE_FREQUENCIES = Object.freeze(['restraint', 'standard', 'active']);
 const LIFE_SETTINGS_DEFAULTS = Object.freeze({
@@ -154,6 +171,9 @@ const LIFE_SETTINGS_DEFAULTS = Object.freeze({
     longTermMaxRecall: 8,
     diaryRetentionDays: 90,
     diaryMaxRecall: 3,
+    decayHalfLifeDays: 30,
+    decayMinWeight: 0.05,
+    pinWeight: 1,
   },
   appointments: { maxPending: 3, minIntervalMinutes: 30 },
   writes: { dailyPlatformPostLimit: 2, dailyTotalPostLimit: 3 },
@@ -299,6 +319,9 @@ function validateLifeSettings(settings) {
   lifeInt(m.longTermMaxRecall, '長期記憶召回上限', 1, 50);
   lifeInt(m.diaryRetentionDays, '日記保留天數', 1, 3650);
   lifeInt(m.diaryMaxRecall, '日記召回上限', 1, 50);
+  lifeNumber(m.decayHalfLifeDays, '記憶衰減半衰期（天）', 0.01, 3650);
+  lifeNumber(m.decayMinWeight, '記憶最低權重', 0.001, 1);
+  lifeNumber(m.pinWeight, '釘選記憶權重', 0.001, 1);
   lifeInt(settings.appointments.maxPending, '待完成預約上限', 1, 20);
   lifeNumber(settings.appointments.minIntervalMinutes, '預約最短間隔（分鐘）', 0, 1440);
   lifeInt(settings.writes.dailyPlatformPostLimit, '每平台每日發文上限', 0, 50);
@@ -498,6 +521,8 @@ function defaultHostState() {
       requests: { sleep: { enabled: true }, daily: { enabled: true } },
       writeMode: 'pending',
       proactiveFrequency: 'restraint',
+      nickname: { ...NICKNAME_DEFAULTS },
+      replyReview: { ...REPLY_REVIEW_DEFAULTS },
       taste: { ...TASTE_DEFAULTS },
       push: { ...PUSH_DEFAULTS },
       wellbeing: { ...WELLBEING_DEFAULTS },
@@ -511,6 +536,8 @@ function defaultHostState() {
     usage: { days: {} },
     messages: [],
     diary: [],
+    notes: [],
+    dream: null,
     wellbeingEvents: [],
     sleep: {
       sleeping: false, since: null, reason: null, farewell: null, requestLine: null, lastProbeAt: null,
@@ -565,6 +592,31 @@ function normalizePush(raw) {
     ? raw.webhookUrl.trim() : null;
   return base;
 }
+function normalizeNicknameSettings(raw) {
+  const base = { ...NICKNAME_DEFAULTS };
+  if (!isPlainObject(raw)) return base;
+  const value = normalizeNickname(raw.value);
+  base.value = value;
+  base.reviewEnabled = raw.reviewEnabled !== false;
+  base.lastReviewAt = safeIso(raw.lastReviewAt);
+  if (Number.isInteger(raw.reviewIntervalDays)
+      && raw.reviewIntervalDays >= NICKNAME_POLICY.reviewIntervalMinDays
+      && raw.reviewIntervalDays <= NICKNAME_POLICY.reviewIntervalMaxDays) {
+    base.reviewIntervalDays = raw.reviewIntervalDays;
+  }
+  return base;
+}
+function normalizeReplyReviewSettings(raw) {
+  const base = { ...REPLY_REVIEW_DEFAULTS };
+  if (!isPlainObject(raw)) return base;
+  base.enabled = raw.enabled !== false;
+  if (Number.isInteger(raw.timeoutMinutes)
+      && raw.timeoutMinutes >= REPLY_REVIEW_POLICY.timeoutMinMinutes
+      && raw.timeoutMinutes <= REPLY_REVIEW_POLICY.timeoutMaxMinutes) {
+    base.timeoutMinutes = raw.timeoutMinutes;
+  }
+  return base;
+}
 function normalizePlatforms(raw, environment) {
   const base = { ...PLATFORM_DEFAULTS, xWriteCostsUsd: { ...X_WRITE_COST_USD } };
   const envBudget = Number(environment?.[BUDGET_ENV_NAME]);
@@ -603,6 +655,12 @@ function safeIso(value) {
   if (value === null || value === undefined) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+function normalizeProfileId(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value)) {
+    throw new TypeError('profile id 必須是 1 到 32 位英數字、底線或連字號');
+  }
+  return value;
 }
 
 function normalizeHostState(raw, environment, defaults = {}) {
@@ -663,6 +721,8 @@ function normalizeHostState(raw, environment, defaults = {}) {
     writeMode: rawSettings.writeMode === 'auto' ? 'auto' : 'pending',
     proactiveFrequency: PROACTIVE_FREQUENCIES.includes(rawSettings.proactiveFrequency)
       ? rawSettings.proactiveFrequency : 'restraint',
+    nickname: normalizeNicknameSettings(rawSettings.nickname),
+    replyReview: normalizeReplyReviewSettings(rawSettings.replyReview),
     taste: normalizeTaste(rawSettings.taste),
     push: normalizePush(rawSettings.push),
     wellbeing: (() => {
@@ -764,6 +824,26 @@ function normalizeHostState(raw, environment, defaults = {}) {
       };
     }).filter(Boolean);
   }
+  if (Array.isArray(raw.notes)) {
+    base.notes = raw.notes.filter((entry) => isPlainObject(entry)
+      && typeof entry.text === 'string' && entry.text.trim() !== '')
+      .slice(-MAX_NOTES).map((entry) => ({
+        at: safeIso(entry.at) ?? new Date(0).toISOString(),
+        text: entry.text.trim().slice(0, 2000),
+        kind: 'note',
+      }));
+  }
+  if (isPlainObject(raw.dream) && typeof raw.dream.text === 'string') {
+    base.dream = {
+      at: safeIso(raw.dream.at),
+      text: raw.dream.text,
+      sourceDates: Array.isArray(raw.dream.sourceDates)
+        ? raw.dream.sourceDates.filter((date) => typeof date === 'string').slice(0, 90) : [],
+      sourceCount: Number.isInteger(raw.dream.sourceCount) && raw.dream.sourceCount >= 0
+        ? raw.dream.sourceCount : 0,
+      localOnly: true,
+    };
+  }
   if (isPlainObject(raw.sleep)) {
     base.sleep = {
       sleeping: raw.sleep.sleeping === true,
@@ -859,6 +939,8 @@ function normalizeHostState(raw, environment, defaults = {}) {
         url: typeof meta.url === 'string' ? meta.url : null,
         whyShare: typeof meta.whyShare === 'string' ? meta.whyShare : null,
         platform: typeof meta.platform === 'string' ? meta.platform : null,
+        reviewRequired: meta.reviewRequired === true,
+        ...(typeof meta.stickerId === 'string' ? { stickerId: meta.stickerId } : {}),
       };
     }
   }
@@ -944,6 +1026,10 @@ export class LocalCompanionHost {
   #proactiveInFlight = null;
   #lifeInFlight = null;
   #lifeLoop;
+  #baseStateDir;
+  #profileId = 'default';
+  #stickerDir;
+  #profileOptions;
   #stateDir;
   #envPath;
   #envPathProvided;
@@ -953,6 +1039,7 @@ export class LocalCompanionHost {
   constructor({
     root = projectRoot,
     stateDir = defaultStateDir(),
+    profileId = 'default',
     envPath = null,
     personaPath = null,
     examplePersonaPath = null,
@@ -983,7 +1070,19 @@ export class LocalCompanionHost {
     this.#now = now;
     this.#random = random;
     this.#fetchImpl = fetchImpl;
-    this.#stateDir = resolve(stateDir);
+    const normalizedProfile = normalizeProfileId(profileId);
+    this.#baseStateDir = resolve(stateDir);
+    this.#profileId = normalizedProfile;
+    this.#stateDir = normalizedProfile === 'default'
+      ? this.#baseStateDir
+      : join(this.#baseStateDir, 'profiles', normalizedProfile);
+    this.#stickerDir = join(this.#stateDir, 'stickers');
+    this.#profileOptions = {
+      root, envPath, personaPath, examplePersonaPath, environment: environment ? { ...environment } : null,
+      now, random, fetchImpl, timezone, detectTimeZone, proactiveIntervalMs, reconnectAfterMs,
+      reconnectCooldownMs, proactiveMinGapMs, shareSilenceMs, wakeProbeMinIntervalMs,
+      requestChance, requestCooldownMs, requestIgnoreAfterMs, autoWakeOnChat, allowTickNow, timers,
+    };
     this.#envPath = envPath ?? join(root, '.env');
     this.#envPathProvided = envPath !== null;
     this.#environment = environment
@@ -1046,6 +1145,7 @@ export class LocalCompanionHost {
       sleep: { enabled: this.state.settings.requests?.sleep?.enabled !== false },
       daily: { enabled: this.state.settings.requests?.daily?.enabled !== false },
     };
+    this.#pruneNotes(this.#now());
     this.persona = this.#personaInfo.persona;
     this.warning = this.#personaInfo.warning;
     this.modelError = null;
@@ -1086,6 +1186,8 @@ export class LocalCompanionHost {
 
   get envPath() { return this.#envPath; }
   get stateDir() { return this.#stateDir; }
+  get baseStateDir() { return this.#baseStateDir; }
+  get profileId() { return this.#profileId; }
 
   #platformCredentials() {
     const credentials = {};
@@ -1182,6 +1284,11 @@ export class LocalCompanionHost {
             retentionDays: life.memory.diaryRetentionDays,
             maxRecall: life.memory.diaryMaxRecall,
           },
+        },
+        decay: {
+          halfLifeDays: life.memory.decayHalfLifeDays,
+          minWeight: life.memory.decayMinWeight,
+          pinWeight: life.memory.pinWeight,
         },
       },
       proactivePolicy: {
@@ -1616,6 +1723,9 @@ export class LocalCompanionHost {
       }
     } catch { /* sleep state sync is best effort */ }
     try { if (this.#lifeLoop) this.#writeBedtimeDiary(now, '模型休息前寫下今天'); } catch { /* diary best effort */ }
+    try {
+      this.state.dream = this.#buildDreamSummary(now);
+    } catch { /* dream summary is best effort and never blocks sleep */ }
     this.state.stats.sleeps += 1;
     if (reason !== 'budget') this.state.stats.modelFailures += 1;
     this.save();
@@ -1716,6 +1826,9 @@ export class LocalCompanionHost {
     this.state.sleep = {
       sleeping: false, since: null, reason: null, farewell: null, requestLine: null, lastProbeAt: null,
     };
+    if (this.state.dream?.text) {
+      this.#appendMessage('system', this.state.dream.text, 'dream-summary', { at });
+    }
     this.#appendMessage('companion', WAKE_GREETING, 'wake-greeting');
     this.#appendDiary('wake', WAKE_GREETING);
     try { this.#lifeLoop?.setSleepState({ sleeping: false }); } catch { /* best effort */ }
@@ -1724,6 +1837,39 @@ export class LocalCompanionHost {
     const message = '角色醒了。';
     return {
       woke: true, message, noticeKind: 'info', notice: message,
+    };
+  }
+
+  #buildDreamSummary(now) {
+    const retentionDays = this.state.settings.life.memory.diaryRetentionDays;
+    const timezone = this.state.settings.timezone ?? null;
+    const entries = [];
+    for (const entry of this.state.diary) {
+      if (!entry || typeof entry.text !== 'string') continue;
+      if (entry.errorCategory || ['sleep', 'wake', 'dream-summary'].includes(entry.kind)) continue;
+      const at = new Date(entry.at);
+      if (Number.isNaN(at.getTime())) continue;
+      entries.push({ at, date: localDateKey(at, timezone), text: entry.text });
+    }
+    for (const note of this.state.notes) {
+      if (!note || typeof note.text !== 'string') continue;
+      const at = new Date(note.at);
+      if (Number.isNaN(at.getTime())) continue;
+      entries.push({ at, date: localDateKey(at, timezone), text: note.text });
+    }
+    const summary = buildDreamSummary({
+      entries,
+      at: now,
+      retentionDays,
+      maxSourceEntries: DREAM_POLICY.maxSourceEntries,
+      maxSnippetChars: DREAM_POLICY.maxSnippetChars,
+    });
+    return {
+      at: now.toISOString(),
+      text: summary.text,
+      sourceDates: [...summary.sourceDates],
+      sourceCount: summary.sourceCount,
+      localOnly: true,
     };
   }
 
@@ -1737,6 +1883,9 @@ export class LocalCompanionHost {
     if (persona.personality?.traits?.length) parts.push(`特質：${persona.personality.traits.join('、')}`);
     if (persona.speakingStyle?.tone) parts.push(`說話語氣：${persona.speakingStyle.tone}`);
     if (persona.boundaries?.avoidTopics?.length) parts.push(`避免話題：${persona.boundaries.avoidTopics.join('、')}`);
+    if (this.state.settings.nickname?.value) {
+      parts.push(`使用者希望你這樣稱呼他：「${this.state.settings.nickname.value}」。`);
+    }
     parts.push('你在使用者的電腦上透過本機私人通道聊天。請用自然、簡短、繁體中文回覆，不要說自己是 AI 模型，不要假裝知道沒發生的事，也不要編造事實。');
     return parts.join('\n');
   }
@@ -1947,6 +2096,37 @@ export class LocalCompanionHost {
     return null;
   }
 
+  #handleNicknameChat(text, at) {
+    const nickname = this.state.settings.nickname;
+    const parsed = parseNicknameCommand(text);
+    if (parsed) {
+      const previous = nickname.value;
+      nickname.value = parsed.value;
+      nickname.lastReviewAt = at.toISOString();
+      const line = previous === parsed.value
+        ? `好，我還是叫你「${parsed.value}」。`
+        : `好，之後我就叫你「${parsed.value}」。`;
+      this.#appendMessage('companion', line, 'nickname-updated', { at });
+      this.save();
+      return { notice: line, noticeKind: 'info' };
+    }
+    if (!nickname.value) return null;
+    if (!nickname.lastReviewAt) {
+      nickname.lastReviewAt = at.toISOString();
+      this.save();
+      return null;
+    }
+    if (!nickname.reviewEnabled) return null;
+    const last = Date.parse(nickname.lastReviewAt);
+    if (!Number.isFinite(last)) return null;
+    if (at.getTime() - last < nickname.reviewIntervalDays * 24 * 60 * 60 * 1000) return null;
+    nickname.lastReviewAt = at.toISOString();
+    const line = nicknameReviewMessage(nickname.value, nickname.reviewIntervalDays);
+    this.#appendMessage('companion', line, 'nickname-review', { at });
+    this.save();
+    return { notice: line, noticeKind: 'info' };
+  }
+
   async chat(input, { now = this.#now() } = {}) {
     if (typeof input !== 'string' || input.trim() === '') throw new TypeError('訊息不能是空的');
     const text = input.trim();
@@ -2078,6 +2258,8 @@ export class LocalCompanionHost {
     if (quietReply) {
       return finish({ notice: quietReply.notice, noticeKind: 'info' });
     }
+    const nicknameReply = this.#handleNicknameChat(text, at);
+    if (nicknameReply) return finish(nicknameReply);
 
     const budget = this.#budgetActionLevel();
     if (budget.level === 'sleep') {
@@ -2188,6 +2370,12 @@ export class LocalCompanionHost {
 
   #draftView(record) {
     const meta = this.state.pendingMeta[record.id] ?? {};
+    const review = this.state.settings.replyReview;
+    const reviewRequired = ['reply', 'comment'].includes(record.action);
+    const createdMs = Date.parse(record.createdAt);
+    const timeoutMs = review.timeoutMinutes * 60 * 1000;
+    const expired = record.status === 'pending' && reviewRequired && review.enabled
+      && Number.isFinite(createdMs) && this.#now().getTime() - createdMs > timeoutMs;
     const category = normalizeErrorCategoryLabel(record.errorCategory ?? record.error);
     const errorRecord = category
       ? normalizeErrorRecord(record, {
@@ -2203,6 +2391,9 @@ export class LocalCompanionHost {
       title: meta.title ?? null,
       url: meta.url ?? null,
       whyShare: meta.whyShare ?? null,
+      reviewRequired,
+      expired,
+      reviewExpiredAt: expired ? new Date(createdMs + timeoutMs).toISOString() : null,
     };
     if (category) {
       Object.defineProperty(view, 'error', {
@@ -2220,6 +2411,7 @@ export class LocalCompanionHost {
       throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
     }
     const meta = this.state.pendingMeta[id] ?? null;
+    if (meta?.stickerId) this.checkStickerForPlatform(meta.stickerId);
     const result = await this.companion.writes.confirm(id);
     const sleepingAfter = this.state.sleep.sleeping === true;
     if (sleepingAfter && result?.status === 'pending') {
@@ -3008,6 +3200,317 @@ export class LocalCompanionHost {
     return { message: '記憶召回設定已更新。', recall: result, state: this.snapshot() };
   }
 
+  pinMemory(type, id, pinned = true) {
+    const entry = this.#lifeLoop.pinMemory(type, id, pinned);
+    this.save();
+    return {
+      notice: pinned ? '記憶已釘選。' : '記憶已取消釘選。',
+      memory: entry,
+      state: this.snapshot(),
+    };
+  }
+
+  exportMemory(format = 'json') {
+    const content = this.#lifeLoop.exportMemory({ format, at: this.#now() });
+    return { format, content };
+  }
+
+  importMemory(content) {
+    const result = this.#lifeLoop.importMemory(content, this.#now());
+    this.save();
+    return { message: `已匯入 ${result.imported} 筆記憶。`, imported: result.imported, state: this.snapshot() };
+  }
+
+  #pruneNotes(now) {
+    const retentionDays = this.state.settings.life.memory.diaryRetentionDays;
+    const cutoff = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
+    const kept = this.state.notes.filter((note) => {
+      const at = Date.parse(note.at);
+      return Number.isFinite(at) && at >= cutoff && at <= now.getTime();
+    });
+    if (kept.length !== this.state.notes.length) this.state.notes = kept;
+  }
+
+  addNote({ text, now = this.#now() } = {}) {
+    if (typeof text !== 'string' || text.trim() === '') throw new TypeError('隨筆不能是空的');
+    const trimmed = text.trim();
+    if (trimmed.length > 2000) throw new TypeError('隨筆太長，請縮短到 2000 字以內');
+    const at = toDate(now, 'now');
+    let safe;
+    try {
+      safe = this.companion.safetyGate.assertSafeText(trimmed);
+    } catch {
+      throw new Error('blocked: 隨筆內容未通過安全檢查');
+    }
+    this.#pruneNotes(at);
+    const note = { at: at.toISOString(), text: safe, kind: 'note' };
+    this.state.notes.push(note);
+    if (this.state.notes.length > MAX_NOTES) {
+      this.state.notes.splice(0, this.state.notes.length - MAX_NOTES);
+    }
+    this.save();
+    return { message: '隨筆已記下（只存在本機）。', note: { ...note }, state: this.snapshot() };
+  }
+
+  listNotes({ now = this.#now() } = {}) {
+    this.#pruneNotes(toDate(now, 'now'));
+    return this.state.notes.map((note) => ({ ...note }));
+  }
+
+  // ---- local sticker catalog -------------------------------------------
+  #stickerEntries(dir = this.#stickerDir, prefix = '') {
+    if (!existsSync(dir)) return [];
+    const entries = [];
+    for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+      if (dirent.name.startsWith('.')) continue;
+      const full = join(dir, dirent.name);
+      const relative = prefix ? `${prefix}/${dirent.name}` : dirent.name;
+      if (dirent.isDirectory()) {
+        entries.push(...this.#stickerEntries(full, relative));
+        continue;
+      }
+      if (!dirent.isFile()) continue;
+      const dot = dirent.name.lastIndexOf('.');
+      const extension = dot > 0 ? dirent.name.slice(dot).toLowerCase() : '';
+      if (!isStickerExtension(extension)) continue;
+      const parsed = parseStickerFileName(dirent.name, prefix);
+      if (!parsed) continue;
+      let size = 0;
+      try { size = statSync(full).size; } catch { size = 0; }
+      entries.push({
+        id: relative,
+        name: parsed.name,
+        emotion: parsed.emotion,
+        emotionLabel: emotionLabel(parsed.emotion),
+        extension: parsed.extension,
+        size,
+      });
+    }
+    return entries.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  listStickers() {
+    return this.#stickerEntries();
+  }
+
+  #stickerPath(id) {
+    if (typeof id !== 'string' || id.trim() === '' || id.includes('\0')) {
+      throw new TypeError('貼圖 id 不正確');
+    }
+    const relative = id.replace(/\\/gu, '/');
+    if (relative.startsWith('/') || relative.split('/').some((part) => part === '..' || part === '')) {
+      throw new TypeError('貼圖 id 不正確');
+    }
+    const full = resolve(this.#stickerDir, relative);
+    const root = resolve(this.#stickerDir) + sep;
+    if (!full.startsWith(root)) throw new TypeError('貼圖 id 不正確');
+    return full;
+  }
+
+  #safeStickerName(value, fallback) {
+    const source = (typeof value === 'string' && value.trim() !== '') ? value.trim() : fallback;
+    const cleaned = source.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, '_').replace(/^\.+/u, '')
+      .trim().slice(0, STICKER_POLICY.maxNameLength);
+    return cleaned || 'sticker';
+  }
+
+  addSticker({
+    sourcePath = null, dataBase64 = null, fileName = null, name = null, emotion = null,
+  } = {}) {
+    if ((sourcePath === null) === (dataBase64 === null)) {
+      throw new TypeError('新增貼圖需要 sourcePath 或 dataBase64 其中一種');
+    }
+    if (this.listStickers().length >= STICKER_POLICY.maxStickers) {
+      throw new Error(`貼圖數量已達上限 ${STICKER_POLICY.maxStickers}`);
+    }
+    let rawName = fileName;
+    if (rawName === null && typeof sourcePath === 'string') {
+      rawName = sourcePath.split(/[\\/]/u).pop();
+    }
+    if (typeof rawName !== 'string' || rawName.trim() === '') throw new TypeError('缺少貼圖檔名');
+    const parsed = parseStickerFileName(rawName);
+    if (!parsed || !isStickerExtension(parsed.extension)) {
+      throw new TypeError(`貼圖只接受這些副檔名：${STICKER_POLICY.extensions.join(', ')}`);
+    }
+    const requestedEmotion = emotion === null ? parsed.emotion : normalizeEmotionTag(emotion);
+    if (requestedEmotion === null) throw new TypeError('不支援的貼圖情緒標籤');
+    const stickerName = this.#safeStickerName(name, parsed.name);
+    const stickerEmotion = requestedEmotion;
+    let payload;
+    if (sourcePath !== null) {
+      if (typeof sourcePath !== 'string' || sourcePath.trim() === '') throw new TypeError('貼圖來源路徑不正確');
+      const source = resolve(sourcePath);
+      if (!existsSync(source) || !statSync(source).isFile()) throw new TypeError('找不到貼圖來源檔案');
+      if (statSync(source).size > 2 * 1024 * 1024) throw new TypeError('貼圖檔案不可超過 2MB');
+      payload = readFileSync(source);
+    } else {
+      if (typeof dataBase64 !== 'string') throw new TypeError('貼圖資料格式不正確');
+      payload = Buffer.from(dataBase64, 'base64');
+      if (payload.length === 0) throw new TypeError('貼圖資料是空的');
+      if (payload.length > 2 * 1024 * 1024) throw new TypeError('貼圖檔案不可超過 2MB');
+    }
+    mkdirSync(this.#stickerDir, { recursive: true });
+    let targetName = `${stickerEmotion}_${stickerName}${parsed.extension}`;
+    let counter = 2;
+    while (existsSync(join(this.#stickerDir, targetName))) {
+      targetName = `${stickerEmotion}_${stickerName}-${counter}${parsed.extension}`;
+      counter += 1;
+    }
+    writeFileSync(join(this.#stickerDir, targetName), payload);
+    const sticker = this.listStickers().find((entry) => entry.id === targetName) ?? null;
+    return { message: '貼圖已加入本機目錄。', sticker, state: this.snapshot() };
+  }
+
+  deleteSticker(id) {
+    const full = this.#stickerPath(id);
+    if (!existsSync(full) || !statSync(full).isFile()) throw new TypeError('找不到貼圖');
+    unlinkSync(full);
+    return { message: '貼圖已刪除。', id, state: this.snapshot() };
+  }
+
+  checkStickerForPlatform(id) {
+    const sticker = this.listStickers().find((entry) => entry.id === id);
+    if (!sticker) throw new TypeError('找不到貼圖');
+    this.companion.safetyGate.assertSafeText(stickerSafetyText(sticker));
+    return { safe: true, sticker };
+  }
+
+  // ---- multiple profiles ------------------------------------------------
+  listProfiles() {
+    const profiles = [{ id: 'default', name: '預設', active: this.#profileId === 'default' }];
+    const root = join(this.#baseStateDir, 'profiles');
+    if (existsSync(root)) {
+      let dirents = [];
+      try { dirents = readdirSync(root, { withFileTypes: true }); } catch { dirents = []; }
+      for (const dirent of dirents) {
+        if (!dirent.isDirectory()) continue;
+        let id;
+        try { id = normalizeProfileId(dirent.name); } catch { continue; }
+        if (id === 'default') continue;
+        let name = id;
+        const metaPath = join(root, id, 'profile.json');
+        if (existsSync(metaPath)) {
+          try {
+            const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+            if (typeof meta.name === 'string' && meta.name.trim() !== '') name = meta.name.trim().slice(0, 60);
+          } catch { /* fall back to id */ }
+        }
+        profiles.push({ id, name, active: this.#profileId === id });
+      }
+    }
+    return profiles;
+  }
+
+  createProfile(id, { name = null, now = this.#now() } = {}) {
+    const normalized = normalizeProfileId(id);
+    if (normalized === 'default') throw new TypeError('預設實例已存在');
+    const dir = join(this.#baseStateDir, 'profiles', normalized);
+    if (existsSync(join(dir, 'profile.json'))) throw new Error('這個實例已存在');
+    mkdirSync(dir, { recursive: true });
+    const meta = {
+      id: normalized,
+      name: (typeof name === 'string' && name.trim() !== '') ? name.trim().slice(0, 60) : normalized,
+      createdAt: toDate(now, 'now').toISOString(),
+    };
+    writeFileSync(join(dir, 'profile.json'), JSON.stringify(meta, null, 2));
+    return { message: '已建立新實例。', profile: meta, profiles: this.listProfiles(), state: this.snapshot() };
+  }
+
+  switchProfile(id) {
+    const normalized = normalizeProfileId(id);
+    if (normalized === this.#profileId) {
+      return { message: '已經是這個實例。', profileId: normalized, state: this.snapshot() };
+    }
+    if (normalized !== 'default') {
+      const dir = join(this.#baseStateDir, 'profiles', normalized);
+      if (!existsSync(join(dir, 'profile.json'))) throw new TypeError('找不到這個實例');
+    }
+    const next = new LocalCompanionHost({
+      ...this.#profileOptions,
+      environment: { ...this.#environment },
+      stateDir: this.#baseStateDir,
+      profileId: normalized,
+      token: this.token,
+    });
+    this.#stateStore = next.#stateStore;
+    this.#stateDir = next.#stateDir;
+    this.#profileId = next.#profileId;
+    this.#stickerDir = next.#stickerDir;
+    this.#personaInfo = next.#personaInfo;
+    this.state = next.state;
+    this.companion = next.companion;
+    this.#lifeLoop = next.#lifeLoop;
+    this.persona = next.persona;
+    this.warning = next.warning;
+    this.modelError = next.modelError;
+    this.modelErrorInfo = next.modelErrorInfo;
+    this.requestTracker = next.requestTracker;
+    this.save();
+    return { message: `已切換到實例「${normalized}」。`, profileId: normalized, state: this.snapshot() };
+  }
+
+  // ---- second-level reply review ---------------------------------------
+  async submitPlatformDraft(draft, { mode = null, now = this.#now() } = {}) {
+    if (!isPlainObject(draft)) throw new TypeError('draft must be an object');
+    const at = toDate(now, 'now');
+    const reviewRequired = ['reply', 'comment'].includes(draft.action)
+      && this.state.settings.replyReview.enabled;
+    const effectiveMode = reviewRequired ? 'pending' : (mode ?? this.state.settings.writeMode);
+    const { stickerId = null, ...submitDraft } = draft;
+    const record = await this.companion.writes.submit(submitDraft, { mode: effectiveMode });
+    if (record.status === 'pending') {
+      this.state.pendingMeta[record.id] = {
+        title: typeof draft.text === 'string' ? draft.text.slice(0, 120) : null,
+        url: null, whyShare: null, platform: record.platform,
+        reviewRequired,
+        ...(stickerId ? { stickerId } : {}),
+      };
+    }
+    this.save();
+    return {
+      message: reviewRequired ? '草稿已送二級審核，尚未送出。' : '草稿已建立。',
+      record,
+      state: this.snapshot(),
+    };
+  }
+
+  previewDraft(id) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    const record = this.companion.writes.get(id);
+    if (!record) throw new TypeError(`unknown write record: ${id}`);
+    const preview = this.companion.writes.preview({
+      platform: record.platform,
+      action: record.action,
+      text: record.text,
+      targetId: record.targetId,
+      accountId: record.accountId,
+      imageUrl: record.imageUrl,
+    });
+    return { preview, draft: this.#draftView(record), state: this.snapshot() };
+  }
+
+  editDraft(id, { text, now = this.#now() } = {}) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    toDate(now, 'now');
+    const result = this.companion.writes.edit(id, { text });
+    this.save();
+    return { message: '草稿內容已更新，仍待審核。', record: result, state: this.snapshot() };
+  }
+
+  async approveDraft(id, { now = this.#now() } = {}) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    const meta = this.state.pendingMeta[id] ?? null;
+    if (meta?.stickerId) this.checkStickerForPlatform(meta.stickerId);
+    const result = await this.confirmDraft(id, { now });
+    return { ...result, message: result.message.replace('草稿已送出確認。', '草稿已核准送出。') };
+  }
+
+  rejectDraft(id, { now = this.#now() } = {}) {
+    if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
+    const result = this.discardDraft(id, { now });
+    return { ...result, message: '草稿已駁回。' };
+  }
+
   async updateSettings(payload, { now = this.#now() } = {}) {
     if (!isPlainObject(payload)) throw new TypeError('設定格式不正確');
     const unknownSetting = Object.keys(payload).find((key) => !SETTINGS_PAYLOAD_KEYS.includes(key));
@@ -3099,6 +3602,58 @@ export class LocalCompanionHost {
         throw new TypeError('主動聯繫頻率只能是節制、標準或積極（永遠開啟，不能關閉）');
       }
       settings.proactiveFrequency = payload.proactiveFrequency;
+    }
+    if (payload.nickname !== undefined) {
+      if (!isPlainObject(payload.nickname)) throw new TypeError('稱呼設定格式不正確');
+      const allowedNickname = ['value', 'reviewEnabled', 'reviewIntervalDays'];
+      const unknownNickname = Object.keys(payload.nickname)
+        .find((key) => !allowedNickname.includes(key));
+      if (unknownNickname) throw new TypeError(`不支援的稱呼設定欄位：${unknownNickname}`);
+      if (payload.nickname.value !== undefined) {
+        if (payload.nickname.value === null || payload.nickname.value === '') {
+          settings.nickname.value = null;
+        } else {
+          const value = normalizeNickname(payload.nickname.value);
+          if (value === null) throw new TypeError(`稱呼必須是 1 到 ${NICKNAME_POLICY.maxLength} 個字`);
+          settings.nickname.value = value;
+          settings.nickname.lastReviewAt = toDate(now, 'now').toISOString();
+        }
+      }
+      if (payload.nickname.reviewEnabled !== undefined) {
+        if (typeof payload.nickname.reviewEnabled !== 'boolean') {
+          throw new TypeError('稱呼回顧提醒開關格式不正確');
+        }
+        settings.nickname.reviewEnabled = payload.nickname.reviewEnabled;
+      }
+      if (payload.nickname.reviewIntervalDays !== undefined) {
+        if (!Number.isInteger(payload.nickname.reviewIntervalDays)
+            || payload.nickname.reviewIntervalDays < NICKNAME_POLICY.reviewIntervalMinDays
+            || payload.nickname.reviewIntervalDays > NICKNAME_POLICY.reviewIntervalMaxDays) {
+          throw new TypeError(`稱呼回顧間隔必須是 ${NICKNAME_POLICY.reviewIntervalMinDays} 到 ${NICKNAME_POLICY.reviewIntervalMaxDays} 天的整數`);
+        }
+        settings.nickname.reviewIntervalDays = payload.nickname.reviewIntervalDays;
+      }
+    }
+    if (payload.replyReview !== undefined) {
+      if (!isPlainObject(payload.replyReview)) throw new TypeError('二級回覆審核設定格式不正確');
+      const allowedReview = ['enabled', 'timeoutMinutes'];
+      const unknownReview = Object.keys(payload.replyReview)
+        .find((key) => !allowedReview.includes(key));
+      if (unknownReview) throw new TypeError(`不支援的二級回覆審核欄位：${unknownReview}`);
+      if (payload.replyReview.enabled !== undefined) {
+        if (typeof payload.replyReview.enabled !== 'boolean') {
+          throw new TypeError('二級回覆審核開關格式不正確');
+        }
+        settings.replyReview.enabled = payload.replyReview.enabled;
+      }
+      if (payload.replyReview.timeoutMinutes !== undefined) {
+        if (!Number.isInteger(payload.replyReview.timeoutMinutes)
+            || payload.replyReview.timeoutMinutes < REPLY_REVIEW_POLICY.timeoutMinMinutes
+            || payload.replyReview.timeoutMinutes > REPLY_REVIEW_POLICY.timeoutMaxMinutes) {
+          throw new TypeError(`二級回覆審核逾時必須是 ${REPLY_REVIEW_POLICY.timeoutMinMinutes} 到 ${REPLY_REVIEW_POLICY.timeoutMaxMinutes} 分鐘的整數`);
+        }
+        settings.replyReview.timeoutMinutes = payload.replyReview.timeoutMinutes;
+      }
     }
     if (payload.life !== undefined) {
       settings.life = normalizeLifeSettings(payload.life, settings.life);
@@ -3416,6 +3971,8 @@ export class LocalCompanionHost {
         proactiveFrequency: settings.proactiveFrequency,
         timezone: settings.timezone ?? null,
         timezoneSource: settings.timezoneSource ?? null,
+        nickname: { ...settings.nickname },
+        replyReview: { ...settings.replyReview },
         taste: { ...settings.taste },
         push: { ...settings.push },
         wellbeing: { ...settings.wellbeing },
@@ -3461,6 +4018,11 @@ export class LocalCompanionHost {
           diary: this.#lifeLoop.memory.recallEnabled('diary'),
         },
         policy: JSON.parse(JSON.stringify(this.#lifeLoop.policy)),
+        memoryEntries: {
+          shortTerm: this.#lifeLoop.memory.list('shortTerm', now).map((entry) => ({ ...entry })),
+          longTerm: this.#lifeLoop.memory.list('longTerm', now).map((entry) => ({ ...entry })),
+          diary: this.#lifeLoop.memory.list('diary', now).map((entry) => ({ ...entry })),
+        },
         lastShare: this.state.lastShare ? { ...this.state.lastShare } : null,
         sleeping: this.#lifeLoop.sleeping,
       },
@@ -3469,6 +4031,10 @@ export class LocalCompanionHost {
         days: this.#lifeLoop.windowsill.days(),
       },
       lastPush: this.state.lastPush ? { ...this.state.lastPush } : null,
+      dream: this.state.dream ? { ...this.state.dream, sourceDates: [...this.state.dream.sourceDates] } : null,
+      notes: this.state.notes.slice(-50).map((note) => ({ ...note })),
+      stickers: this.listStickers(),
+      profiles: this.listProfiles(),
       requests: {
         sleep: this.requestTracker.status('sleep'),
         daily: this.requestTracker.status('daily'),
@@ -3657,6 +4223,94 @@ export async function startLocalHost(options = {}) {
         await readJsonBody(req);
         const summary = await host.tickLife();
         json(res, 200, { message: '生活閉環已檢查。', summary, state: host.snapshot() });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/memory/pin') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.pinMemory(body.type, body.id, body.pinned !== false));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/memory/export') {
+        const format = url.searchParams.get('format') === 'markdown' ? 'markdown' : 'json';
+        json(res, 200, host.exportMemory(format));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/memory/import') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.importMemory(body.content ?? body));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/notes') {
+        json(res, 200, { notes: host.listNotes(), state: host.snapshot() });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/notes') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.addNote({ text: body.text }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/stickers') {
+        json(res, 200, { stickers: host.listStickers() });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/stickers/add') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.addSticker({
+          sourcePath: body.sourcePath ?? null,
+          dataBase64: body.dataBase64 ?? null,
+          fileName: body.fileName ?? null,
+          name: body.name ?? null,
+          emotion: body.emotion ?? null,
+        }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/stickers/delete') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.deleteSticker(body.id));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/stickers/check') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.checkStickerForPlatform(body.id));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/profiles') {
+        json(res, 200, { profiles: host.listProfiles(), active: host.profileId });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/profiles/create') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.createProfile(body.id, { name: body.name ?? null }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/profiles/switch') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.switchProfile(body.id));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/platform') {
+        const body = await readJsonBody(req);
+        json(res, 200, await host.submitPlatformDraft(body.draft, { mode: body.mode ?? null }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/preview') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.previewDraft(body.id));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/edit') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.editDraft(body.id, { text: body.text }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/approve') {
+        const body = await readJsonBody(req);
+        json(res, 200, await host.approveDraft(body.id));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/drafts/reject') {
+        const body = await readJsonBody(req);
+        json(res, 200, host.rejectDraft(body.id));
         return;
       }
       json(res, 404, { error: 'not found' });
