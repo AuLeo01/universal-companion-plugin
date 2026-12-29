@@ -1,5 +1,6 @@
 import { MoodState, SafetyGate, Schedule, ShareDesire, validateSourceUrl } from './core.mjs';
 import { ERROR_LABELS, ERROR_SURFACES, createErrorRecord, normalizeErrorCategoryLabel } from './safe-errors.mjs';
+import { assessUserWellbeing } from './wellbeing.mjs';
 import {
   addLocalDays, getZonedParts, isMinuteInRange, localDateKey as zonedLocalDateKey,
   minuteOfDay, requireTimeZone, zonedTimeToDate,
@@ -785,6 +786,9 @@ function normalizeMemoryPolicy(input = null) {
     }
     types[type] = Object.freeze(next);
   }
+  if (input.decay !== undefined && !isPlainObject(input.decay)) {
+    throw new TypeError('memory decay must be an object');
+  }
   const inputDecay = isPlainObject(input.decay) ? input.decay : {};
   for (const key of Object.keys(inputDecay)) {
     if (!['halfLifeDays', 'minWeight', 'pinWeight'].includes(key)) {
@@ -803,11 +807,38 @@ function normalizeMemoryPolicy(input = null) {
   if (!Number.isFinite(pinWeight) || pinWeight <= 0 || pinWeight > 1) {
     throw new TypeError('memory decay pinWeight must be greater than 0 and at most 1');
   }
+  if (minWeight > pinWeight) {
+    throw new TypeError('memory decay minWeight must not exceed pinWeight');
+  }
   return Object.freeze({
     types: Object.freeze(types),
     decay: Object.freeze({ halfLifeDays, minWeight, pinWeight }),
     recallEnabledByDefault: MEMORY_POLICY.recallEnabledByDefault,
   });
+}
+function normalizeImportedDecayPolicy(input) {
+  if (!isPlainObject(input)) throw new TypeError('memory decayPolicy must be an object');
+  const keys = Object.keys(input);
+  const required = ['halfLifeDays', 'minWeight', 'pinWeight'];
+  if (keys.length !== required.length || required.some((key) => !keys.includes(key))) {
+    throw new TypeError('memory decayPolicy must contain exactly halfLifeDays, minWeight and pinWeight');
+  }
+  const halfLifeDays = requireFiniteNumber(input.halfLifeDays, 'decayPolicy halfLifeDays');
+  if (halfLifeDays <= 0 || halfLifeDays > 3650) {
+    throw new TypeError('memory decay halfLifeDays must be a positive number up to 3650');
+  }
+  const minWeight = requireFiniteNumber(input.minWeight, 'decayPolicy minWeight');
+  if (minWeight <= 0 || minWeight > 1) {
+    throw new TypeError('memory decay minWeight must be greater than 0 and at most 1');
+  }
+  const pinWeight = requireFiniteNumber(input.pinWeight, 'decayPolicy pinWeight');
+  if (pinWeight <= 0 || pinWeight > 1) {
+    throw new TypeError('memory decay pinWeight must be greater than 0 and at most 1');
+  }
+  if (minWeight > pinWeight) {
+    throw new TypeError('memory decay minWeight must not exceed pinWeight');
+  }
+  return Object.freeze({ halfLifeDays, minWeight, pinWeight });
 }
 
 /**
@@ -1082,7 +1113,7 @@ export class LifeMemory {
       }
     }
     if (!isPlainObject(data)) throw new TypeError('memory import must be an object');
-    if (data.format !== undefined) {
+    if (data.format !== undefined || data.version !== undefined) {
       if (data.format !== 'universal-companion-memory') throw new TypeError('unsupported memory export format');
       if (data.version !== 1) throw new TypeError('unsupported memory export version');
     }
@@ -1090,13 +1121,17 @@ export class LifeMemory {
     for (const key of Object.keys(data)) {
       if (!allowed.includes(key)) throw new TypeError(`unknown memory export key: ${key}`);
     }
+    const decay = data.decayPolicy === undefined
+      ? this.#policy.decay
+      : normalizeImportedDecayPolicy(data.decayPolicy);
     const temp = new LifeMemory({
       safetyGate: this.#gate,
       now: this.#now,
-      policy: { types: this.#policy.types, decay: this.#policy.decay },
+      policy: { types: this.#policy.types, decay },
     });
     temp.restore({ nextId: data.nextId, recallEnabled: data.recallEnabled, entries: data.entries });
     this.restore(temp.snapshot());
+    this.#policy = temp.policy;
     if (at !== null) this.#pruneAt(this.#checkedNow(at));
     this.#onChange?.();
     const total = MEMORY_TYPES.reduce((sum, type) => sum + this.#entries[type].length, 0);
@@ -1120,6 +1155,9 @@ export class LifeMemory {
       }
     }
     const restored = { shortTerm: [], longTerm: [], diary: [] };
+    for (const key of Object.keys(state.entries)) {
+      if (!MEMORY_TYPES.includes(key)) throw new TypeError(`unknown memory type: ${key}`);
+    }
     const seenIds = new Set();
     let maxId = 0;
     let total = 0;
@@ -1142,6 +1180,9 @@ export class LifeMemory {
         const createdAt = requireValidDate(raw.createdAt, 'life memory createdAt');
         const source = normalizeLifeSource(raw.source, this.#gate, createdAt);
         const text = this.#gate.assertSafeText(requireText(raw.text, 'text'));
+        if (assessUserWellbeing(text).level === 'crisis') {
+          throw new TypeError('life memory text must not contain crisis wording');
+        }
         const policy = this.#policy.types[type];
         if (raw.pinned !== undefined && typeof raw.pinned !== 'boolean') {
           throw new TypeError('life memory entry pinned must be a boolean');

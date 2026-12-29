@@ -360,14 +360,14 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       </label>
     </div>
     <div class="row">
-      <label>記憶衰減半衰期（天）
-        <input id="life-memory-decay-half-life" type="number" min="0.01" max="3650" step="0.5">
+      <label>記憶衰減半衰期（天，大於 0）
+        <input id="life-memory-decay-half-life" type="number" min="0" max="3650" step="any">
       </label>
-      <label>記憶最低權重（0.001–1）
-        <input id="life-memory-decay-min-weight" type="number" min="0.001" max="1" step="0.01">
+      <label>記憶最低權重（大於 0，最多 1）
+        <input id="life-memory-decay-min-weight" type="number" min="0" max="1" step="any">
       </label>
-      <label>釘選記憶權重（0.001–1）
-        <input id="life-memory-pin-weight" type="number" min="0.001" max="1" step="0.01">
+      <label>釘選記憶權重（大於 0，最多 1）
+        <input id="life-memory-pin-weight" type="number" min="0" max="1" step="any">
       </label>
     </div>
     <div class="row">

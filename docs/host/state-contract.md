@@ -397,30 +397,48 @@ own data under `stateDir` in two separate subdirectories:
   four-column error record on surface `chatRecord`. See `docs/budget.md`.
 - **Expression enrichment state:** `settings.nickname` and
   `settings.replyReview` are validated on load and update. Memory decay
-  uses `settings.life.memory.decayHalfLifeDays` (default `30`, 0.01–3650),
-  `decayMinWeight` (default `0.05`, 0.001–1), and `pinWeight` (default
-  `1`, 0.001–1). Notes live in the host state (up to 300); a sleep-time
-  dream summary is built locally from recent diary entries and notes
-  without a model call and is stored in `dream`; `snapshot()` exposes
-  `dream`, `notes`, `stickers`, `profiles`, and `settings.life.memoryEntries`.
-  Stickers are scanned from `stateDir/stickers` (subdirectories included;
-  accepted extensions and size limits in `docs/expression.md`) and are
-  checked by SafetyGate before any platform send. Drafts submitted through
-  `POST /api/drafts/platform` for `reply`/`comment` stay pending while
-  review is enabled; preview, edit, approve, and reject use
-  `POST /api/drafts/preview`, `/edit`, `/approve`, `/reject`, and expiry
-  never auto-sends. Memory pin/export/import use `POST /api/memory/pin`,
-  `GET /api/memory/export?format=json|markdown`, and `POST /api/memory/import`;
-  notes use `GET`/`POST /api/notes`; stickers use `GET /api/stickers` and
-  `POST /api/stickers/add|delete|check`; profiles use `GET /api/profiles`
-  and `POST /api/profiles/create|switch`. The default profile keeps
-  `stateDir/host/state.json` and `stateDir/core/state.json`; any other
-  profile uses `stateDir/profiles/<id>/host/state.json` and
+  uses `settings.life.memory.decayHalfLifeDays` (default `30`, greater than
+  0 and up to 3650), `decayMinWeight` (default `0.05`, greater than 0 and up
+  to 1), and `pinWeight` (default `1`, greater than 0 and up to 1, with
+  `decayMinWeight` not above `pinWeight`). Notes live in the host state (up
+  to 300; entries older than `diaryRetentionDays`, default 90, or later than
+  the current time are pruned on add/list, and `snapshot()` exposes the
+  latest 50); a sleep-time dream summary is built locally from recent diary
+  entries and notes without a model call and is stored in `dream`;
+  `snapshot()` exposes `dream`, `notes`, `stickers`, `profiles`, and
+  `settings.life.memoryEntries`. Stickers are scanned from
+  `stateDir/stickers` (subdirectories included; both scanning and adding
+  enforce 2 MB per file and at most 100 images, accepted extensions in
+  `docs/expression.md`) and are checked by SafetyGate before every platform
+  send path, including automatic `post`, direct `reply`/`comment` with
+  review disabled, and pending approval/confirm; missing, deleted, or
+  unsafe stickers are rejected before a send record is created. Stickers
+  are not attached to platform payloads. HTTP `dataBase64` sticker uploads
+  are bounded by the 64 KB request-body cap, while local `sourcePath` can
+  add files up to 2 MB. Drafts submitted through `POST /api/drafts/platform`
+  for `reply`/`comment` stay pending while review is enabled; preview,
+  edit, approve, and reject use `POST /api/drafts/preview`, `/edit`,
+  `/approve`, `/reject`, and expiry (host time) never auto-sends. Memory
+  pin/export/import use `POST /api/memory/pin` (strict boolean `pinned`),
+  `GET /api/memory/export?format=json|markdown`, and
+  `POST /api/memory/import`; import validates `decayPolicy` (plain object
+  with exactly `halfLifeDays`, `minWeight`, and `pinWeight`, finite numbers,
+  `halfLifeDays` > 0 and <= 3650, weights > 0 and <= 1,
+  `minWeight` <= `pinWeight`), rejects invalid policies, crisis wording, and
+  malformed entries before restore without overwriting state, applies a
+  valid policy and syncs `settings.life.memory`, and keeps the current
+  policy when absent; notes use `GET`/`POST /api/notes`; stickers use
+  `GET /api/stickers` and `POST /api/stickers/add|delete|check`; profiles
+  use `GET /api/profiles` and `POST /api/profiles/create|switch`. The
+  default profile keeps `stateDir/host/state.json` and
+  `stateDir/core/state.json`; any other profile uses
+  `stateDir/profiles/<id>/host/state.json` and
   `stateDir/profiles/<id>/core/state.json`, with stickers in
   `stateDir/stickers` (default) or `stateDir/profiles/<id>/stickers`, so
   memory, diary, budget, drafts, stickers, and usage stay isolated per
   profile. Profile IDs are normalized to safe characters and path
-  traversal is rejected. See `docs/expression.md`.
+  traversal is rejected. The persona file (`persona.local.json` or
+  `personaPath`) is shared by all profiles. See `docs/expression.md`.
 - **Quiet hours and time zone:** `settings.life.proactive.quietStart` /
   `quietEnd` (defaults `22:30` / `07:30`, may cross midnight) are the same
   shared setting changed by the installer Q&A, chat, and the settings page
@@ -736,26 +754,41 @@ own data under `stateDir` in two separate subdirectories:
 
 - **表達豐富化狀態：** 設定更新與載入時驗證 `settings.nickname` 與
   `settings.replyReview`。記憶衰減使用 `settings.life.memory` 的
-  `decayHalfLifeDays`（預設 `30`，0.01–3650）、`decayMinWeight`
-  （預設 `0.05`，0.001–1）與 `pinWeight`（預設 `1`，0.001–1）。隨筆
-  存在宿主狀態（最多 300 筆）；睡眠時本地以近日日記與隨筆整理做夢摘要，
-  不呼叫模型，存於 `dream`；`snapshot()` 回傳 `dream`、`notes`、
-  `stickers`、`profiles` 與 `settings.life.memoryEntries`。貼圖從
-  `stateDir/stickers`（含子目錄）掃描，允許副檔名與大小限制見
-  `docs/expression.md`，送往平台前經 SafetyGate 檢查。二級審核開啟時，
-  經 `POST /api/drafts/platform` 送出的 `reply`／`comment` 草稿維持
-  pending；預覽、修改、核准、駁回分別使用 `POST /api/drafts/preview`、
-  `/edit`、`/approve`、`/reject`，逾時不自動送出。記憶釘選／匯出／匯入
-  使用 `POST /api/memory/pin`、`GET /api/memory/export?format=json|markdown`
-  與 `POST /api/memory/import`；隨筆使用 `GET`／`POST /api/notes`；
-  貼圖使用 `GET /api/stickers` 與 `POST /api/stickers/add|delete|check`；
-  實例使用 `GET /api/profiles` 與 `POST /api/profiles/create|switch`。
-  預設實例沿用 `stateDir/host/state.json` 與 `stateDir/core/state.json`，
-  其他實例使用 `stateDir/profiles/<id>/host/state.json` 與
+  `decayHalfLifeDays`（預設 `30`，大於 0 且不超過 3650）、
+  `decayMinWeight`（預設 `0.05`，大於 0 且不超過 1）與 `pinWeight`
+  （預設 `1`，大於 0 且不超過 1，且 `decayMinWeight` 不得高於
+  `pinWeight`）。隨筆存在宿主狀態（最多 300 筆；新增與列出時刪除超過
+  `diaryRetentionDays`（預設 90 天）或晚於目前時間的項目，`snapshot()`
+  只輸出最近 50 筆）；睡眠時本地以近日日記與隨筆整理做夢摘要，不呼叫
+  模型，存於 `dream`；`snapshot()` 回傳 `dream`、`notes`、`stickers`、
+  `profiles` 與 `settings.life.memoryEntries`。貼圖從
+  `stateDir/stickers`（含子目錄）掃描，掃描與新增都套用單檔 2 MB 與
+  最多 100 張上限，允許副檔名見 `docs/expression.md`；所有送往平台路徑
+  （`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending
+  核准與舊確認）在送出前都經 SafetyGate 檢查，不存在、已刪除或未通過者
+  在建立送出紀錄前拒絕。貼圖不隨平台 payload 附帶。HTTP `dataBase64`
+  上傳受 64 KB 請求內文上限限制，本機 `sourcePath` 可新增至 2 MB。
+  二級審核開啟時，經 `POST /api/drafts/platform` 送出的 `reply`／
+  `comment` 草稿維持 pending；預覽、修改、核准、駁回分別使用
+  `POST /api/drafts/preview`、`/edit`、`/approve`、`/reject`，逾時以
+  宿主時間計算且不自動送出。記憶釘選／匯出／匯入使用
+  `POST /api/memory/pin`（`pinned` 只接受 boolean）、
+  `GET /api/memory/export?format=json|markdown` 與
+  `POST /api/memory/import`；匯入在還原前驗證 `decayPolicy`（只含
+  `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object、有限
+  數字，`halfLifeDays` 大於 0 且不超過 3650、權重大於 0 且不超過 1、
+  `minWeight` 不得高於 `pinWeight`），拒絕不合法政策、危機句與格式錯誤
+  且不覆蓋狀態；合法政策會套用並同步 `settings.life.memory`，缺少時
+  沿用目前政策。隨筆使用 `GET`／`POST /api/notes`；貼圖使用
+  `GET /api/stickers` 與 `POST /api/stickers/add|delete|check`；實例使用
+  `GET /api/profiles` 與 `POST /api/profiles/create|switch`。預設實例
+  沿用 `stateDir/host/state.json` 與 `stateDir/core/state.json`，其他實例
+  使用 `stateDir/profiles/<id>/host/state.json` 與
   `stateDir/profiles/<id>/core/state.json`，貼圖分別在
   `stateDir/stickers` 與 `stateDir/profiles/<id>/stickers`；記憶、日記、
   預算、草稿、貼圖與用量各自隔離；實例 ID 會正規化為安全字元並拒絕
-  路徑穿越。詳見 `docs/expression.md`。
+  路徑穿越。人設檔（`persona.local.json` 或 `personaPath`）目前所有
+  實例共用。詳見 `docs/expression.md`。
 
 預設狀態目錄依序為 `UCP_STATE_DIR`、Windows 的 `%APPDATA%\UniversalCompanion`、
 macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的

@@ -71,7 +71,7 @@ const MAX_MESSAGES = 200;
 const MAX_DIARY = 300;
 const MAX_NOTES = 300;
 const MAX_WELLBEING_EVENTS = 50;
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 64 * 1024;
 const PROVIDERS = Object.freeze(['local', 'openai', 'anthropic', 'gemini']);
 const DEFAULT_MODELS = Object.freeze({
   local: 'llama3.2',
@@ -223,6 +223,12 @@ function lifeNumber(value, name, min, max) {
   }
   return value;
 }
+function lifePositiveNumber(value, name, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > max) {
+    throw new TypeError(`${name} 必須是大於 0 且不超過 ${max} 的數字`);
+  }
+  return value;
+}
 function lifeTime(value, name) {
   if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
     throw new TypeError(`${name} 必須是 HH:MM 格式`);
@@ -319,9 +325,10 @@ function validateLifeSettings(settings) {
   lifeInt(m.longTermMaxRecall, '長期記憶召回上限', 1, 50);
   lifeInt(m.diaryRetentionDays, '日記保留天數', 1, 3650);
   lifeInt(m.diaryMaxRecall, '日記召回上限', 1, 50);
-  lifeNumber(m.decayHalfLifeDays, '記憶衰減半衰期（天）', 0.01, 3650);
-  lifeNumber(m.decayMinWeight, '記憶最低權重', 0.001, 1);
-  lifeNumber(m.pinWeight, '釘選記憶權重', 0.001, 1);
+  lifePositiveNumber(m.decayHalfLifeDays, '記憶衰減半衰期（天）', 3650);
+  lifePositiveNumber(m.decayMinWeight, '記憶最低權重', 1);
+  lifePositiveNumber(m.pinWeight, '釘選記憶權重', 1);
+  if (m.decayMinWeight > m.pinWeight) throw new TypeError('記憶最低權重不能高於釘選記憶權重');
   lifeInt(settings.appointments.maxPending, '待完成預約上限', 1, 20);
   lifeNumber(settings.appointments.minIntervalMinutes, '預約最短間隔（分鐘）', 0, 1440);
   lifeInt(settings.writes.dailyPlatformPostLimit, '每平台每日發文上限', 0, 50);
@@ -2371,7 +2378,9 @@ export class LocalCompanionHost {
   #draftView(record) {
     const meta = this.state.pendingMeta[record.id] ?? {};
     const review = this.state.settings.replyReview;
-    const reviewRequired = ['reply', 'comment'].includes(record.action);
+    const reviewRequired = typeof meta.reviewRequired === 'boolean'
+      ? meta.reviewRequired
+      : (['reply', 'comment'].includes(record.action) && review.enabled);
     const createdMs = Date.parse(record.createdAt);
     const timeoutMs = review.timeoutMinutes * 60 * 1000;
     const expired = record.status === 'pending' && reviewRequired && review.enabled
@@ -2391,6 +2400,7 @@ export class LocalCompanionHost {
       title: meta.title ?? null,
       url: meta.url ?? null,
       whyShare: meta.whyShare ?? null,
+      ...(typeof meta.stickerId === 'string' ? { stickerId: meta.stickerId } : {}),
       reviewRequired,
       expired,
       reviewExpiredAt: expired ? new Date(createdMs + timeoutMs).toISOString() : null,
@@ -2411,14 +2421,14 @@ export class LocalCompanionHost {
       throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
     }
     const meta = this.state.pendingMeta[id] ?? null;
-    if (meta?.stickerId) this.checkStickerForPlatform(meta.stickerId);
+    this.#assertStickerForSend(meta?.stickerId);
     const result = await this.companion.writes.confirm(id);
     const sleepingAfter = this.state.sleep.sleeping === true;
     if (sleepingAfter && result?.status === 'pending') {
       this.save();
       throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
     }
-    delete this.state.pendingMeta[id];
+    if (!meta?.stickerId) delete this.state.pendingMeta[id];
     if (meta && (result?.status === 'pending' || result?.status === 'sent')) {
       try {
         const platform = meta.platform ?? result.platform;
@@ -2449,7 +2459,7 @@ export class LocalCompanionHost {
     this.save();
     return {
       message,
-      record: result,
+      record: meta?.stickerId ? { ...result, stickerId: meta.stickerId } : result,
       sleeping: sleepingAfter,
       sentDuringSleep: sleepingAfter && result?.status === 'sent',
       state: this.snapshot(),
@@ -3201,6 +3211,7 @@ export class LocalCompanionHost {
   }
 
   pinMemory(type, id, pinned = true) {
+    if (typeof pinned !== 'boolean') throw new TypeError('pinned must be a boolean');
     const entry = this.#lifeLoop.pinMemory(type, id, pinned);
     this.save();
     return {
@@ -3217,6 +3228,10 @@ export class LocalCompanionHost {
 
   importMemory(content) {
     const result = this.#lifeLoop.importMemory(content, this.#now());
+    const decay = this.#lifeLoop.memory.policy.decay;
+    this.state.settings.life.memory.decayHalfLifeDays = decay.halfLifeDays;
+    this.state.settings.life.memory.decayMinWeight = decay.minWeight;
+    this.state.settings.life.memory.pinWeight = decay.pinWeight;
     this.save();
     return { message: `已匯入 ${result.imported} 筆記憶。`, imported: result.imported, state: this.snapshot() };
   }
@@ -3277,6 +3292,7 @@ export class LocalCompanionHost {
       if (!parsed) continue;
       let size = 0;
       try { size = statSync(full).size; } catch { size = 0; }
+      if (size > 2 * 1024 * 1024) continue;
       entries.push({
         id: relative,
         name: parsed.name,
@@ -3286,7 +3302,7 @@ export class LocalCompanionHost {
         size,
       });
     }
-    return entries.sort((a, b) => a.id.localeCompare(b.id));
+    return entries.sort((a, b) => a.id.localeCompare(b.id)).slice(0, STICKER_POLICY.maxStickers);
   }
 
   listStickers() {
@@ -3374,6 +3390,10 @@ export class LocalCompanionHost {
     this.companion.safetyGate.assertSafeText(stickerSafetyText(sticker));
     return { safe: true, sticker };
   }
+  #assertStickerForSend(stickerId) {
+    if (stickerId === null || stickerId === undefined) return null;
+    return this.checkStickerForPlatform(stickerId);
+  }
 
   // ---- multiple profiles ------------------------------------------------
   listProfiles() {
@@ -3457,8 +3477,9 @@ export class LocalCompanionHost {
       && this.state.settings.replyReview.enabled;
     const effectiveMode = reviewRequired ? 'pending' : (mode ?? this.state.settings.writeMode);
     const { stickerId = null, ...submitDraft } = draft;
+    this.#assertStickerForSend(stickerId);
     const record = await this.companion.writes.submit(submitDraft, { mode: effectiveMode });
-    if (record.status === 'pending') {
+    if (record.status === 'pending' || stickerId !== null) {
       this.state.pendingMeta[record.id] = {
         title: typeof draft.text === 'string' ? draft.text.slice(0, 120) : null,
         url: null, whyShare: null, platform: record.platform,
@@ -3469,7 +3490,7 @@ export class LocalCompanionHost {
     this.save();
     return {
       message: reviewRequired ? '草稿已送二級審核，尚未送出。' : '草稿已建立。',
-      record,
+      record: stickerId !== null ? { ...record, stickerId } : record,
       state: this.snapshot(),
     };
   }
@@ -3500,7 +3521,7 @@ export class LocalCompanionHost {
   async approveDraft(id, { now = this.#now() } = {}) {
     if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
     const meta = this.state.pendingMeta[id] ?? null;
-    if (meta?.stickerId) this.checkStickerForPlatform(meta.stickerId);
+    this.#assertStickerForSend(meta?.stickerId);
     const result = await this.confirmDraft(id, { now });
     return { ...result, message: result.message.replace('草稿已送出確認。', '草稿已核准送出。') };
   }
@@ -4227,7 +4248,7 @@ export async function startLocalHost(options = {}) {
       }
       if (req.method === 'POST' && url.pathname === '/api/memory/pin') {
         const body = await readJsonBody(req);
-        json(res, 200, host.pinMemory(body.type, body.id, body.pinned !== false));
+        json(res, 200, host.pinMemory(body.type, body.id, body.pinned));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/memory/export') {

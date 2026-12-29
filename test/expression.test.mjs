@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalCompanionHost } from '../src/local-host.mjs';
+import { LocalCompanionHost, startLocalHost } from '../src/local-host.mjs';
 import { LifeMemory } from '../src/life.mjs';
 import {
   DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY,
@@ -498,4 +498,445 @@ test('security baseline remains: crisis chat calls no model and stores no origin
   assert.equal(JSON.stringify(host.snapshot()).includes(crisisText), false);
   assert.equal(result.state.settings.replyReview.enabled, true);
   assert.equal(result.state.settings.nickname.value, null);
+});
+test('all platform send paths gate stickers before dispatch and keep stickerId on records', async (t) => {
+  const current = new Date('2026-01-01T10:00:00.000Z');
+  let tweetCalls = 0;
+  let commentCalls = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+        && options.method === 'POST') {
+      tweetCalls += 1;
+      return response({ data: { id: String(900 + tweetCalls) } });
+    }
+    if (parsed.hostname === 'www.googleapis.com' && parsed.pathname.endsWith('/commentThreads')
+        && options.method === 'POST') {
+      commentCalls += 1;
+      return response({ id: String(700 + commentCalls) });
+    }
+    return failure(429);
+  };
+  const { host } = makeHost(t, { now: () => current, random: () => 0, fetchImpl });
+  await host.updateSettings({
+    credentials: {
+      xBearerToken: 'u-x-gate', youtubeApiKey: 'u-yt-gate', youtubeAccessToken: 'u-yt-gate',
+    },
+    platforms: { xTrackedAccounts: ['456'], xDailyBudgetUsd: 5 },
+    writeMode: 'auto',
+  }, { now: current });
+  const dataBase64 = Buffer.from('fake-png-bytes').toString('base64');
+  const safe = host.addSticker({ dataBase64, fileName: 'happy_安全.png' }).sticker;
+  const unsafe = host.addSticker({
+    dataBase64, fileName: 'happy_Bearer abcdefghijklmnop.png',
+  }).sticker;
+  await assert.rejects(
+    () => host.submitPlatformDraft({
+      platform: 'x', action: 'post', text: '不安全貼圖', stickerId: unsafe.id,
+    }, { now: current }),
+    /blocked|secret/i,
+  );
+  assert.equal(tweetCalls, 0);
+  assert.equal(commentCalls, 0);
+  assert.equal(host.snapshot().write.journal.length, 0);
+  const safePost = await host.submitPlatformDraft({
+    platform: 'x', action: 'post', text: '安全貼圖', stickerId: safe.id,
+  }, { now: current });
+  assert.equal(safePost.record.status, 'sent');
+  assert.equal(safePost.record.stickerId, safe.id);
+  assert.equal(tweetCalls, 1);
+  assert.equal(
+    host.snapshot().write.journal.find((record) => record.id === safePost.record.id).stickerId,
+    safe.id,
+  );
+  await host.updateSettings({ replyReview: { enabled: false } }, { now: current });
+  await assert.rejects(
+    () => host.submitPlatformDraft({
+      platform: 'x', action: 'reply', targetId: '555', text: '不安全回覆', stickerId: unsafe.id,
+    }, { now: current }),
+    /blocked|secret/i,
+  );
+  assert.equal(tweetCalls, 1);
+  await assert.rejects(
+    () => host.submitPlatformDraft({
+      platform: 'youtube', action: 'comment', targetId: 'video-1', text: '不安全留言', stickerId: unsafe.id,
+    }, { now: current }),
+    /blocked|secret/i,
+  );
+  assert.equal(commentCalls, 0);
+  const safeReply = await host.submitPlatformDraft({
+    platform: 'x', action: 'reply', targetId: '555', text: '安全回覆', stickerId: safe.id,
+  }, { now: current });
+  assert.equal(safeReply.record.status, 'sent');
+  assert.equal(tweetCalls, 2);
+  const safeComment = await host.submitPlatformDraft({
+    platform: 'youtube', action: 'comment', targetId: 'video-1', text: '安全留言', stickerId: safe.id,
+  }, { now: current });
+  assert.equal(safeComment.record.status, 'sent');
+  assert.equal(commentCalls, 1);
+  await host.updateSettings({ replyReview: { enabled: true } }, { now: current });
+  const pending = await host.submitPlatformDraft({
+    platform: 'x', action: 'reply', targetId: '555', text: '待審核貼圖', stickerId: safe.id,
+  }, { now: current });
+  assert.equal(pending.record.status, 'pending');
+  assert.equal(
+    pending.state.write.pendingDrafts.find((draft) => draft.id === pending.record.id).stickerId,
+    safe.id,
+  );
+  host.deleteSticker(safe.id);
+  await assert.rejects(() => host.approveDraft(pending.record.id, { now: current }), /找不到貼圖/);
+  assert.equal(tweetCalls, 2);
+  const safe2 = host.addSticker({ dataBase64, fileName: 'love_待審.png' }).sticker;
+  const pending2 = await host.submitPlatformDraft({
+    platform: 'x', action: 'reply', targetId: '555', text: '核准貼圖', stickerId: safe2.id,
+  }, { now: current });
+  const approved = await host.approveDraft(pending2.record.id, { now: current });
+  assert.equal(approved.record.status, 'sent');
+  assert.equal(approved.record.stickerId, safe2.id);
+  assert.equal(tweetCalls, 3);
+});
+test('second-level review previews, edits, approves and rejects comment drafts', async (t) => {
+  const current = new Date('2026-01-01T10:00:00.000Z');
+  let commentCalls = 0;
+  const { host } = makeHost(t, {
+    now: () => current,
+    random: () => 0,
+    fetchImpl: async (url, options = {}) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === 'www.googleapis.com' && parsed.pathname.endsWith('/commentThreads')
+          && options.method === 'POST') {
+        commentCalls += 1;
+        return response({ id: String(700 + commentCalls) });
+      }
+      return failure(429);
+    },
+  });
+  await host.updateSettings({
+    credentials: { youtubeApiKey: 'u-yt-review', youtubeAccessToken: 'u-yt-review' },
+    writeMode: 'auto',
+    replyReview: { enabled: true, timeoutMinutes: 10 },
+  }, { now: current });
+  const submitted = await host.submitPlatformDraft({
+    platform: 'youtube', action: 'comment', targetId: 'video-1', text: '原始留言',
+  }, { now: current });
+  assert.equal(submitted.record.status, 'pending');
+  assert.equal(commentCalls, 0);
+  const id = submitted.record.id;
+  assert.equal(
+    submitted.state.write.pendingDrafts.find((draft) => draft.id === id).reviewRequired,
+    true,
+  );
+  assert.ok(host.previewDraft(id).preview);
+  host.editDraft(id, { text: '修改後留言', now: current });
+  const approved = await host.approveDraft(id, { now: current });
+  assert.equal(approved.record.status, 'sent');
+  assert.equal(approved.record.text, '修改後留言');
+  assert.equal(commentCalls, 1);
+  const second = await host.submitPlatformDraft({
+    platform: 'youtube', action: 'comment', targetId: 'video-1', text: '要駁回的留言',
+  }, { now: current });
+  const rejected = host.rejectDraft(second.record.id, { now: current });
+  assert.equal(rejected.record.status, 'discarded');
+  assert.equal(commentCalls, 1);
+});
+test('memory import validates decayPolicy before restore and round-trips different policies', () => {
+  const now = new Date('2026-01-01T00:00:00.000Z');
+  const source = new LifeMemory({
+    now: () => now,
+    policy: { decay: { halfLifeDays: 10, minWeight: 0.2, pinWeight: 0.9 } },
+  });
+  const pinned = source.add({
+    type: 'longTerm', text: '喜歡熊貓',
+    source: { platform: 'local', id: 'pref-panda', observedAt: now }, at: now,
+  });
+  source.add({
+    type: 'shortTerm', text: '今天散步',
+    source: { platform: 'local', id: 'event-walk', observedAt: now }, at: now,
+  });
+  source.add({
+    type: 'diary', text: '今天的日記',
+    source: { platform: 'local', id: 'diary-today', observedAt: now }, at: now,
+  });
+  source.pin('longTerm', pinned.id);
+  source.setRecallEnabled('diary', false);
+  const sourceSnapshot = source.snapshot();
+  const sourceJson = source.exportMemory({ format: 'json', at: now });
+  const sourceMarkdown = source.exportMemory({ format: 'markdown', at: now });
+  const base = JSON.parse(sourceJson);
+  const invalidDecayPolicies = [
+    null,
+    [],
+    'decay',
+    { halfLifeDays: -1, minWeight: 0.2, pinWeight: 0.9 },
+    { halfLifeDays: 0, minWeight: 0.2, pinWeight: 0.9 },
+    { halfLifeDays: 3651, minWeight: 0.2, pinWeight: 0.9 },
+    { halfLifeDays: 10, minWeight: 0, pinWeight: 0.9 },
+    { halfLifeDays: 10, minWeight: 1.1, pinWeight: 0.9 },
+    { halfLifeDays: 10, minWeight: 0.2, pinWeight: 0 },
+    { halfLifeDays: 10, minWeight: 0.2, pinWeight: 1.1 },
+    { halfLifeDays: '10', minWeight: 0.2, pinWeight: 0.9 },
+    { halfLifeDays: 10, minWeight: '0.2', pinWeight: 0.9 },
+    { halfLifeDays: 10, minWeight: 0.2, pinWeight: null },
+    { halfLifeDays: 10, minWeight: 0.2, pinWeight: 0.9, extra: 1 },
+    { halfLifeDays: 10, minWeight: 0.9, pinWeight: 0.2 },
+    { halfLifeDays: 10, minWeight: 0.2 },
+  ];
+  for (const decayPolicy of invalidDecayPolicies) {
+    const target = new LifeMemory({
+      now: () => now,
+      policy: { decay: { halfLifeDays: 99, minWeight: 0.5, pinWeight: 1 } },
+    });
+    target.add({
+      type: 'shortTerm', text: '保留原資料',
+      source: { platform: 'local', id: 'keep-me', observedAt: now }, at: now,
+    });
+    const beforeSnapshot = target.snapshot();
+    const beforeExport = target.exportMemory({ format: 'json', at: now });
+    assert.throws(
+      () => target.importMemory(JSON.stringify({ ...base, decayPolicy }), now),
+      TypeError,
+      JSON.stringify(decayPolicy),
+    );
+    assert.deepEqual(target.snapshot(), beforeSnapshot);
+    assert.equal(target.exportMemory({ format: 'json', at: now }), beforeExport);
+  }
+  for (const content of [sourceJson, sourceMarkdown]) {
+    const target = new LifeMemory({
+      now: () => now,
+      policy: { decay: { halfLifeDays: 99, minWeight: 0.5, pinWeight: 1 } },
+    });
+    target.add({
+      type: 'shortTerm', text: '會被覆蓋的舊資料',
+      source: { platform: 'local', id: 'old', observedAt: now }, at: now,
+    });
+    const result = target.importMemory(content, now);
+    assert.equal(result.imported, 3);
+    assert.deepEqual(target.snapshot(), sourceSnapshot);
+    assert.deepEqual(target.policy.decay, source.policy.decay);
+    assert.equal(target.recallEnabled('diary'), false);
+    assert.deepEqual(
+      target.recall({ types: ['shortTerm', 'longTerm', 'diary'], at: now }),
+      source.recall({ types: ['shortTerm', 'longTerm', 'diary'], at: now }),
+    );
+  }
+});
+test('host memory import syncs decay settings and reloads with the imported policy', async (t) => {
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  const first = makeHost(t, { now: () => now }).host;
+  await first.updateSettings({
+    life: { memory: { decayHalfLifeDays: 0.005, decayMinWeight: 0.001, pinWeight: 0.5 } },
+  }, { now });
+  await first.chat('我喜歡竹子', { now });
+  const entry = first.snapshot().life.memoryEntries.shortTerm[0];
+  first.pinMemory('shortTerm', entry.id, true);
+  const json = first.exportMemory('json').content;
+  const bundle = makeHost(t, { now: () => now });
+  const second = bundle.host;
+  await second.updateSettings({
+    life: { memory: { decayHalfLifeDays: 12, decayMinWeight: 0.1, pinWeight: 1 } },
+  }, { now });
+  await assert.rejects(
+    () => second.updateSettings({ life: { memory: { decayMinWeight: 0.8, pinWeight: 0.5 } } }, { now }),
+    /最低權重|釘選/,
+  );
+  const imported = second.importMemory(json);
+  assert.ok(imported.imported >= 1);
+  const snapshot = second.snapshot();
+  assert.equal(snapshot.settings.life.memory.decayHalfLifeDays, 0.005);
+  assert.equal(snapshot.settings.life.memory.decayMinWeight, 0.001);
+  assert.equal(snapshot.settings.life.memory.pinWeight, 0.5);
+  assert.deepEqual(snapshot.life.policy.memory.decay, {
+    halfLifeDays: 0.005, minWeight: 0.001, pinWeight: 0.5,
+  });
+  second.close();
+  const reloaded = new LocalCompanionHost({
+    root: bundle.dir,
+    stateDir: join(bundle.dir, 'state'),
+    envPath: bundle.envPath,
+    personaPath: bundle.personaPath,
+    examplePersonaPath: join(bundle.dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('我在這裡。'),
+    now: () => now,
+    random: () => 0.5,
+    timezone: 'UTC',
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  t.after(() => { try { reloaded.close(); } catch { /* already closed */ } });
+  const reloadedSnapshot = reloaded.snapshot();
+  assert.equal(reloadedSnapshot.settings.life.memory.decayHalfLifeDays, 0.005);
+  assert.deepEqual(reloadedSnapshot.life.policy.memory.decay, {
+    halfLifeDays: 0.005, minWeight: 0.001, pinWeight: 0.5,
+  });
+  assert.equal(
+    reloadedSnapshot.life.memoryEntries.shortTerm.find((item) => item.id === entry.id).pinned,
+    true,
+  );
+});
+test('host memory import rejects malformed payloads without changing state or files', async (t) => {
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  const { host, dir } = makeHost(t, { now: () => now });
+  await host.chat('我喜歡竹子', { now });
+  const base = JSON.parse(host.exportMemory('json').content);
+  const statePath = join(dir, 'state', 'host', 'state.json');
+  const clone = () => JSON.parse(JSON.stringify(base));
+  const firstId = base.entries.shortTerm[0].id;
+  const firstNumber = Number(/^life-mem-(\d+)$/.exec(firstId)[1]);
+  const crisisText = '我真的不想活了，我想死';
+  const cases = [];
+  cases.push(['invalid json', '{not-json']);
+  cases.push(['markdown without json block', '# 記憶匯出\n沒有可還原資料']);
+  cases.push(['top-level array', '[]']);
+  cases.push(['top-level null', 'null']);
+  cases.push(['unknown top-level key', JSON.stringify({ ...clone(), extra: true })]);
+  cases.push(['wrong format', JSON.stringify({ ...clone(), format: 'other' })]);
+  cases.push(['wrong version', JSON.stringify({ ...clone(), version: 2 })]);
+  cases.push(['version without format', JSON.stringify({
+    entries: clone().entries,
+    nextId: clone().nextId,
+    recallEnabled: clone().recallEnabled,
+    version: 2,
+  })]);
+  const unknownType = clone();
+  unknownType.entries.extra = [];
+  cases.push(['unknown memory type', JSON.stringify(unknownType)]);
+  const missingText = clone();
+  delete missingText.entries.shortTerm[0].text;
+  cases.push(['entry missing text', JSON.stringify(missingText)]);
+  const wrongPinned = clone();
+  wrongPinned.entries.shortTerm[0].pinned = 'yes';
+  cases.push(['entry pinned not boolean', JSON.stringify(wrongPinned)]);
+  const duplicate = clone();
+  duplicate.entries.shortTerm.push({ ...duplicate.entries.shortTerm[0] });
+  cases.push(['duplicate entry id', JSON.stringify(duplicate)]);
+  const smallNextId = clone();
+  smallNextId.nextId = firstNumber;
+  cases.push(['nextId not above max id', JSON.stringify(smallNextId)]);
+  const badRecall = clone();
+  badRecall.recallEnabled = { shortTerm: 'yes' };
+  cases.push(['recallEnabled not boolean', JSON.stringify(badRecall)]);
+  const secretText = clone();
+  secretText.entries.shortTerm[0].text = 'token: abcdefghijklmnop';
+  cases.push(['SafetyGate rejects secret text', JSON.stringify(secretText)]);
+  const crisis = clone();
+  crisis.entries.shortTerm[0].text = crisisText;
+  cases.push(['crisis wording rejected', JSON.stringify(crisis)]);
+  for (const [label, payload] of cases) {
+    const beforeSnapshot = JSON.stringify(host.snapshot());
+    const beforeState = readFileSync(statePath, 'utf8');
+    assert.throws(() => host.importMemory(payload), Error, label);
+    assert.equal(JSON.stringify(host.snapshot()), beforeSnapshot, label);
+    assert.equal(readFileSync(statePath, 'utf8'), beforeState, label);
+    assert.equal(JSON.stringify(host.snapshot()).includes(crisisText), false, label);
+    assert.equal(readFileSync(statePath, 'utf8').includes(crisisText), false, label);
+  }
+});
+test('sticker scan enforces the 2 MB file size and maxStickers limit', (t) => {
+  const { host } = makeHost(t);
+  const stickerDir = join(host.baseStateDir, 'stickers');
+  mkdirSync(stickerDir, { recursive: true });
+  writeFileSync(join(stickerDir, 'happy_big.png'), Buffer.alloc(2 * 1024 * 1024 + 1));
+  for (let index = 0; index < STICKER_POLICY.maxStickers + 5; index += 1) {
+    writeFileSync(join(stickerDir, `happy_${String(index).padStart(3, '0')}.png`), 'x');
+  }
+  const list = host.listStickers();
+  assert.equal(list.length, STICKER_POLICY.maxStickers);
+  assert.equal(list.some((sticker) => sticker.id === 'happy_big.png'), false);
+  assert.ok(list.every((sticker) => sticker.size <= 2 * 1024 * 1024));
+});
+test('local host HTTP routes enforce token, body size, strict pin types, and safe import errors', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-expression-http-'));
+  let server;
+  t.after(async () => {
+    try { await server?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  server = await startLocalHost({
+    root: dir,
+    stateDir: join(dir, 'state'),
+    envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('我在這裡。'),
+    now: () => now,
+    random: () => 0.5,
+    timezone: 'UTC',
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  const auth = { 'x-ucp-token': server.host.token, 'content-type': 'application/json' };
+  const unauth = await fetch(`${base}/api/notes`);
+  assert.equal(unauth.status, 403);
+  const notes = await fetch(`${base}/api/notes`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ text: 'HTTP 隨筆' }),
+  });
+  assert.equal(notes.status, 200);
+  await server.host.chat('我喜歡竹子', { now });
+  const entry = server.host.snapshot().life.memoryEntries.shortTerm[0];
+  const badPin = await fetch(`${base}/api/memory/pin`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ type: 'shortTerm', id: entry.id, pinned: 'yes' }),
+  });
+  assert.equal(badPin.status, 400);
+  const goodPin = await fetch(`${base}/api/memory/pin`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ type: 'shortTerm', id: entry.id, pinned: true }),
+  });
+  assert.equal(goodPin.status, 200);
+  const before = JSON.stringify(server.host.snapshot());
+  const badImport = await fetch(`${base}/api/memory/import`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ content: '{bad json' }),
+  });
+  assert.equal(badImport.status, 400);
+  assert.equal(JSON.stringify(server.host.snapshot()), before);
+  const big = await fetch(`${base}/api/notes`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ text: 'x'.repeat(70 * 1024) }),
+  });
+  assert.equal(big.status, 413);
+});
+test('profiles isolate diary, pending drafts, and usage ledger across switches', async (t) => {
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  const { host } = makeHost(t, { now: () => now });
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-profile' },
+    platforms: { xTrackedAccounts: ['456'], xDailyBudgetUsd: 5 },
+    writeMode: 'auto',
+  }, { now });
+  host.state.diary.push({ kind: 'life-diary', text: '預設日記', at: now.toISOString() });
+  host.save();
+  const defaultDraft = await host.submitPlatformDraft({
+    platform: 'x', action: 'reply', targetId: '555', text: '預設待審',
+  }, { now });
+  assert.equal(defaultDraft.record.status, 'pending');
+  await host.chat('我喜歡竹子', { now });
+  const defaultUsage = host.snapshot().budget.free.today.calls;
+  assert.ok(defaultUsage > 0);
+  host.createProfile('daughter', { name: '女兒二號', now });
+  host.switchProfile('daughter');
+  let snapshot = host.snapshot();
+  assert.equal(snapshot.diaryCount, 0);
+  assert.equal(snapshot.write.pendingDrafts.length, 0);
+  assert.equal(snapshot.budget.free.today.calls, 0);
+  host.state.diary.push({ kind: 'life-diary', text: '女兒日記', at: now.toISOString() });
+  host.save();
+  const daughterDraft = await host.submitPlatformDraft({
+    platform: 'x', action: 'reply', targetId: '555', text: '女兒待審',
+  }, { now });
+  await host.chat('我喜歡竹子', { now });
+  const daughterUsage = host.snapshot().budget.free.today.calls;
+  assert.ok(daughterUsage > 0);
+  host.switchProfile('default');
+  snapshot = host.snapshot();
+  assert.equal(snapshot.diaryCount, 1);
+  assert.ok(snapshot.write.pendingDrafts.some((draft) => draft.id === defaultDraft.record.id));
+  assert.equal(snapshot.write.pendingDrafts.some((draft) => draft.id === daughterDraft.record.id), false);
+  assert.equal(snapshot.budget.free.today.calls, defaultUsage);
+  assert.ok(snapshot.life.memoryEntries.shortTerm.some((item) => item.text.includes('我喜歡竹子')));
+  host.switchProfile('daughter');
+  snapshot = host.snapshot();
+  assert.equal(snapshot.diaryCount, 1);
+  assert.ok(snapshot.write.pendingDrafts.some((draft) => draft.id === daughterDraft.record.id));
+  assert.equal(snapshot.write.pendingDrafts.some((draft) => draft.id === defaultDraft.record.id), false);
+  assert.equal(snapshot.budget.free.today.calls, daughterUsage);
 });

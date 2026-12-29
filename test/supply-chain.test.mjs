@@ -397,7 +397,7 @@ test('an unlisted test file is rejected before the test runner executes it', asy
   }
 });
 
-test('manifest hashes match checkout line-ending conversion', async () => {
+test('manifest hashes match checkout bytes with only line-ending normalization', async () => {
   const manifest = await readFile(join(projectRoot, 'SHA256SUMS'), 'utf8');
   for (const line of manifest.split('\n')) {
     if (!line.trim()) continue;
@@ -409,9 +409,46 @@ test('manifest hashes match checkout line-ending conversion', async () => {
     }
     let text = (await readFile(join(projectRoot, path), 'utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     if (/\.(bat|ps1)$/.test(path)) text = text.replace(/\n/g, '\r\n');
-    else if (!text.endsWith('\n')) text += '\n';
     const content = Buffer.from(text, 'utf8');
     assert.equal(createHash('sha256').update(content).digest('hex'), expected, path);
+  }
+});
+test('sha256sum verifies every entry in the checkout manifest', async (t) => {
+  const probe = spawnSync('sha256sum', ['--version'], { encoding: 'utf8' });
+  if (probe.error) {
+    if (process.platform === 'linux') assert.fail(`Linux requires sha256sum: ${probe.error.message}`);
+    t.skip('sha256sum is not available on this platform');
+    return;
+  }
+  const result = spawnSync('sha256sum', ['-c', 'SHA256SUMS'], { cwd: projectRoot, encoding: 'utf8' });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const lines = (result.stdout ?? '').split('\n').filter(Boolean);
+  const manifestLines = (await readFile(join(projectRoot, 'SHA256SUMS'), 'utf8')).split('\n').filter((line) => line.trim());
+  assert.equal(lines.length, manifestLines.length);
+  for (const line of lines) assert.match(line, /: OK$/);
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /FAILED/);
+});
+test('sha256sum and verify-integrity fail after a one-byte text change', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-text-integrity-'));
+  try {
+    const copy = join(sandbox, 'repo');
+    await cp(projectRoot, copy, { recursive: true, filter: (source) => basename(source) !== '.git' });
+    const target = join(copy, '.github', 'workflows', 'ci.yml');
+    const changed = Buffer.from(await readFile(target));
+    changed[changed.length - 1] ^= 0x01;
+    await writeFile(target, changed);
+    const verifier = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], { cwd: copy, encoding: 'utf8' });
+    assert.notEqual(verifier.status, 0);
+    assert.match(`${verifier.stdout}\n${verifier.stderr}`, /檔案與 manifest 不符：\.github\/workflows\/ci\.yml/);
+    const sha256sum = spawnSync('sha256sum', ['-c', 'SHA256SUMS'], { cwd: copy, encoding: 'utf8' });
+    if (sha256sum.error) {
+      if (process.platform === 'linux') assert.fail(`Linux requires sha256sum: ${sha256sum.error.message}`);
+    } else {
+      assert.notEqual(sha256sum.status, 0);
+      assert.match(sha256sum.stdout, /\.github\/workflows\/ci\.yml: FAILED/);
+    }
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
   }
 });
 
