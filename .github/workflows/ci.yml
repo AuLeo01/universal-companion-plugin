@@ -15,11 +15,17 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      GITHUB_EVENT_NAME: ${{ github.event_name }}
+      GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+      GITHUB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       # SHAs cross-checked against public tag mappings on 2026-12-25.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.13.0
