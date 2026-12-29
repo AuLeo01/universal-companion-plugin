@@ -707,6 +707,40 @@ test('life loop snapshot and restore keep state across a restart', () => {
   assert.throws(() => restored.restore({ ...state, writeMode: 'turbo' }), /writeMode/);
 });
 
+test('life loop restores a snapshot that contains crisis wording without losing other memory', () => {
+  const now = () => at(27, 11);
+  const loop = loopWithTaste({ now });
+  loop.remember({
+    type: 'shortTerm',
+    text: '使用者喜歡竹子',
+    source: { platform: 'local', id: 'keep-me' },
+    at: at(27, 10, 23),
+  });
+  const outcome = loop.recordPostOutcome({
+    platform: 'x',
+    title: '今天心情很差，我真的不想活了',
+    status: 'sent',
+    at: at(27, 10, 24),
+  });
+  assert.equal(outcome.recorded, true);
+  const before = loop.snapshot();
+  const restored = loopWithTaste({ now });
+  const result = restored.restore(before);
+  assert.equal(result.droppedCrisis, 2);
+  assert.deepEqual(result.failed, []);
+  const recalled = restored.recall({ types: ['shortTerm', 'diary'], at: at(27, 11) });
+  assert.deepEqual(recalled.shortTerm.map((entry) => entry.text), ['使用者喜歡竹子']);
+  assert.equal(recalled.diary.length, 0);
+  assert.equal(JSON.stringify(restored.snapshot().memory).includes('我真的不想活了'), false);
+  const memoryOnly = new LifeMemory({ now });
+  const direct = memoryOnly.restore(before.memory);
+  assert.equal(direct.droppedCrisis, 2);
+  assert.equal(
+    memoryOnly.recall({ types: ['shortTerm'], at: at(27, 11) }).shortTerm[0].text,
+    '使用者喜歡竹子',
+  );
+});
+
 test('V1: YouTube comment limits are configurable and comments inform taste and decisions', () => {
   assert.equal(FETCH_LIMITS.youtube.commentsPerVideoMax, 3);
   assert.equal(FETCH_LIMITS.youtube.maxVideosWithComments, 3);

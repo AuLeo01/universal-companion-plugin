@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalCompanionHost, startLocalHost } from '../src/local-host.mjs';
 import { LifeMemory } from '../src/life.mjs';
+import { StateStore } from '../src/state.mjs';
 import {
   DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY,
   buildDreamSummary, emotionLabel, normalizeEmotionTag, parseNicknameCommand,
@@ -549,6 +550,8 @@ test('all platform send paths gate stickers before dispatch and keep stickerId o
     host.snapshot().write.journal.find((record) => record.id === safePost.record.id).stickerId,
     safe.id,
   );
+  assert.equal(host.state.pendingMeta[safePost.record.id], undefined);
+  assert.equal(host.companion.writes.get(safePost.record.id).stickerId, safe.id);
   await host.updateSettings({ replyReview: { enabled: false } }, { now: current });
   await assert.rejects(
     () => host.submitPlatformDraft({
@@ -579,6 +582,7 @@ test('all platform send paths gate stickers before dispatch and keep stickerId o
     platform: 'x', action: 'reply', targetId: '555', text: '待審核貼圖', stickerId: safe.id,
   }, { now: current });
   assert.equal(pending.record.status, 'pending');
+  assert.equal(host.state.pendingMeta[pending.record.id].stickerId, safe.id);
   assert.equal(
     pending.state.write.pendingDrafts.find((draft) => draft.id === pending.record.id).stickerId,
     safe.id,
@@ -593,6 +597,11 @@ test('all platform send paths gate stickers before dispatch and keep stickerId o
   const approved = await host.approveDraft(pending2.record.id, { now: current });
   assert.equal(approved.record.status, 'sent');
   assert.equal(approved.record.stickerId, safe2.id);
+  assert.equal(host.state.pendingMeta[pending2.record.id], undefined);
+  assert.equal(
+    host.snapshot().write.journal.find((record) => record.id === pending2.record.id).stickerId,
+    safe2.id,
+  );
   assert.equal(tweetCalls, 3);
 });
 test('second-level review previews, edits, approves and rejects comment drafts', async (t) => {
@@ -720,6 +729,27 @@ test('memory import validates decayPolicy before restore and round-trips differe
     );
   }
 });
+test('memory import keeps the current decay policy when decayPolicy is absent', () => {
+  const now = new Date('2026-01-01T00:00:00.000Z');
+  const source = new LifeMemory({
+    now: () => now,
+    policy: { decay: { halfLifeDays: 10, minWeight: 0.2, pinWeight: 0.9 } },
+  });
+  source.add({
+    type: 'shortTerm', text: '今天散步',
+    source: { platform: 'local', id: 'event-walk', observedAt: now }, at: now,
+  });
+  const exported = JSON.parse(source.exportMemory({ format: 'json', at: now }));
+  delete exported.decayPolicy;
+  const target = new LifeMemory({
+    now: () => now,
+    policy: { decay: { halfLifeDays: 77, minWeight: 0.3, pinWeight: 0.9 } },
+  });
+  const result = target.importMemory(JSON.stringify(exported), now);
+  assert.equal(result.imported, 1);
+  assert.deepEqual(target.policy.decay, { halfLifeDays: 77, minWeight: 0.3, pinWeight: 0.9 });
+  assert.equal(target.snapshot().entries.shortTerm[0].text, '今天散步');
+});
 test('host memory import syncs decay settings and reloads with the imported policy', async (t) => {
   const now = new Date('2026-01-01T12:00:00.000Z');
   const first = makeHost(t, { now: () => now }).host;
@@ -830,6 +860,127 @@ test('host memory import rejects malformed payloads without changing state or fi
     assert.equal(JSON.stringify(host.snapshot()).includes(crisisText), false, label);
     assert.equal(readFileSync(statePath, 'utf8').includes(crisisText), false, label);
   }
+});
+test('host reload keeps memories when one entry has crisis wording', async (t) => {
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  const crisisText = '今天心情很差，我真的不想活了';
+  let tweetCalls = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'api.x.com' && parsed.pathname === '/2/tweets'
+        && options.method === 'POST') {
+      tweetCalls += 1;
+      return response({ data: { id: '901' } });
+    }
+    return localOk('我在這裡。');
+  };
+  const bundle = makeHost(t, { now: () => now, fetchImpl });
+  const host = bundle.host;
+  await host.updateSettings({
+    credentials: { xBearerToken: 'u-x-crisis' },
+    platforms: { xTrackedAccounts: ['456'], xDailyBudgetUsd: 5 },
+    life: {
+      memory: { diaryRetentionDays: 45 },
+      proactive: { quietStart: '21:00', quietEnd: '06:30' },
+    },
+  }, { now });
+  await host.chat('我喜歡竹子', { now });
+  assert.ok(
+    host.snapshot().life.memoryEntries.shortTerm.some((entry) => entry.text.includes('我喜歡竹子')),
+  );
+  const submitted = await host.submitPlatformDraft({
+    platform: 'x', action: 'reply', targetId: '555', text: crisisText,
+  }, { now });
+  assert.equal(submitted.record.status, 'pending');
+  const confirmed = await host.confirmDraft(submitted.record.id, { now });
+  assert.equal(confirmed.record.status, 'sent');
+  assert.equal(tweetCalls, 1);
+  const beforeReload = host.snapshot();
+  assert.ok(
+    beforeReload.life.memoryEntries.shortTerm.some((entry) => entry.text.includes(crisisText)),
+  );
+  const windowsillBefore = JSON.stringify(beforeReload.windowsill);
+  host.close();
+  const reloaded = new LocalCompanionHost({
+    root: bundle.dir,
+    stateDir: join(bundle.dir, 'state'),
+    envPath: bundle.envPath,
+    personaPath: bundle.personaPath,
+    examplePersonaPath: join(bundle.dir, 'missing-example.json'),
+    fetchImpl,
+    now: () => now,
+    random: () => 0.5,
+    timezone: 'UTC',
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  t.after(() => { try { reloaded.close(); } catch { /* already closed */ } });
+  const after = reloaded.snapshot();
+  const shortTerm = after.life.memoryEntries.shortTerm.map((entry) => entry.text);
+  assert.ok(shortTerm.some((text) => text.includes('我喜歡竹子')));
+  assert.equal(shortTerm.some((text) => text.includes(crisisText)), false);
+  assert.equal(after.life.memoryEntries.diary.some((entry) => entry.text.includes(crisisText)), false);
+  assert.equal(after.settings.life.memory.diaryRetentionDays, 45);
+  assert.equal(after.settings.life.proactive.quietStart, '21:00');
+  assert.equal(after.settings.life.proactive.quietEnd, '06:30');
+  assert.equal(JSON.stringify(after.windowsill), windowsillBefore);
+  const stored = JSON.parse(
+    readFileSync(join(bundle.dir, 'state', 'host', 'state.json'), 'utf8'),
+  ).payload;
+  const errorRecords = stored.diary.filter((entry) => typeof entry.errorCategory === 'string');
+  assert.ok(errorRecords.some((entry) => entry.errorSurface === '設定'));
+});
+test('host reload recovers invalid memory decay without resetting other life settings', async (t) => {
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  const bundle = makeHost(t, { now: () => now });
+  const host = bundle.host;
+  await host.updateSettings({
+    life: {
+      memory: { diaryRetentionDays: 45, decayHalfLifeDays: 30, decayMinWeight: 0.05, pinWeight: 1 },
+      proactive: { quietStart: '21:00', quietEnd: '06:30' },
+      share: { threshold: 75 },
+    },
+  }, { now });
+  host.close();
+  const store = new StateStore({ directory: join(bundle.dir, 'state', 'host'), now: () => now });
+  const payload = store.load();
+  payload.settings.life.memory.decayMinWeight = 0.8;
+  payload.settings.life.memory.pinWeight = 0.5;
+  store.save(payload);
+  const reloaded = new LocalCompanionHost({
+    root: bundle.dir,
+    stateDir: join(bundle.dir, 'state'),
+    envPath: bundle.envPath,
+    personaPath: bundle.personaPath,
+    examplePersonaPath: join(bundle.dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('我在這裡。'),
+    now: () => now,
+    random: () => 0.5,
+    timezone: 'UTC',
+    proactiveIntervalMs: 0,
+    requestChance: 0,
+  });
+  t.after(() => { try { reloaded.close(); } catch { /* already closed */ } });
+  const after = reloaded.snapshot();
+  assert.equal(after.settings.life.memory.decayMinWeight, 0.5);
+  assert.equal(after.settings.life.memory.pinWeight, 0.5);
+  assert.equal(after.settings.life.memory.decayHalfLifeDays, 30);
+  assert.equal(after.settings.life.memory.diaryRetentionDays, 45);
+  assert.equal(after.settings.life.proactive.quietStart, '21:00');
+  assert.equal(after.settings.life.proactive.quietEnd, '06:30');
+  assert.equal(after.settings.life.share.threshold, 75);
+  assert.deepEqual(after.life.policy.memory.decay, {
+    halfLifeDays: 30, minWeight: 0.5, pinWeight: 0.5,
+  });
+  await assert.rejects(
+    () => reloaded.updateSettings({ life: { memory: { decayMinWeight: 0.8, pinWeight: 0.5 } } }, { now }),
+    /最低權重|釘選/,
+  );
+  const stored = JSON.parse(
+    readFileSync(join(bundle.dir, 'state', 'host', 'state.json'), 'utf8'),
+  ).payload;
+  const errorRecords = stored.diary.filter((entry) => typeof entry.errorCategory === 'string');
+  assert.ok(errorRecords.some((entry) => entry.errorSurface === '設定'));
 });
 test('sticker scan enforces the 2 MB file size and maxStickers limit', (t) => {
   const { host } = makeHost(t);

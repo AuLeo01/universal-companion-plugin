@@ -435,7 +435,11 @@ test('sha256sum and verify-integrity fail after a one-byte text change', async (
     await cp(projectRoot, copy, { recursive: true, filter: (source) => basename(source) !== '.git' });
     const target = join(copy, '.github', 'workflows', 'ci.yml');
     const changed = Buffer.from(await readFile(target));
-    changed[changed.length - 1] ^= 0x01;
+    const flipIndex = changed.findIndex((byte, index) =>
+      index > changed.length / 4
+      && ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a)));
+    assert.notEqual(flipIndex, -1, 'ci.yml must contain an ASCII letter to flip');
+    changed[flipIndex] ^= 0x20;
     await writeFile(target, changed);
     const verifier = spawnSync(process.execPath, ['scripts/verify-integrity.mjs'], { cwd: copy, encoding: 'utf8' });
     assert.notEqual(verifier.status, 0);

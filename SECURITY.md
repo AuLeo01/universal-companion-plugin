@@ -153,7 +153,7 @@
 - **稱呼與做夢摘要。** 稱呼只接受四種固定句型與 1–20 字名稱，拒絕控制字元；聊天更改稱呼即時回覆、不呼叫模型，回顧提醒每 30 天最多一次且可關閉。做夢摘要在睡眠期間由本地日記與隨筆整理，不呼叫模型、不發網路請求，明確標示是本地摘要而非真實經歷，並排除帶 `errorCategory` 的錯誤紀錄。
 - **貼圖。** 貼圖只從本機 `stickers/` 目錄掃描，限 `.png`／`.jpg`／`.jpeg`／`.gif`／`.webp`／`.svg`；掃描與新增都套用單檔 2 MB 與最多 100 張上限，超過者略過或拒絕；刪除與新增都限制在該目錄內並拒絕路徑穿越。新增可用本機 `sourcePath`（上限 2 MB，會複製進目錄）或 HTTP `dataBase64`，後者受 64 KB 請求內文上限限制；API 只綁 `127.0.0.1` 並檢查 token 與 Origin。所有送往平台的路徑（`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending 核准與舊確認路徑）在送出前只要草稿帶 `stickerId`，都會無條件檢查貼圖仍存在且名稱、情緒與中文標籤通過 SafetyGate；不存在、已刪除或未通過者一律拒絕，不建立送出紀錄也不呼叫平台。貼圖目前只在本機目錄與送出前檢查，不會自動上傳，也不會隨平台貼文附帶圖片（平台 payload 不帶貼圖）。
 - **二級回覆審核。** 平台 `reply`／`comment` 草稿預設保持 pending，須經預覽、修改、核准或駁回；修改仍走 SafetyGate 與文字長度限制。審核逾時（預設 1440 分鐘，以宿主時間計算）只標示逾時，不自動送出；核准時附帶的貼圖會重新檢查存在與 SafetyGate。`post` 流程不變，關閉審核後回覆與留言才可直接送出，但附帶貼圖仍先通過 SafetyGate。
-- **記憶匯出／匯入與多實例。** 匯出提供 JSON 與白話 Markdown；匯入先在暫存記憶體驗證格式與政策欄位，`decayPolicy` 只能是含 `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object、有限數字，`halfLifeDays` 大於 0 且不超過 3650、`minWeight` 與 `pinWeight` 大於 0 且不超過 1 且 `minWeight` 不得高於 `pinWeight`；不合法政策、危機句、未過 SafetyGate、未知類型或欄位等一律在還原前拒絕，失敗時不覆蓋現有記憶也不寫入原句。合法政策會套用到記憶並同步 `settings.life.memory`，缺少 `decayPolicy` 則沿用目前政策。多實例以設定檔目錄隔離，實例 ID 限英數字、底線與連字號並拒絕路徑穿越；切換只改變使用中的狀態檔，不複製或合併資料，匯出匯入只影響單一實例；人設檔（`persona.local.json` 或 `personaPath`）目前所有實例共用，切換不取消已在進行中的非同步 tick。
+- **記憶匯出／匯入與多實例。** 匯出提供 JSON 與白話 Markdown；匯入先在暫存記憶體驗證格式與政策欄位，`decayPolicy` 只能是含 `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object、有限數字，`halfLifeDays` 大於 0 且不超過 3650、`minWeight` 與 `pinWeight` 大於 0 且不超過 1 且 `minWeight` 不得高於 `pinWeight`；不合法政策、危機句、未過 SafetyGate、未知類型或欄位等一律在還原前拒絕，失敗時不覆蓋現有記憶也不寫入原句。合法政策會套用到記憶並同步 `settings.life.memory`，缺少 `decayPolicy` 則沿用目前政策。一般載入狀態時，危機句記憶會逐筆丟棄並記一筆不含原句的安全錯誤紀錄（其餘記憶與生活設定保留），匯入路徑仍拒絕危機句；載入時不合法或衝突的衰減設定只 salvage 衰減欄位並記安全錯誤紀錄，不重置其他生活設定。多實例以設定檔目錄隔離，實例 ID 限英數字、底線與連字號並拒絕路徑穿越；切換只改變使用中的狀態檔，不複製或合併資料，匯出匯入只影響單一實例；人設檔（`persona.local.json` 或 `personaPath`）目前所有實例共用，切換不取消已在進行中的非同步 tick。
 - **安全行為不變。** 表達豐富化不新增付費、訂閱、充值或外部連結；P0 危機干預（不呼叫模型、不存原句、清除撒嬌與待處理安靜時段候選）、elevated 本地支持、AI 身分提醒、錯誤分類、三處拆分與憲章逐字皆維持不變。所有可調數值與位置見 `docs/expression.md`。
 ---
 謝謝你讀完！如果只記三件事，請記這三件：憑據不要提交、錯誤原文不要外傳、unknown 不要重發。其他的，交給上面這些檢查慢慢守著就好。
@@ -775,7 +775,12 @@
   policies, crisis wording, SafetyGate failures, unknown types or fields
   before restore, never overwrites existing memory or writes the original
   text on failure, applies a valid policy and syncs `settings.life.memory`,
-  and keeps the current policy when `decayPolicy` is absent. Profiles
+  and keeps the current policy when `decayPolicy` is absent. Normal state
+  loading drops crisis memory entries one by one with one safe error record
+  without the original wording while keeping other memory and life
+  settings; import still rejects crisis wording. Invalid or conflicting
+  decay settings on load are salvaged per field with a safe error record
+  instead of resetting other life settings. Profiles
   isolate state by directory, restrict profile IDs to letters, digits,
   underscore, and hyphen, and reject path traversal; switching changes only
   the active state file without copying or merging data, and export/import

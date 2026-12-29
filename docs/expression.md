@@ -14,6 +14,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 - 召喚排序先看權重，權重相同時以較新的 `createdAt` 優先，再以索引排序。
 - 釘選的記憶權重固定為 `pinWeight`，永不衰減；清理與裁切（prune／trim）會先保留釘選項目。
 - 短期記憶、長期記憶與日記各自沿用原本的保留天數（短期預設 14 天、日記預設 90 天、長期上限預設 200 筆），衰減只影響召回排序，不會提前刪除日記。
+- 設定與匯入的衰減數值只要求大於 0（`halfLifeDays` 上限 3650，`minWeight` 與 `pinWeight` 上限 1）；極小的 `halfLifeDays` 或 `minWeight` 會讓舊記憶幾乎立刻衰減到 `minWeight`，但權重仍不會低於 `minWeight`。
 
 匯出提供兩種格式：
 
@@ -21,6 +22,8 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 - 白話 Markdown：給人閱讀的摘要，內含可還原的 JSON 區塊。
 
 匯入前會先解析並在暫存記憶體中驗證：若帶 `format` 或 `version`，兩者都必須是 `universal-companion-memory` 與 `1`；未知頂層鍵、未知記憶類型、缺欄位、重複 id、`nextId` 過小、`pinned` 或 `recallEnabled` 非布林、未通過 SafetyGate 的文字，以及本地危機規則判定為 `crisis` 的句子都會拒絕，不覆蓋現有記憶，也不把原句寫入狀態。`decayPolicy` 若存在，必須是只含 `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object，三者皆為有限數字，`halfLifeDays` 大於 0 且不超過 3650，`minWeight` 與 `pinWeight` 大於 0 且不超過 1，且 `minWeight` 不得高於 `pinWeight`；不合法時在還原前拒絕，合法時套用到記憶並由宿主同步 `settings.life.memory` 的衰減設定，缺少 `decayPolicy` 則沿用目前政策。驗證通過才還原；匯出與匯入的往返（含釘選與不同衰減設定）有自動化測試。
+
+一般載入（例如宿主重開讀取 `state.json`）不會因單筆記憶文字而拒絕整份生活狀態：若既有記憶中有本地危機規則判定為 `crisis` 的條目，載入時逐筆丟棄該筆並記一則不含原句的安全錯誤紀錄（發生畫面「設定」），其餘記憶、窗台與其他生活設定照常保留；匯入路徑仍維持上述危機句拒絕且不覆蓋現有記憶。
 
 ## 2. 隨筆與做夢摘要
 
@@ -48,7 +51,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 - 情緒由檔名或目錄名稱對應：`<情緒>_<名稱>.<副檔名>`、`<情緒>-<名稱>.<副檔名>`，或放在以情緒命名的子目錄中。認不得的前綴會歸為 `neutral`。
 - 情緒標籤：`happy`（開心／快樂／高興／笑）、`sad`（難過／傷心／哭）、`angry`（生氣／怒／氣）、`surprised`（驚訝／吃驚／嚇到）、`love`（喜歡／愛心／撒嬌）、`tired`（累了／想睡／疲倦）、`neutral`（平常／一般／中性，預設）。
 - 使用者可在設定頁或 API 新增、刪除貼圖，也可單張檢查是否可送往平台。新增可用 `sourcePath` 指定本機圖片（上限 2 MB，會複製進 `stickers/`）或 `dataBase64`；HTTP `dataBase64` 受宿主請求內文上限 64 KB 限制（實際可上傳的圖更小），本機 `sourcePath` 可到 2 MB。這些 API 只綁 `127.0.0.1` 並有 token 與 Origin 檢查。
-- 所有送往平台的路徑在送出前只要草稿帶 `stickerId`，都會無條件檢查該貼圖仍存在且名稱、情緒與中文標籤通過 SafetyGate；`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending 草稿的核准與舊確認路徑都一樣。不存在、已刪除或未通過者一律拒絕，不建立送出紀錄也不呼叫平台；送出的紀錄與 journal 會保留 `stickerId`。
+- 所有送往平台的路徑在送出前只要草稿帶 `stickerId`，都會無條件檢查該貼圖仍存在且名稱、情緒與中文標籤通過 SafetyGate；`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending 草稿的核准與舊確認路徑都一樣。不存在、已刪除或未通過者一律拒絕，不建立送出紀錄也不呼叫平台；送出的紀錄與底層 write journal 都會保留 `stickerId`，已送出草稿的 `pendingMeta` 會清除，不會累積。
 - 貼圖目前只存在本機狀態目錄與送出前的 SafetyGate 檢查，不會自動上傳到任何平台，也不會隨平台貼文附帶圖片（平台 payload 不帶貼圖）。
 
 ## 5. 二級回覆審核
@@ -72,8 +75,8 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 
 | 名稱 | 預設值 | 範圍 | 定義位置 | 說明 |
 | --- | --- | --- | --- | --- |
-| `MEMORY_POLICY.decay.halfLifeDays` | 30 | 大於 0–3650（設定與匯入驗證） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.decayHalfLifeDays`） | 記憶衰減半衰期（天） |
-| `MEMORY_POLICY.decay.minWeight` | 0.05 | 大於 0–1（設定與匯入驗證，且不得高於 `pinWeight`） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.decayMinWeight`） | 衰減後最低權重 |
+| `MEMORY_POLICY.decay.halfLifeDays` | 30 | 大於 0–3650（設定與匯入驗證；極小值會讓舊記憶立刻衰減到 `minWeight`） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.decayHalfLifeDays`） | 記憶衰減半衰期（天） |
+| `MEMORY_POLICY.decay.minWeight` | 0.05 | 大於 0–1（設定與匯入驗證，且不得高於 `pinWeight`；極小值會讓舊記憶立刻衰減到 `minWeight`） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.decayMinWeight`） | 衰減後最低權重 |
 | `MEMORY_POLICY.decay.pinWeight` | 1 | 大於 0–1（設定與匯入驗證） | `src/life.mjs`、`src/local-host.mjs`（`life.memory.pinWeight`） | 釘選記憶固定權重 |
 | `NICKNAME_POLICY.maxLength` | 20 | 1–20 字 | `src/expression.mjs` | 稱呼長度上限 |
 | `NICKNAME_POLICY.reviewIntervalDays` | 30 | 1–365 | `src/expression.mjs`、`src/local-host.mjs`（`settings.nickname.reviewIntervalDays`） | 稱呼回顧間隔（天） |
@@ -110,6 +113,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 - Recall sorts by weight first, then newer `createdAt`, then index.
 - Pinned memories keep a fixed `pinWeight` and never decay; prune and trim keep pinned entries first.
 - Short-term memory, long-term memory, and diary keep their existing retention settings (short-term default 14 days, diary default 90 days, long-term default 200 entries). Decay changes recall order only and does not delete diary entries early.
+- Settings and import validation only require decay values greater than 0 (`halfLifeDays` up to 3650, `minWeight` and `pinWeight` up to 1); very small `halfLifeDays` or `minWeight` values make old memories decay to `minWeight` almost immediately, while weight never drops below `minWeight`.
 
 Export has two formats:
 
@@ -117,6 +121,8 @@ Export has two formats:
 - Plain-language Markdown: a human-readable summary with a restorable JSON block.
 
 Import parses and validates in temporary memory first. When `format` or `version` is present, both must be `universal-companion-memory` and `1`; unknown top-level keys, unknown memory types, missing fields, duplicate IDs, a too-small `nextId`, non-boolean `pinned` or `recallEnabled`, text that fails SafetyGate, and text classified as `crisis` by the local crisis rules are rejected without overwriting existing memory or writing the original text to state. If `decayPolicy` is present, it must be a plain object with exactly `halfLifeDays`, `minWeight`, and `pinWeight`, all finite numbers, with `halfLifeDays` greater than 0 and at most 3650, `minWeight` and `pinWeight` greater than 0 and at most 1, and `minWeight` no higher than `pinWeight`; invalid values are rejected before restore, valid values are applied to memory and the host syncs `settings.life.memory` decay settings, and a missing `decayPolicy` keeps the current policy. Only validated data is restored. Round-trip tests cover export and import, including pinned entries and different decay settings.
+
+Normal loading (for example, the host reading `state.json` after a restart) never rejects the whole life state because of a single memory entry: entries classified as `crisis` by the local crisis rules are dropped one by one and one safe error record without the original wording is written (surface 設定), while the remaining memory, windowsill, and other life settings are kept. Import still rejects crisis wording and leaves existing memory untouched as described above.
 
 ## 2. Notes and dream summaries
 
@@ -144,7 +150,7 @@ Import parses and validates in temporary memory first. When `format` or `version
 - Emotion comes from the file name (`<emotion>_<name>.<ext>`, `<emotion>-<name>.<ext>`) or an emotion-named subdirectory. Unknown prefixes fall back to `neutral`.
 - Emotion tags: `happy` (開心／快樂／高興／笑), `sad` (難過／傷心／哭), `angry` (生氣／怒／氣), `surprised` (驚訝／吃驚／嚇到), `love` (喜歡／愛心／撒嬌), `tired` (累了／想睡／疲倦), `neutral` (平常／一般／中性, default).
 - Users can add, delete, and check stickers in settings or via API. Adding accepts `sourcePath` for a local image (up to 2 MB, copied into `stickers/`) or `dataBase64`; HTTP `dataBase64` is limited by the host's 64 KB request-body cap (so the usable image is smaller), while local `sourcePath` can reach 2 MB. These APIs bind only to `127.0.0.1` and check the token and Origin.
-- On every platform send path, a draft carrying `stickerId` unconditionally checks that the sticker still exists and that its name, emotion, and label pass SafetyGate: automatic `post` sends, direct `reply`/`comment` sends with review disabled, pending approval, and the legacy confirm path all behave the same. Missing, deleted, or unsafe stickers are rejected without creating a send record or calling the platform; sent records and the journal retain `stickerId`.
+- On every platform send path, a draft carrying `stickerId` unconditionally checks that the sticker still exists and that its name, emotion, and label pass SafetyGate: automatic `post` sends, direct `reply`/`comment` sends with review disabled, pending approval, and the legacy confirm path all behave the same. Missing, deleted, or unsafe stickers are rejected without creating a send record or calling the platform; sent records and the underlying write journal retain `stickerId`, and `pendingMeta` is cleared once a draft is sent so it does not accumulate.
 - Stickers currently live only in the local state directory and the pre-send SafetyGate check; they are never uploaded automatically and are not attached to platform posts (the platform payload carries no sticker).
 
 ## 5. Second-level reply review
@@ -168,8 +174,8 @@ Import parses and validates in temporary memory first. When `format` or `version
 
 | Name | Default | Range | Definition | Purpose |
 | --- | --- | --- | --- | --- |
-| `MEMORY_POLICY.decay.halfLifeDays` | 30 | greater than 0 to 3650 (settings and import validation) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.decayHalfLifeDays`) | Memory decay half-life in days |
-| `MEMORY_POLICY.decay.minWeight` | 0.05 | greater than 0 to 1 (settings and import validation; must not exceed `pinWeight`) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.decayMinWeight`) | Minimum decayed weight |
+| `MEMORY_POLICY.decay.halfLifeDays` | 30 | greater than 0 to 3650 (settings and import validation; very small values decay old memories to `minWeight` immediately) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.decayHalfLifeDays`) | Memory decay half-life in days |
+| `MEMORY_POLICY.decay.minWeight` | 0.05 | greater than 0 to 1 (settings and import validation; must not exceed `pinWeight`; very small values decay old memories to `minWeight` immediately) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.decayMinWeight`) | Minimum decayed weight |
 | `MEMORY_POLICY.decay.pinWeight` | 1 | greater than 0 to 1 (settings and import validation) | `src/life.mjs`, `src/local-host.mjs` (`life.memory.pinWeight`) | Fixed weight for pinned memories |
 | `NICKNAME_POLICY.maxLength` | 20 | 1–20 characters | `src/expression.mjs` | Nickname length limit |
 | `NICKNAME_POLICY.reviewIntervalDays` | 30 | 1–365 | `src/expression.mjs`, `src/local-host.mjs` (`settings.nickname.reviewIntervalDays`) | Nickname review interval in days |

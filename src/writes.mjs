@@ -210,7 +210,7 @@ export class WriteJournal {
   create(draft, { costEstimate = null } = {}) {
     if (!isPlainObject(draft)) throw new TypeError('draft must be an object');
     for (const key of Object.keys(draft)) {
-      if (!['platform', 'action', 'text', 'targetId', 'accountId', 'imageUrl'].includes(key)) {
+      if (!['platform', 'action', 'text', 'targetId', 'accountId', 'imageUrl', 'stickerId'].includes(key)) {
         throw new TypeError(`unknown draft key: ${key}`);
       }
     }
@@ -235,6 +235,11 @@ export class WriteJournal {
     if (imageUrl !== null) {
       imageUrl = canonicalPublicImageUrl(imageUrl);
     }
+    const stickerId = safe(draft.stickerId, 'stickerId');
+    if (stickerId !== null) {
+      if (stickerId === '') throw new TypeError('draft.stickerId must not be empty');
+      if (stickerId.length > 512) throw new TypeError('draft.stickerId is too long');
+    }
     const estimate = this.#validateCostEstimate(costEstimate);
     const at = this.#nowIso();
     const record = {
@@ -245,6 +250,7 @@ export class WriteJournal {
       targetId: safe(draft.targetId, 'targetId'),
       accountId: safe(draft.accountId, 'accountId'),
       imageUrl,
+      stickerId,
       status: 'pending',
       remoteId: null,
       containerId: null,
@@ -423,7 +429,7 @@ export class WriteJournal {
     }
     const records = new Map();
     const recordKeys = ['id', 'platform', 'action', 'text', 'targetId', 'accountId',
-      'imageUrl', 'status', 'remoteId', 'containerId', 'error', 'errorCategory',
+      'imageUrl', 'stickerId', 'status', 'remoteId', 'containerId', 'error', 'errorCategory',
       'errorAt', 'errorPlatform', 'errorSurface', 'verification', 'costEstimate',
       'actualUsage', 'createdAt', 'updatedAt'];
     for (const raw of state.records) {
@@ -469,6 +475,11 @@ export class WriteJournal {
       if (imageUrl !== null) {
         imageUrl = canonicalPublicImageUrl(imageUrl);
       }
+      const stickerId = nullableText(raw.stickerId, 'stickerId');
+      if (stickerId !== null) {
+        if (stickerId === '') throw new TypeError('write record stickerId must not be empty');
+        if (stickerId.length > 512) throw new TypeError('write record stickerId is too long');
+      }
       const createdAt = new Date(raw.createdAt);
       const updatedAt = new Date(raw.updatedAt);
       if (typeof raw.createdAt !== 'string' || typeof raw.updatedAt !== 'string'
@@ -493,6 +504,7 @@ export class WriteJournal {
         targetId: nullableText(raw.targetId, 'targetId'),
         accountId: nullableText(raw.accountId, 'accountId'),
         imageUrl,
+        stickerId,
         // Died mid-dispatch: outcome uncertain, never auto-resent.
         status: raw.status === 'dispatching' ? 'unknown' : raw.status,
         remoteId: nullableText(raw.remoteId, 'remoteId'),
@@ -604,6 +616,15 @@ export class WriteService {
       imageUrl = canonicalPublicImageUrl(String(draft.imageUrl).trim());
       this.#gate.assertSafeText(imageUrl);
     }
+    let stickerId = null;
+    if (draft.stickerId !== undefined && draft.stickerId !== null) {
+      if (typeof draft.stickerId !== 'string') {
+        throw new TypeError('draft.stickerId must be a string or null');
+      }
+      stickerId = this.#gate.assertSafeText(draft.stickerId);
+      if (stickerId === '') throw new TypeError('draft.stickerId must not be empty');
+      if (stickerId.length > 512) throw new TypeError('draft.stickerId is too long');
+    }
     // Per-action required fields, checked before any record exists.
     if (platform === 'x' && action !== 'post' && !targetId) {
       throw new TypeError(`draft.targetId is required for x ${action}`);
@@ -617,7 +638,7 @@ export class WriteService {
     if (platform === 'instagram' && !imageUrl) {
       throw new TypeError('draft.imageUrl is required for instagram post (no text-only surface)');
     }
-    return Object.freeze({ platform, action, text, targetId, accountId, imageUrl });
+    return Object.freeze({ platform, action, text, targetId, accountId, imageUrl, stickerId });
   }
 
   #estimate(draft) {

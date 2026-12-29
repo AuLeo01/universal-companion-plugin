@@ -1129,7 +1129,10 @@ export class LifeMemory {
       now: this.#now,
       policy: { types: this.#policy.types, decay },
     });
-    temp.restore({ nextId: data.nextId, recallEnabled: data.recallEnabled, entries: data.entries });
+    temp.restore(
+      { nextId: data.nextId, recallEnabled: data.recallEnabled, entries: data.entries },
+      { rejectCrisis: true },
+    );
     this.restore(temp.snapshot());
     this.#policy = temp.policy;
     if (at !== null) this.#pruneAt(this.#checkedNow(at));
@@ -1138,7 +1141,8 @@ export class LifeMemory {
     return Object.freeze({ imported: total, snapshot: this.snapshot() });
   }
 
-  restore(state) {
+  restore(state, { rejectCrisis = false } = {}) {
+    if (typeof rejectCrisis !== 'boolean') throw new TypeError('rejectCrisis must be a boolean');
     if (!isPlainObject(state) || !isPlainObject(state.entries)) {
       throw new TypeError('life memory state must be an object with entries');
     }
@@ -1161,12 +1165,14 @@ export class LifeMemory {
     const seenIds = new Set();
     let maxId = 0;
     let total = 0;
+    let droppedCrisis = 0;
     for (const type of MEMORY_TYPES) {
       const list = state.entries[type];
       if (!Array.isArray(list)) throw new TypeError(`life memory entries.${type} must be an array`);
       total += list.length;
       if (total > 100_000) throw new TypeError('life memory state has too many entries');
-      restored[type] = list.map((raw) => {
+      restored[type] = [];
+      for (const raw of list) {
         if (!isPlainObject(raw)) throw new TypeError('life memory entry must be an object');
         const entryKeys = ['id', 'type', 'text', 'source', 'createdAt', 'expiresAt', 'pinned'];
         for (const key of Object.keys(raw)) {
@@ -1180,9 +1186,6 @@ export class LifeMemory {
         const createdAt = requireValidDate(raw.createdAt, 'life memory createdAt');
         const source = normalizeLifeSource(raw.source, this.#gate, createdAt);
         const text = this.#gate.assertSafeText(requireText(raw.text, 'text'));
-        if (assessUserWellbeing(text).level === 'crisis') {
-          throw new TypeError('life memory text must not contain crisis wording');
-        }
         const policy = this.#policy.types[type];
         if (raw.pinned !== undefined && typeof raw.pinned !== 'boolean') {
           throw new TypeError('life memory entry pinned must be a boolean');
@@ -1195,11 +1198,17 @@ export class LifeMemory {
         } else {
           expiresAt = requireValidDate(raw.expiresAt, 'life memory expiresAt').toISOString();
         }
-        return Object.freeze({
+        const entry = Object.freeze({
           id: raw.id, type, text, source, createdAt: createdAt.toISOString(), expiresAt,
           pinned: raw.pinned === true,
         });
-      });
+        if (assessUserWellbeing(text).level === 'crisis') {
+          if (rejectCrisis) throw new TypeError('life memory text must not contain crisis wording');
+          droppedCrisis += 1;
+          continue;
+        }
+        restored[type].push(entry);
+      }
     }
     const nextId = state.nextId;
     if (!Number.isInteger(nextId) || nextId <= maxId) {
@@ -1211,6 +1220,7 @@ export class LifeMemory {
       ...MEMORY_POLICY.recallEnabledByDefault,
       ...recallEnabled,
     };
+    return Object.freeze({ droppedCrisis });
   }
 }
 
@@ -3721,12 +3731,36 @@ export class LifeLoop {
         || (state.sleeping.quotaExhausted && !state.sleeping.sleeping)) {
       throw new TypeError('sleeping state must carry boolean sleeping and quotaExhausted');
     }
-    this.#mood.restore(state.mood);
-    this.#shareDesire.restore(state.shareDesire);
-    this.#taste.restore(state.taste);
-    this.#memory.restore(state.memory);
-    this.#windowsill.restore(state.windowsill);
-    this.#proactive.restore(state.proactive);
+    const dropped = { count: 0 };
+    const failed = [];
+    const restoreWithCount = (name, component, part) => {
+      let before;
+      try {
+        before = component.snapshot();
+      } catch {
+        failed.push(name);
+        return;
+      }
+      try {
+        const result = component.restore(part);
+        if (name === 'memory' && result && Number.isInteger(result.droppedCrisis)) {
+          dropped.count += result.droppedCrisis;
+        }
+      } catch {
+        failed.push(name);
+        try {
+          component.restore(before);
+        } catch {
+          // Keep the component's fresh defaults if its previous snapshot is unusable.
+        }
+      }
+    };
+    restoreWithCount('mood', this.#mood, state.mood);
+    restoreWithCount('shareDesire', this.#shareDesire, state.shareDesire);
+    restoreWithCount('taste', this.#taste, state.taste);
+    restoreWithCount('memory', this.#memory, state.memory);
+    restoreWithCount('windowsill', this.#windowsill, state.windowsill);
+    restoreWithCount('proactive', this.#proactive, state.proactive);
     this.#pushSettings = pushSettings;
     this.#setWriteMode(state.writeMode);
     this.#wakeLog = wakeLog;
@@ -3739,5 +3773,9 @@ export class LifeLoop {
     this.#sleeping = { ...state.sleeping };
     this.#pruneWakeHistory(this.#checkedNow(null), { notify: false });
     this.#notify();
+    return Object.freeze({
+      droppedCrisis: dropped.count,
+      failed: Object.freeze(failed),
+    });
   }
 }

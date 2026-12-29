@@ -273,6 +273,99 @@ function normalizeLifeSettings(raw, base = defaultLifeSettings()) {
   }
   return validateLifeSettings(result);
 }
+function normalizeLifeSettingsForLoad(raw, base = defaultLifeSettings(), onWarning = null) {
+  const warn = () => {
+    if (typeof onWarning === 'function') onWarning();
+  };
+  const fallback = () => JSON.parse(JSON.stringify(base));
+  if (raw === undefined || raw === null) return fallback();
+  if (!isPlainObject(raw)) {
+    warn();
+    return fallback();
+  }
+  const result = fallback();
+  for (const key of Object.keys(raw)) {
+    if (key === 'fetch' || key === 'memory') continue;
+    if (!Object.hasOwn(LIFE_SECTION_KEYS, key)) {
+      warn();
+      continue;
+    }
+    if (raw[key] === undefined) continue;
+    try {
+      const candidate = normalizeLifeSettings({ [key]: raw[key] }, base);
+      result[key] = candidate[key];
+    } catch {
+      warn();
+    }
+  }
+  if (raw.memory !== undefined) {
+    if (!isPlainObject(raw.memory)) {
+      warn();
+    } else {
+      const memory = { ...result.memory };
+      const decayKeys = ['decayHalfLifeDays', 'decayMinWeight', 'pinWeight'];
+      for (const key of Object.keys(raw.memory)) {
+        if (!LIFE_SECTION_KEYS.memory.includes(key)) {
+          warn();
+          continue;
+        }
+        if (decayKeys.includes(key)) continue;
+        try {
+          const candidate = normalizeLifeSettings({ memory: { ...memory, [key]: raw.memory[key] } }, base);
+          memory[key] = candidate.memory[key];
+        } catch {
+          warn();
+        }
+      }
+      const halfLifeDays = raw.memory.decayHalfLifeDays;
+      if (halfLifeDays !== undefined) {
+        if (typeof halfLifeDays === 'number' && Number.isFinite(halfLifeDays)
+            && halfLifeDays > 0 && halfLifeDays <= 3650) {
+          memory.decayHalfLifeDays = halfLifeDays;
+        } else {
+          warn();
+        }
+      }
+      const minWeight = raw.memory.decayMinWeight;
+      if (minWeight !== undefined) {
+        if (typeof minWeight === 'number' && Number.isFinite(minWeight)
+            && minWeight > 0 && minWeight <= 1) {
+          memory.decayMinWeight = minWeight;
+        } else {
+          warn();
+        }
+      }
+      const pinWeight = raw.memory.pinWeight;
+      if (pinWeight !== undefined) {
+        if (typeof pinWeight === 'number' && Number.isFinite(pinWeight)
+            && pinWeight > 0 && pinWeight <= 1) {
+          memory.pinWeight = pinWeight;
+        } else {
+          warn();
+        }
+      }
+      if (memory.decayMinWeight > memory.pinWeight) {
+        memory.decayMinWeight = memory.pinWeight;
+        warn();
+      }
+      result.memory = memory;
+    }
+  }
+  if (raw.fetch !== undefined) {
+    try {
+      const candidate = normalizeLifeSettings({ fetch: raw.fetch }, base);
+      result.fetch = candidate.fetch;
+    } catch {
+      warn();
+    }
+  }
+  try {
+    return validateLifeSettings(result);
+  } catch {
+    warn();
+    return fallback();
+  }
+}
 function validateLifeSettings(settings) {
   const p = settings.proactive;
   lifeTime(p.quietStart, '安靜時段開始');
@@ -743,9 +836,10 @@ function normalizeHostState(raw, environment, defaults = {}) {
     budget: normalizeBudgetSettings(rawSettings.budget),
   };
   try {
-    base.settings.life = normalizeLifeSettings(rawSettings.life, baseLife);
+    base.settings.life = normalizeLifeSettingsForLoad(rawSettings.life, baseLife, defaults.onLoadWarning);
   } catch {
     base.settings.life = baseLife;
+    if (typeof defaults.onLoadWarning === 'function') defaults.onLoadWarning();
   }
   const safeStoredText = (text) => {
     if (text.startsWith(`${ERROR_LABELS.syncFailure}：`)) return `${ERROR_LABELS.syncFailure}（${errorCategoryTitle('other')}）。`;
@@ -1143,15 +1237,20 @@ export class LocalCompanionHost {
       if (defaultTimeZone === null) throw new TypeError('timezone must be a valid IANA timezone');
       defaultTimeZoneSource = 'user';
     }
+    let lifeLoadWarning = false;
     this.state = normalizeHostState(loaded, this.#environment, {
       timezone: defaultTimeZone,
       timezoneSource: defaultTimeZoneSource,
       quietHours: seed?.quietHours,
+      onLoadWarning: () => { lifeLoadWarning = true; },
     });
     this.state.settings.requests = {
       sleep: { enabled: this.state.settings.requests?.sleep?.enabled !== false },
       daily: { enabled: this.state.settings.requests?.daily?.enabled !== false },
     };
+    if (lifeLoadWarning) {
+      this.#appendErrorDiary('other', { surface: ERROR_SURFACES.settings });
+    }
     this.#pruneNotes(this.#now());
     this.persona = this.#personaInfo.persona;
     this.warning = this.#personaInfo.warning;
@@ -1426,15 +1525,25 @@ export class LocalCompanionHost {
       onChange: () => { if (this.#initialized) this.save(); },
     });
     let restored = false;
+    let restoreResult = null;
     if (restoreState) {
       try {
-        loop.restore(restoreState);
+        restoreResult = loop.restore(restoreState);
         restored = true;
       } catch {
         restored = false;
       }
     }
-    if (restored && !preferSettings) {
+    if (restoreState && !restored) {
+      this.#appendErrorDiary('other', { surface: ERROR_SURFACES.settings });
+    }
+    if (restoreResult?.failed?.length) {
+      this.#appendErrorDiary('other', { surface: ERROR_SURFACES.settings });
+    }
+    if (restoreResult?.droppedCrisis) {
+      this.#appendErrorDiary('other', { surface: ERROR_SURFACES.settings });
+    }
+    if (restored && !preferSettings && !restoreResult?.failed?.length) {
       // The snapshot is authoritative for the life-loop state; mirror its
       // values back into host settings so both files agree after migration.
       settings.proactiveFrequency = loop.proactive.frequency;
@@ -2377,6 +2486,9 @@ export class LocalCompanionHost {
 
   #draftView(record) {
     const meta = this.state.pendingMeta[record.id] ?? {};
+    const stickerId = typeof meta.stickerId === 'string'
+      ? meta.stickerId
+      : (typeof record.stickerId === 'string' ? record.stickerId : null);
     const review = this.state.settings.replyReview;
     const reviewRequired = typeof meta.reviewRequired === 'boolean'
       ? meta.reviewRequired
@@ -2400,7 +2512,7 @@ export class LocalCompanionHost {
       title: meta.title ?? null,
       url: meta.url ?? null,
       whyShare: meta.whyShare ?? null,
-      ...(typeof meta.stickerId === 'string' ? { stickerId: meta.stickerId } : {}),
+      ...(stickerId ? { stickerId } : {}),
       reviewRequired,
       expired,
       reviewExpiredAt: expired ? new Date(createdMs + timeoutMs).toISOString() : null,
@@ -2421,14 +2533,15 @@ export class LocalCompanionHost {
       throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
     }
     const meta = this.state.pendingMeta[id] ?? null;
-    this.#assertStickerForSend(meta?.stickerId);
+    const pendingRecord = this.companion.writes.get(id);
+    this.#assertStickerForSend(meta?.stickerId ?? pendingRecord?.stickerId ?? null);
     const result = await this.companion.writes.confirm(id);
     const sleepingAfter = this.state.sleep.sleeping === true;
     if (sleepingAfter && result?.status === 'pending') {
       this.save();
       throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
     }
-    if (!meta?.stickerId) delete this.state.pendingMeta[id];
+    delete this.state.pendingMeta[id];
     if (meta && (result?.status === 'pending' || result?.status === 'sent')) {
       try {
         const platform = meta.platform ?? result.platform;
@@ -2459,7 +2572,9 @@ export class LocalCompanionHost {
     this.save();
     return {
       message,
-      record: meta?.stickerId ? { ...result, stickerId: meta.stickerId } : result,
+      record: meta?.stickerId && !result?.stickerId
+        ? { ...result, stickerId: meta.stickerId }
+        : result,
       sleeping: sleepingAfter,
       sentDuringSleep: sleepingAfter && result?.status === 'sent',
       state: this.snapshot(),
@@ -3476,10 +3591,10 @@ export class LocalCompanionHost {
     const reviewRequired = ['reply', 'comment'].includes(draft.action)
       && this.state.settings.replyReview.enabled;
     const effectiveMode = reviewRequired ? 'pending' : (mode ?? this.state.settings.writeMode);
-    const { stickerId = null, ...submitDraft } = draft;
+    const stickerId = draft.stickerId ?? null;
     this.#assertStickerForSend(stickerId);
-    const record = await this.companion.writes.submit(submitDraft, { mode: effectiveMode });
-    if (record.status === 'pending' || stickerId !== null) {
+    const record = await this.companion.writes.submit(draft, { mode: effectiveMode });
+    if (record.status === 'pending') {
       this.state.pendingMeta[record.id] = {
         title: typeof draft.text === 'string' ? draft.text.slice(0, 120) : null,
         url: null, whyShare: null, platform: record.platform,
@@ -3490,7 +3605,7 @@ export class LocalCompanionHost {
     this.save();
     return {
       message: reviewRequired ? '草稿已送二級審核，尚未送出。' : '草稿已建立。',
-      record: stickerId !== null ? { ...record, stickerId } : record,
+      record: stickerId !== null && !record.stickerId ? { ...record, stickerId } : record,
       state: this.snapshot(),
     };
   }

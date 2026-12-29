@@ -19,6 +19,7 @@
 - **隱私與安全紀錄。** 危機與 elevated 原句不寫入聊天紀錄、狀態檔、日記或生活記憶；舊狀態載入時遷移為四欄錯誤紀錄並移除舊危機原句。密鑰遮罩涵蓋 Bearer／Basic、查詢與鍵名密鑰、跳脫 JSON、雙層跳脫、加引號值與常見金鑰形狀；設定頁背景輪詢不會覆寫正在編輯或剛儲存的欄位。
 - **平台與生活流程修正。** 儲存競態、YouTube 僅 API key 自檢與配額扣減、Meta 權杖更新錯誤分類、窗台寫入足跡與日記錯誤顯示、跨午夜安靜時段顯示、候選清除、睡眠中切換本機模型、已關閉煞車時儲存其他設定、預算記帳 fail-open 安全錯誤紀錄等皆已修正並有回歸測試。
 - **表達豐富化安全與文件一致性。** 記憶匯入拒絕危機句與未知類型、同步合法衰減設定；貼圖 SafetyGate 涵蓋所有送出分支並在紀錄保留 `stickerId`；貼圖掃描套用 2 MB 與 100 張上限；HTTP 請求內文回復 64 KB；`/api/memory/pin` 的 `pinned` 只接受 boolean；隨筆 prune、`snapshot()` 最近 50 筆、共用 `persona.local.json`、衰減設定範圍與貼圖不隨平台帶圖等行為已寫入文件。
+- **生活狀態重載與衰減設定容錯。** 重開載入 `state.json` 時，生活記憶中經本地危機規則判定為 `crisis` 的條目逐筆丟棄並記一筆不含原句的安全錯誤紀錄，其餘記憶、窗台與生活設定照常保留；匯入仍拒絕危機句且不覆蓋現有記憶。載入不合法或衝突的衰減設定時只 salvage 衰減欄位（不合法欄位保留預設、`decayMinWeight` 高於 `pinWeight` 時夾為 `pinWeight`）並記安全錯誤紀錄，不重置其他生活設定。帶貼圖草稿送出後清除 `pendingMeta`，送出的紀錄與底層 write journal 都保留 `stickerId`。
 - **文件與工具。** README 維持繁中與英文雙語；新增 `docs/expression.md`、`docs/budget.md`、`docs/wellbeing.md`、`docs/error-exits.md`；同步 `SECURITY.md`、`docs/host/state-contract.md`、`docs/write/platform-writes.md`、安裝指南與人設文件；狀態文件只保留目前版本現況、自動化測試狀態與待驗證項目，不列內部協作細節與逐次驗證流水帳。`scripts/secret-scan.mjs` 只掃描本機檔案、不輸出值；`SHA256SUMS` 納入完整性檢查，文字檔只做換行正規化（`.bat`／`.ps1` 轉 CRLF、其餘轉 LF，不補尾換行），二進位圖片（`.webp`／`.png`／`.jpg`／`.jpeg`／`.gif`／`.ico`）使用原始位元組雜湊，所有項目都可由 `sha256sum -c` 驗證，`.gitattributes` 將圖片標記為 `binary`。
 
 ### 已知限制
