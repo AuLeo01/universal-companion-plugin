@@ -490,7 +490,7 @@ Universal Companion Plugin｜本地示範宿主（唯讀）
 
 ## 目前驗證到哪裡、還有什麼沒驗證
 
-- **最新狀態、測試數與歷次驗證／CI 紀錄集中在 [docs/STATUS.md](docs/STATUS.md)。** 這裡只留使用者需要知道的重點：自動測試（Linux 沙盒）與 CI 通過只代表自動檢查通過，**即使 CI 通過也不等於實機雙擊驗證**；**Windows、macOS 的安裝流程**（含 PowerShell、Gatekeeper、SmartScreen 與檔案總管互動）仍**尚未原生測試**。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
+- **最新狀態、測試數與歷次驗證／CI 紀錄集中在 [docs/STATUS.md](docs/STATUS.md)。** 這裡只留使用者需要知道的重點：自動測試（Linux）與 CI 通過只代表自動檢查通過，**即使 CI 通過也不等於實機雙擊驗證**；**Windows、macOS 的安裝流程**（含 PowerShell、Gatekeeper、SmartScreen 與檔案總管互動）仍**尚未原生測試**。在 Windows／macOS 真機驗證前，不宣稱跨平台雙擊完成。本指南的 Windows／macOS 畫面都是文字示意，不是真機截圖。
 - **已用自動化模擬測試涵蓋：**Windows／macOS 啟動流程的路徑含空格、中文使用者名稱、OneDrive／iCloud 同步資料夾與權限不足（模擬測試，不是真機執行）；安裝位置跟隨系統文件資料夾（Windows 已知資料夾含 OneDrive 導向、macOS `~/Documents`、Linux `XDG_DOCUMENTS_DIR`）。家目錄本身含空格時，官方舊測試對完整路徑的處理仍可能失敗，這點仍列在未驗證範圍。
 - **尚未以真實憑據或真實帳單實測：**平台連線自檢、發文費用預估與實際用量、各平台 API 實際讀取與發文、真實 OAuth 授權與 refresh、X 方案端點可用性、Meta 權限與 App Review 都只用模擬資料驗證；Windows／macOS 的 Node.js 缺失分支與本地宿主真機操作、瀏覽器系統通知手動允許、真實模型連線也未原生實跑。圖片網址檢查只針對初始網址做 canonical 化與 DNS 最佳努力檢查，平台稍後自行抓取時的 DNS rebinding 或 HTTP redirect 無法在本地完全防止。
 - **Linux 自動解壓：**需要 `curl`、`sha256sum` 和 `tar`；不支援的處理器架構需透過發行版圖形化軟體管理器安裝合格 Node.js。

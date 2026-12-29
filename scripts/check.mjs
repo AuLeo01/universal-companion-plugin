@@ -75,13 +75,13 @@ if (isCI) {
     }
   }
 }
-const BASELINE_BASE = '81d280a';
+const BASELINE_BASE = 'a3a3711';
 const baselineBaseAvailable = resolveCommit(BASELINE_BASE) !== null;
 if (!baselineBaseAvailable) {
   if (isCI) {
     failClosed(`CI checkout is missing baseline base ${BASELINE_BASE}; refusing to skip relative baseline comparison`);
   }
-  console.log(`check: baseline base ${BASELINE_BASE} is not available in this checkout; running error-exits --check without 81d280a baseline comparison`);
+  console.log(`check: baseline base ${BASELINE_BASE} is not available in this checkout; running error-exits --check without ${BASELINE_BASE} baseline comparison`);
 }
 execFileSync(process.execPath, [
   'scripts/error-exits.mjs',

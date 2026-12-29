@@ -324,7 +324,12 @@ own data under `stateDir` in two separate subdirectories:
   defaults on load), `youtubeKeywords`, `xTrackedAccounts`, `xKeywords`,
   `facebookPageId`, `instagramAccountId`, `threadsAccountId`), `wellbeing`
   (`region` one of `taiwan`/`hongkong`/`japan`/`us`/`uk`/`international`,
-  default `taiwan`; `identityReminder` boolean, default `true`)),
+  default `taiwan`; `identityReminder` boolean, default `true`), `budget`
+  (`enabled` boolean default `true`; `dailyTokens` default `200000` and
+  `monthlyTokens` default `4000000`, each an integer 1000–1000000000 or
+  `null`; `dailyUsd` and `monthlyUsd`, each 0.01–100000 or `null`, default
+  `null`; at least one limit is required while enabled; `confirmRisk` is
+  accepted only in settings updates and is never stored)),
   `identityReminder` (`firstLaunchShown`, `active`, `reason`,
   `lastShownAt`, `chatsSinceShown`, `dismissedAt`), `messages` (last 200: `id`, `role`
   `user`/`companion`/`system`, `text`, `kind`, `at`), `diary` (last 300:
@@ -350,7 +355,40 @@ own data under `stateDir` in two separate subdirectories:
   (`{ start, end, askedAt }` in memory only for a quiet-hours candidate from
   chat; valid only for the immediately following message, cleared by any other
   reply, a restart, or an interleaved proactive message, never written to the
-  state file, and `null` when absent), and `nextMessageId`.
+  state file, and `null` when absent), `usage` (`days` keyed by local
+  `YYYY-MM-DD`; each day has `models` keyed by `provider/model` with
+  `provider`, `model`, `calls`, `estimate`, `actual`, and `counted`, plus
+  `free` with local `calls`, `estimate` (calls/input/output/total),
+  `actual` (calls/input/output/total), and `models` keyed by model with
+  the same estimate/actual split; only the latest 62 local days are kept),
+  and `nextMessageId`.
+- **Model token budget and usage ledger:** `settings.budget` is validated
+  on update; only changing from enabled to disabled requires
+  `confirmRisk: true` and states the risk text, while saving other settings
+  while already disabled is allowed; enabling requires at least one limit.
+  Cloud calls count toward the brake; local model calls are recorded under
+  `usage.days[date].free` with separate estimate and actual totals per model
+  and never count. `estimate` is the local token estimate and `counted` uses
+  provider-reported `actual` usage for calls that report it, otherwise the
+  estimate. Actual totals use `max(reported total, input+output)` without
+  double counting, total-only responses still count as actual, tokens above
+  input+output are priced at the output rate, and Anthropic cache read and
+  creation tokens are included in input. Budget evaluation, recovery, and
+  wake probes use the host clock; production HTTP `/api/life/tick` ignores
+  `body.now` and cannot move the day boundary or wake the companion, and
+  probe usage that crosses 100% is saved before the early return. A cloud
+  budget sleep does not block switching to a local model. `snapshot()`
+  exposes `settings.budget` and a top-level `budget` summary (today/month
+  totals, ratios, per-model statistics, current limits and adjustable
+  `limitRanges`, defaults, thresholds, compact flag, `brakeApplies`, and
+  notes; local models report `brakeApplies: false` and level `normal`). At
+  80% (`compactPercent`, exactly equal triggers) the host enters compact
+  mode (shorter prompt and output cap, proactive contact and platform
+  fetches paused); at 100% (`sleepPercent`, exactly equal triggers) it
+  sleeps with reason `budget`, stops model calls, uses the fixed farewell
+  「我餓到無法動了，去睡覺囉」, and resumes with a wake probe once usage
+  falls below 100%. Accounting failures are fail-open and write one safe
+  four-column error record on surface `chatRecord`. See `docs/budget.md`.
 - **Quiet hours and time zone:** `settings.life.proactive.quietStart` /
   `quietEnd` (defaults `22:30` / `07:30`, may cross midnight) are the same
   shared setting changed by the installer Q&A, chat, and the settings page
@@ -625,10 +663,39 @@ own data under `stateDir` in two separate subdirectories:
   快照（`lifeLoop`，含 `wakePlans`）、上次分享（`lastShare`）、最後推送
   （`lastPush`）、待處理 Meta 發文上下文（`pendingMeta`）、記憶體中的安靜時段候選（`pendingQuietHours`；只對緊接下一句有效，
   其他回覆、重開或主動訊息即清除，不寫入狀態檔）、統計
-  （含 `wakesLife`）與下一個訊息編號；信封同樣是 `companion-state`、
+  （含 `wakesLife`）、模型預算設定（`settings.budget`：`enabled` 預設
+  `true`、`dailyTokens` 預設 `200000`、`monthlyTokens` 預設 `4000000`、
+  `dailyUsd`／`monthlyUsd` 預設 `null`；開啟時至少一個上限，只有從開啟
+  改為關閉需 `confirmRisk: true` 且不儲存此欄，已關閉時儲存其他設定不
+  阻擋）、用量帳本（`usage.days` 以本地 `YYYY-MM-DD` 為鍵，每日有
+  `models`（以 `provider/model` 為鍵，含 `provider`、`model`、`calls`、
+  `estimate`、`actual`、`counted`）與 `free`（本機模型呼叫次數、
+  `estimate` 與 `actual` 各自含 calls/input/output/total，`models` 依
+  模型分開同樣的估計與實際統計）；只保留最近 62 天；本機模型不計入
+  煞車，`counted` 有服務商實際 usage 時用實際值否則用估算）與下一個
+  訊息編號；信封同樣是 `companion-state`、
   `schemaVersion: 1`，內層 `schema: 1`。
 - `stateDir/core/state.json`（以及需要時的 `quota.json`／`quota.lock`）：
   陪伴核心狀態，規則同本文件前述核心狀態契約。
+
+- **模型 Token 預算與用量：** 設定更新會驗證 `settings.budget`；只有從開啟
+  改為關閉必須帶 `confirmRisk: true` 並回覆風險文字，已關閉時儲存其他設定
+  不阻擋，開啟時至少一個上限。雲端呼叫計入煞車；本機模型記在
+  `usage.days[date].free`，估計與實際分開保存並依模型統計，不計入煞車，
+  雲端預算睡眠也不阻擋切到本機模型。實際總量採
+  `max(回報 total, input+output)`、不重複加總，只有 total 也算實際，超出
+  input+output 以 output 單價保守計，Anthropic cache read／creation 併入
+  input。預算評估、恢復與叫醒探測一律使用宿主時間；production HTTP
+  `/api/life/tick` 忽略 `body.now`，外部日期不能移動日界或喚醒，探測用量
+  在早退前跨過 100% 時先保存帳本。80% 精簡門檻（恰好等於即觸發）縮短
+  提示與輸出上限、暫停主動聯繫與平台抓取，聊天照常；100% 睡眠門檻
+  （恰好等於即觸發）停止模型呼叫、原因記為 `budget`、使用固定台詞
+  「我餓到無法動了，去睡覺囉」，不發文也不假裝，用量降到 100% 以下後經
+  探測醒來報平安。`snapshot()` 回傳 `settings.budget` 與頂層 `budget`
+  摘要（今日／本月用量、比例、模型別統計、目前上限與可調 `limitRanges`、
+  預設、門檻、精簡旗標、`brakeApplies` 與說明；本機模型回報
+  `brakeApplies: false`、等級 `normal`）。記帳失敗採 fail-open，只在畫面
+  「聊天紀錄」寫入一筆四欄安全錯誤紀錄。詳見 `docs/budget.md`。
 
 預設狀態目錄依序為 `UCP_STATE_DIR`、Windows 的 `%APPDATA%\UniversalCompanion`、
 macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的

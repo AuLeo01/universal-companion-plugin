@@ -30,6 +30,75 @@ export function classifyModelFailure(error) {
   return 'unavailable';
 }
 
+/**
+ * Read the provider-reported token usage from a raw model response. Returns
+ * null when the provider did not report usage, so hosts can keep estimated
+ * and actual usage separate instead of inventing numbers.
+ */
+export function extractModelUsage(provider, response) {
+  const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+  const build = (input, output, total) => {
+    const inputTokens = count(input);
+    const outputTokens = count(output);
+    const totalTokens = count(total);
+    if (inputTokens === null && outputTokens === null && totalTokens === null) return null;
+    let safeInput;
+    let safeOutput;
+    if (inputTokens === null && outputTokens === null) {
+      // Only a total was reported. Treat it as output tokens so cost is never
+      // underestimated by pricing unknown tokens at the cheaper input rate.
+      safeInput = 0;
+      safeOutput = totalTokens;
+    } else {
+      safeInput = inputTokens ?? (totalTokens !== null ? Math.max(0, totalTokens - outputTokens) : 0);
+      safeOutput = outputTokens ?? (totalTokens !== null ? Math.max(0, totalTokens - safeInput) : 0);
+    }
+    const sum = safeInput + safeOutput;
+    return {
+      inputTokens: safeInput,
+      outputTokens: safeOutput,
+      totalTokens: totalTokens === null ? sum : Math.max(totalTokens, sum),
+    };
+  };
+  if (provider === 'openai') {
+    const usage = response?.usage;
+    if (!usage || typeof usage !== 'object') return null;
+    return build(
+      usage.input_tokens ?? usage.prompt_tokens,
+      usage.output_tokens ?? usage.completion_tokens,
+      usage.total_tokens,
+    );
+  }
+  if (provider === 'anthropic') {
+    const usage = response?.usage;
+    if (!usage || typeof usage !== 'object') return null;
+    // Anthropic reports cache reads and cache writes separately from
+    // input_tokens. They are billed input tokens, so include them in input to
+    // keep the actual total and cost conservative.
+    const cacheRead = count(usage.cache_read_input_tokens) ?? 0;
+    const cacheCreation = count(usage.cache_creation_input_tokens) ?? 0;
+    const baseInput = count(usage.input_tokens);
+    const input = baseInput === null && cacheRead === 0 && cacheCreation === 0
+      ? null : (baseInput ?? 0) + cacheRead + cacheCreation;
+    return build(input, usage.output_tokens, usage.total_tokens);
+  }
+  if (provider === 'gemini') {
+    const usage = response?.usageMetadata;
+    if (!usage || typeof usage !== 'object') return null;
+    return build(usage.promptTokenCount, usage.candidatesTokenCount, usage.totalTokenCount);
+  }
+  if (provider === 'local') {
+    const usage = response?.usage;
+    if (!usage || typeof usage !== 'object') return null;
+    return build(
+      usage.prompt_tokens ?? usage.input_tokens,
+      usage.completion_tokens ?? usage.output_tokens,
+      usage.total_tokens,
+    );
+  }
+  return null;
+}
+
 export function parseBaseUrl(value) {
   let url;
   try {
@@ -118,27 +187,52 @@ export function createModelProvider({
     credential = apiKey.trim();
   }
 
-  function buildRequest(prompt) {
+  function buildRequest(prompt, options = {}) {
     if (typeof prompt !== 'string' || prompt.trim() === '') throw new TypeError('prompt is required');
     safetyGate.assertSafeText(prompt);
+    const maxOutputTokens = options?.maxOutputTokens;
+    if (maxOutputTokens !== undefined
+        && (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 16 || maxOutputTokens > 8192)) {
+      throw new TypeError('maxOutputTokens must be an integer between 16 and 8192');
+    }
     if (provider === 'anthropic') {
-      return { url: `${root}${preset.path}`, body: { model: modelName, max_tokens: 1024, messages: [{ role: 'user', content: prompt }] } };
+      return {
+        url: `${root}${preset.path}`,
+        body: {
+          model: modelName,
+          max_tokens: maxOutputTokens ?? 1024,
+          messages: [{ role: 'user', content: prompt }],
+        },
+      };
     }
     if (provider === 'gemini') {
+      const body = { contents: [{ parts: [{ text: prompt }] }] };
+      if (maxOutputTokens !== undefined) body.generationConfig = { maxOutputTokens };
       return {
         url: `${root}/models/${encodeURIComponent(modelName)}:generateContent`,
-        body: { contents: [{ parts: [{ text: prompt }] }] },
+        body,
       };
     }
     if (provider === 'local') {
-      return { url: `${root}${preset.path}`, body: { model: modelName, messages: [{ role: 'user', content: prompt }] } };
+      const body = { model: modelName, messages: [{ role: 'user', content: prompt }] };
+      if (maxOutputTokens !== undefined) body.max_tokens = maxOutputTokens;
+      return { url: `${root}${preset.path}`, body };
     }
-    return { url: `${root}${preset.path}`, body: { model: modelName, input: prompt } };
+    const body = { model: modelName, input: prompt };
+    if (maxOutputTokens !== undefined) body.max_output_tokens = maxOutputTokens;
+    return { url: `${root}${preset.path}`, body };
   }
 
-  async function generate(prompt) {
+  async function generate(prompt, options = {}) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('model options must be an object');
+    }
+    const unknownOptions = Object.keys(options).filter((key) => key !== 'maxOutputTokens');
+    if (unknownOptions.length > 0) {
+      throw new TypeError(`unsupported model option: ${unknownOptions.join(', ')}`);
+    }
     safetyGate.authorize({ action: 'read' });
-    const request = buildRequest(prompt);
+    const request = buildRequest(prompt, options);
     assertAllowedUrl(request.url, { allowLocalhost: provider === 'local' });
     const headers = { 'content-type': 'application/json' };
     if (credential && provider === 'anthropic') {

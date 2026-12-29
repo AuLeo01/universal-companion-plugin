@@ -5,6 +5,7 @@
 // per-platform credential fields (password inputs, never echoed), life-loop
 // settings, and the windowsill footprint view.
 import { ERROR_CATEGORY_ADVICE, ERROR_CATEGORY_TITLES, ERROR_LABELS, ERROR_REMINDER } from './safe-errors.mjs';
+import { BUDGET_DEFAULTS, BUDGET_LIMITS, BUDGET_THRESHOLDS } from './host/budget.mjs';
 
 // JSON embedded in a <script> block must not be able to close the element or
 // break the script parser. Escaping <, >, & and the two JavaScript line
@@ -25,6 +26,9 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
   const safeErrorTitles = safeInlineScriptJson(ERROR_CATEGORY_TITLES);
   const safeErrorAdvice = safeInlineScriptJson(ERROR_CATEGORY_ADVICE);
   const safeErrorLabels = safeInlineScriptJson(ERROR_LABELS);
+  const safeBudgetDefaults = safeInlineScriptJson(BUDGET_DEFAULTS);
+  const safeBudgetLimits = safeInlineScriptJson(BUDGET_LIMITS);
+  const safeBudgetThresholds = safeInlineScriptJson(BUDGET_THRESHOLDS);
   const safeNonce = String(nonce).replace(/[^A-Za-z0-9+/=_-]/g, '');
   const nonceAttr = safeNonce ? ` nonce="${safeNonce}"` : '';
   return `<!doctype html>
@@ -137,6 +141,16 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
     <p id="last-push" class="hint">尚未有通知。</p>
   </section>
 
+  <section id="usage-card" class="card">
+    <h2>模型用量與預算煞車</h2>
+    <p id="usage-level" class="pill">載入中…</p>
+    <p id="usage-summary" class="hint"></p>
+    <div id="usage-limits"></div>
+    <div id="usage-models"></div>
+    <p id="usage-free" class="hint"></p>
+    <p id="usage-note" class="hint"></p>
+  </section>
+
   <details class="card" open>
     <summary class="summary">設定（模型、平台寫入、生活閉環、平台憑據）</summary>
     <div class="spacer"></div>
@@ -170,6 +184,31 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       <label class="check"><input id="sleep-request-enabled" type="checkbox"> 睡覺時撒嬌討食（獨立紀錄與冷卻）</label>
       <label class="check"><input id="daily-request-enabled" type="checkbox"> 平常互動時撒嬌討食（獨立紀錄與冷卻）</label>
     </div>
+
+    <h3>模型預算煞車（預設開啟，可調）</h3>
+    <div class="row">
+      <label class="check"><input id="budget-enabled" type="checkbox" checked> 開啟預算煞車（預設開啟；80% 精簡、100% 睡眠）</label>
+    </div>
+    <div class="row">
+      <label>每日 Token 上限（留空＝不設）
+        <input id="budget-daily-tokens" type="number" min="${BUDGET_LIMITS.dailyTokens.min}" max="${BUDGET_LIMITS.dailyTokens.max}" step="1" placeholder="預設 ${BUDGET_DEFAULTS.dailyTokens}">
+      </label>
+      <label>每月 Token 上限（留空＝不設）
+        <input id="budget-monthly-tokens" type="number" min="${BUDGET_LIMITS.monthlyTokens.min}" max="${BUDGET_LIMITS.monthlyTokens.max}" step="1" placeholder="預設 ${BUDGET_DEFAULTS.monthlyTokens}">
+      </label>
+    </div>
+    <div class="row">
+      <label>每日金額上限（美元，留空＝不設）
+        <input id="budget-daily-usd" type="number" min="${BUDGET_LIMITS.dailyUsd.min}" max="${BUDGET_LIMITS.dailyUsd.max}" step="0.01" placeholder="留空＝不設">
+      </label>
+      <label>每月金額上限（美元，留空＝不設）
+        <input id="budget-monthly-usd" type="number" min="${BUDGET_LIMITS.monthlyUsd.min}" max="${BUDGET_LIMITS.monthlyUsd.max}" step="0.01" placeholder="留空＝不設">
+      </label>
+    </div>
+    <div class="row spaced">
+      <label class="check"><input id="budget-disable-confirm" type="checkbox"> 我了解關閉預算煞車後，模型用量不再受限，額度可能失控並產生服務商費用</label>
+    </div>
+    <p class="hint">預設開啟：每日 ${BUDGET_DEFAULTS.dailyTokens} Token、每月 ${BUDGET_DEFAULTS.monthlyTokens} Token；四項上限都可在這裡調整，留空表示不設該項。用量達任一上限 ${BUDGET_THRESHOLDS.compactPercent}% 進入精簡模式（減少上下文、縮短回覆、暫停主動聯繫與平台抓取，聊天照常）；達 ${BUDGET_THRESHOLDS.sleepPercent}% 進入睡眠（停止模型呼叫，寫死台詞「我餓到無法動了，去睡覺囉」，不發文，恢復後醒來報平安）。本機模型免費，不計入煞車；關閉前需先勾選上面的風險確認。</p>
 
     <h3>平台寫入</h3>
     <div id="write-status" class="warning"></div>
@@ -632,6 +671,9 @@ const ERROR_REMINDER = ${safeErrorReminder};
 const ERROR_LABELS = ${safeErrorLabels};
 const ERROR_TITLES = ${safeErrorTitles};
 const ERROR_ADVICE = ${safeErrorAdvice};
+const BUDGET_DEFAULTS = ${safeBudgetDefaults};
+const BUDGET_LIMITS = ${safeBudgetLimits};
+const BUDGET_THRESHOLDS = ${safeBudgetThresholds};
 const ERROR_ADVICE_BY_TITLE = {
   [ERROR_TITLES.credentials]: ERROR_ADVICE.credentials,
   [ERROR_TITLES.permission]: ERROR_ADVICE.permission,
@@ -683,6 +725,7 @@ function showNotice(element, data) {
 }
 const $ = (id) => document.getElementById(id);
 let settingsSynced = false;
+let savedBudgetEnabled = true;
 let busy = false;
 let currentWindowsillDate = '';
 const pageStartedAt = Date.now();
@@ -719,6 +762,8 @@ const SETTINGS_FIELD_IDS = [
   'taste-liked-keywords', 'taste-disliked-keywords', 'taste-liked-accounts', 'taste-disliked-accounts',
   'push-browser', 'push-email', 'push-webhook',
   'wellbeing-region', 'identity-reminder-enabled',
+  'budget-enabled', 'budget-daily-tokens', 'budget-monthly-tokens', 'budget-daily-usd',
+  'budget-monthly-usd', 'budget-disable-confirm',
   'x-budget', 'x-cost-post', 'x-cost-reply', 'x-cost-like', 'x-cost-post-url', 'x-cost-reply-url',
   'youtube-keywords', 'x-keywords', 'x-tracked', 'facebook-page-id', 'instagram-account-id',
   'threads-account-id',
@@ -1097,6 +1142,14 @@ function syncSettings(data, { saved = false } = {}) {
   const life = settings.life || {};
   const lp = life.proactive || {};
   const setField = (id, value) => { $(id).value = value === null || value === undefined ? '' : String(value); };
+  const budget = settings.budget || {};
+  $('budget-enabled').checked = budget.enabled !== false;
+  savedBudgetEnabled = budget.enabled !== false;
+  setField('budget-daily-tokens', budget.dailyTokens);
+  setField('budget-monthly-tokens', budget.monthlyTokens);
+  setField('budget-daily-usd', budget.dailyUsd);
+  setField('budget-monthly-usd', budget.monthlyUsd);
+  $('budget-disable-confirm').checked = false;
   const setQuietField = (id, value) => {
     const input = $(id);
     if (!input || quietFieldDirty.has(id) || document.activeElement === input) return;
@@ -1280,6 +1333,155 @@ function renderQuietHoursHint(quietHours) {
     + (timezone ? '（時區：' + timezone + '）' : '（未設定時區，依本機時間）');
 }
 
+function formatUsageTokens(value) {
+  return String(Number(value || 0));
+}
+function formatUsageUsd(microUsd) {
+  return 'US$' + (Number(microUsd || 0) / 1000000).toFixed(4);
+}
+function usageHitLabel(hit, thresholds, { enabled = true, brakeApplies = true } = {}) {
+  const limits = thresholds || BUDGET_THRESHOLDS;
+  if (!enabled) return '煞車停用';
+  if (!brakeApplies) return '本機免費，不計入煞車';
+  if (hit === 'sleep') return '已達 ' + limits.sleepPercent + '%：睡眠';
+  if (hit === 'compact') return '已達 ' + limits.compactPercent + '%：精簡模式';
+  return '正常';
+}
+function usageCountedText(label, entry) {
+  const actualTokens = Number(entry.actualTokens || 0);
+  return label + '計入煞車用量：' + formatUsageTokens(entry.tokens) + ' Token（'
+    + Number(entry.calls || 0) + ' 次雲端呼叫，實際回報優先、未回報以估計計入）'
+    + '；估計 ' + formatUsageTokens(entry.estimateTokens) + ' Token／金額估算 '
+    + formatUsageUsd(entry.estimateMicroUsd)
+    + '；實際 ' + formatUsageTokens(actualTokens) + ' Token／依定價估算 '
+    + formatUsageUsd(entry.actualMicroUsd)
+    + (Number(entry.actualCalls || 0) > 0 ? '' : '（尚無實際回報）');
+}
+function renderUsage(budget) {
+  const card = $('usage-card');
+  if (!budget || typeof budget !== 'object') {
+    if (card) card.classList.toggle('hidden', true);
+    return;
+  }
+  if (card) card.classList.toggle('hidden', false);
+  const enabled = budget.enabled !== false;
+  const brakeApplies = budget.brakeApplies !== false;
+  const level = budget.level || 'normal';
+  const thresholds = budget.thresholds || BUDGET_THRESHOLDS;
+  $('usage-level').textContent = !enabled ? '預算煞車：煞車停用（僅顯示用量）'
+    : !brakeApplies ? '預算煞車：本機免費，不計入煞車'
+      : level === 'sleep' ? '預算煞車：睡眠（已達 ' + thresholds.sleepPercent + '%）'
+        : level === 'compact' ? '預算煞車：精簡模式（已達 ' + thresholds.compactPercent + '%）'
+          : '預算煞車：正常';
+  const today = budget.today || {};
+  const month = budget.month || {};
+  const percent = typeof budget.percent === 'number' ? budget.percent : 0;
+  $('usage-summary').textContent = usageCountedText('今日', today)
+    + '｜' + usageCountedText('本月', month)
+    + '｜預算最高使用比例：' + percent + '%'
+    + (enabled ? '' : '（煞車停用）')
+    + (brakeApplies ? '' : '（本機免費，不計入煞車）');
+  const limits = budget.limits || {};
+  const ratios = budget.ratios || {};
+  const limitLabels = [
+    ['dailyTokens', '每日 Token 上限'],
+    ['monthlyTokens', '每月 Token 上限'],
+    ['dailyUsd', '每日金額上限'],
+    ['monthlyUsd', '每月金額上限'],
+  ];
+  const limitsBox = $('usage-limits');
+  if (limitsBox) {
+    limitsBox.replaceChildren();
+    for (const [key, label] of limitLabels) {
+      const line = document.createElement('div');
+      line.className = 'small item';
+      const limit = limits[key];
+      const ratio = ratios[key];
+      if (limit === null || limit === undefined) {
+        line.textContent = label + '：未設定';
+      } else if (!ratio) {
+        line.textContent = label + '：' + String(limit);
+      } else {
+        const usedText = key.endsWith('Usd')
+          ? formatUsageUsd(ratio.used) : formatUsageTokens(ratio.used) + ' Token';
+        const limitText = key.endsWith('Usd')
+          ? 'US$' + Number(limit).toFixed(2) : formatUsageTokens(limit) + ' Token';
+        line.textContent = label + '：' + usedText + ' / ' + limitText + '（' + ratio.percent + '%，'
+          + usageHitLabel(ratio.hit, thresholds, { enabled, brakeApplies }) + '）';
+      }
+      limitsBox.append(line);
+    }
+  }
+  const modelsBox = $('usage-models');
+  if (modelsBox) {
+    modelsBox.replaceChildren();
+    const modelLine = (entry) => {
+      const actual = entry.actual || {};
+      const estimate = entry.estimate || {};
+      const counted = entry.counted || {};
+      const actualText = Number(actual.calls || 0) > 0
+        ? formatUsageTokens(actual.totalTokens) + ' Token（依定價估算約 ' + formatUsageUsd(actual.microUsd) + '）'
+        : '尚未回報，以估計計入';
+      return (entry.key || (entry.provider + '/' + entry.model)) + '：' + Number(entry.calls || 0)
+        + ' 次；估計 ' + formatUsageTokens(estimate.totalTokens) + ' Token（約 '
+        + formatUsageUsd(estimate.microUsd) + '）｜實際 ' + actualText
+        + '；計入煞車 ' + formatUsageTokens(counted.totalTokens) + ' Token（約 '
+        + formatUsageUsd(counted.microUsd) + '）';
+    };
+    const addSection = (title, entries) => {
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      modelsBox.append(heading);
+      if (!Array.isArray(entries) || entries.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'small';
+        empty.textContent = '尚無雲端模型用量。';
+        modelsBox.append(empty);
+        return;
+      }
+      for (const entry of entries) {
+        const line = document.createElement('div');
+        line.className = 'small item';
+        line.textContent = modelLine(entry);
+        modelsBox.append(line);
+      }
+    };
+    addSection('今日模型別用量（估計與實際分開）', budget.models && budget.models.today);
+    addSection('本月模型別用量（估計與實際分開）', budget.models && budget.models.month);
+  }
+  const free = budget.free || {};
+  const freeToday = free.today || {};
+  const freeMonth = free.month || {};
+  const freeUsageText = (label, entry) => {
+    const estimate = entry.estimate || {};
+    const actual = entry.actual || {};
+    return label + ' ' + Number(entry.calls || 0) + ' 次；估計 '
+      + formatUsageTokens(estimate.totalTokens) + ' Token（輸入 '
+      + formatUsageTokens(estimate.inputTokens) + '／輸出 '
+      + formatUsageTokens(estimate.outputTokens) + '）；實際回報 '
+      + Number(actual.calls || 0) + ' 次／' + formatUsageTokens(actual.totalTokens)
+      + ' Token（輸入 ' + formatUsageTokens(actual.inputTokens) + '／輸出 '
+      + formatUsageTokens(actual.outputTokens) + '）';
+  };
+  const freeModelText = (entries) => {
+    if (!Array.isArray(entries) || entries.length === 0) return '';
+    return ' 本機模型別：' + entries.map((entry) => {
+      const estimate = entry.estimate || {};
+      const actual = entry.actual || {};
+      return (entry.model || '未命名模型') + '（' + Number(entry.calls || 0) + ' 次；估計 '
+        + formatUsageTokens(estimate.totalTokens) + ' Token／實際 '
+        + formatUsageTokens(actual.totalTokens) + ' Token）';
+    }).join('；') + '。';
+  };
+  $('usage-free').textContent = (budget.freeNote || '本機模型免費，不計入預算煞車。')
+    + ' ' + freeUsageText('今日', freeToday) + '；' + freeUsageText('本月', freeMonth) + '。'
+    + freeModelText(freeToday.models) + freeModelText(freeMonth.models);
+  const noteParts = [];
+  if (!enabled) noteParts.push(budget.riskNotice || '關閉預算煞車後，模型用量不再受限，額度可能失控並產生服務商費用；請自行留意用量。');
+  if (budget.retentionDays) noteParts.push('用量紀錄保留最近 ' + budget.retentionDays + ' 天；金額為依模型定價估算，實際費用以服務商帳單為準。');
+  $('usage-note').textContent = noteParts.join(' ');
+}
+
 function renderState(data, { sync = false, saved = false, poll = false, chat = false } = {}) {
   const responseSequence = data && data[STATE_RESPONSE_SEQUENCE];
   if (typeof responseSequence === 'number') {
@@ -1308,6 +1510,7 @@ function renderState(data, { sync = false, saved = false, poll = false, chat = f
   $('wake-button').disabled = !sleeping;
   renderMessages(data.messages);
   renderWrite(data);
+  renderUsage(data.budget);
   const lastPush = data.lastPush;
   $('last-push').textContent = lastPush
     ? '上次通知：' + (lastPush.summary || '') + '（' + (lastPush.channel === 'browser-notification' ? '瀏覽器通知' : '本機網頁') + '）'
@@ -1507,6 +1710,20 @@ $('save-settings').addEventListener('click', async () => {
         $('settings-message').textContent = ERROR_LABELS.browserNotificationBlocked;
       }
     }
+    const budgetEnabled = $('budget-enabled').checked;
+    const budgetConfirm = $('budget-disable-confirm').checked;
+    if (savedBudgetEnabled && !budgetEnabled && !budgetConfirm) {
+      $('settings-message').textContent = '關閉預算煞車前，請先勾選了解風險。';
+      return;
+    }
+    const budgetPayload = {
+      enabled: budgetEnabled,
+      dailyTokens: numberOrNull('budget-daily-tokens'),
+      monthlyTokens: numberOrNull('budget-monthly-tokens'),
+      dailyUsd: numberOrNull('budget-daily-usd'),
+      monthlyUsd: numberOrNull('budget-monthly-usd'),
+      confirmRisk: budgetConfirm,
+    };
     const lifePayload = {
       proactive: {
         quietStart: $('life-proactive-quiet-start').value,
@@ -1615,6 +1832,7 @@ $('save-settings').addEventListener('click', async () => {
         region: $('wellbeing-region').value,
         identityReminder: $('identity-reminder-enabled').checked,
       },
+      budget: budgetPayload,
       platforms: {
         xDailyBudgetUsd: Number($('x-budget').value || 0),
         xWriteCostsUsd: {

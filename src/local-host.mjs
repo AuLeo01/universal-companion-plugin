@@ -27,7 +27,7 @@ import {
 import { StateStore } from './state.mjs';
 import { isLoopbackHostname } from './allowlist.mjs';
 import { renderLocalHostHtml } from './local-host-ui.mjs';
-import { classifyModelFailure, parseBaseUrl } from './models.mjs';
+import { classifyModelFailure, extractModelUsage, parseBaseUrl } from './models.mjs';
 import { LifeLoop, buildFetchPlan } from './life.mjs';
 import {
   detectSystemTimeZone, isMinuteInRange, listTimeZones, localDateKey, minuteOfDay,
@@ -53,6 +53,11 @@ import {
   DAILY_REQUEST_LINES, DEFAULT_SLEEP_FAREWELL, REQUEST_CHANCE, REQUEST_COOLDOWN_MS,
   REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, isRefusalText,
 } from './host/requests.mjs';
+import {
+  BUDGET_COMPACT, BUDGET_DISABLE_RISK_NOTICE, BUDGET_LIMIT_KEYS, BUDGET_RETENTION_DAYS,
+  defaultBudgetSettings, estimateTokens, evaluateBudget, normalizeBudgetSettings,
+  normalizeUsageLedger, pruneUsageLedger, recordModelUsage, usageSummary, validateBudgetSettings,
+} from './host/budget.mjs';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOST_STATE_SCHEMA = 1;
@@ -107,7 +112,7 @@ const WELLBEING_DEFAULTS = Object.freeze({
 const SETTINGS_PAYLOAD_KEYS = Object.freeze([
   'provider', 'model', 'baseUrl', 'allowCustomLocalEndpoint', 'timezone', 'timezoneSource',
   'requests', 'writeMode', 'proactiveFrequency', 'life', 'taste', 'push', 'platforms',
-  'credentials', 'modelApiKey', 'wellbeing',
+  'credentials', 'modelApiKey', 'wellbeing', 'budget',
 ]);
 const PROACTIVE_FREQUENCIES = Object.freeze(['restraint', 'standard', 'active']);
 const LIFE_SETTINGS_DEFAULTS = Object.freeze({
@@ -328,6 +333,7 @@ const ENV_NAMES = new Set([
   'MODEL_API_KEY', 'MODEL_PROVIDER', 'MODEL_NAME', 'MODEL_BASE_URL',
 ]);
 const WAKE_GREETING = '我醒來囉，剛剛睡了一覺，現在沒事了。你還好嗎？';
+const WAKE_PROBE_PROMPT = '請只回覆：我在。';
 const PROACTIVE_FALLBACK = Object.freeze({
   reconnect: '好久沒看到你了，最近還好嗎？',
   share: '突然想到你，來跟你說聲嗨。',
@@ -500,7 +506,9 @@ function defaultHostState() {
         xWriteCostsUsd: { ...X_WRITE_COST_USD },
       },
       life: defaultLifeSettings(),
+      budget: defaultBudgetSettings(),
     },
+    usage: { days: {} },
     messages: [],
     diary: [],
     wellbeingEvents: [],
@@ -665,6 +673,7 @@ function normalizeHostState(raw, environment, defaults = {}) {
       };
     })(),
     platforms: normalizePlatforms(rawSettings.platforms, environment),
+    budget: normalizeBudgetSettings(rawSettings.budget),
   };
   try {
     base.settings.life = normalizeLifeSettings(rawSettings.life, baseLife);
@@ -869,6 +878,7 @@ function normalizeHostState(raw, environment, defaults = {}) {
     };
   }
   base.requests = raw.requests ?? null;
+  base.usage = normalizeUsageLedger(raw.usage);
   return base;
 }
 
@@ -926,6 +936,7 @@ export class LocalCompanionHost {
   #autoWakeOnChat;
   #wakeProbeMinIntervalMs;
   #proactiveIntervalMs;
+  #allowTickNow;
   #reconnectAfterMs;
   #reconnectCooldownMs;
   #proactiveMinGapMs;
@@ -962,6 +973,7 @@ export class LocalCompanionHost {
     requestCooldownMs = REQUEST_COOLDOWN_MS,
     requestIgnoreAfterMs = REQUEST_IGNORE_AFTER_MS,
     autoWakeOnChat = false,
+    allowTickNow = true,
     timers = {},
   } = {}) {
     if (typeof now !== 'function') throw new TypeError('now must be a function');
@@ -982,6 +994,9 @@ export class LocalCompanionHost {
     this.#autoWakeOnChat = autoWakeOnChat;
     this.#wakeProbeMinIntervalMs = Math.max(0, wakeProbeMinIntervalMs);
     this.#proactiveIntervalMs = Math.max(0, proactiveIntervalMs);
+    // Direct construction keeps the test hook that lets tickLife simulate a
+    // different clock. The HTTP server disables it and ignores body.now.
+    this.#allowTickNow = allowTickNow !== false;
     this.#reconnectAfterMs = reconnectAfterMs;
     this.#reconnectCooldownMs = reconnectCooldownMs;
     this.#proactiveMinGapMs = proactiveMinGapMs;
@@ -1569,10 +1584,14 @@ export class LocalCompanionHost {
 
   #enterSleep(reason, now) {
     if (this.state.sleep.sleeping) return null;
-    const farewell = this.#safeMessage(
-      this.persona?.host?.sleepFarewell || DEFAULT_SLEEP_FAREWELL,
-      DEFAULT_SLEEP_FAREWELL,
-    );
+    // Budget sleep always uses the fixed line verbatim, never a persona
+    // override, so the hard brake cannot be disguised or softened.
+    const farewell = reason === 'budget'
+      ? DEFAULT_SLEEP_FAREWELL
+      : this.#safeMessage(
+        this.persona?.host?.sleepFarewell || DEFAULT_SLEEP_FAREWELL,
+        DEFAULT_SLEEP_FAREWELL,
+      );
     this.state.sleep = {
       sleeping: true,
       since: now.toISOString(),
@@ -1598,7 +1617,7 @@ export class LocalCompanionHost {
     } catch { /* sleep state sync is best effort */ }
     try { if (this.#lifeLoop) this.#writeBedtimeDiary(now, '模型休息前寫下今天'); } catch { /* diary best effort */ }
     this.state.stats.sleeps += 1;
-    this.state.stats.modelFailures += 1;
+    if (reason !== 'budget') this.state.stats.modelFailures += 1;
     this.save();
     return { farewell, request };
   }
@@ -1607,6 +1626,20 @@ export class LocalCompanionHost {
     if (!this.state.sleep.sleeping) return { woke: false, alreadyAwake: true };
     const at = toDate(now, 'now');
     const platform = this.state.settings.provider ?? 'model';
+    // Budget state always comes from the host clock, never from a caller's
+    // date. Local models are free, so a budget sleep does not block them.
+    if (this.#budgetActionLevel().level === 'sleep') {
+      if (!this.companion.model) {
+        const message = '模型預算已用完，角色還在睡覺；目前也沒有可用的模型。';
+        return {
+          woke: false, message, noticeKind: 'info', notice: message,
+        };
+      }
+      const message = '模型預算已用完，角色還在睡覺。';
+      return {
+        woke: false, message, noticeKind: 'info', notice: message,
+      };
+    }
     if (!this.companion.model) {
       const notice = errorNotice(this.modelErrorInfo?.category ?? 'config', {
         prefixKey: 'wakeNoModel',
@@ -1645,10 +1678,28 @@ export class LocalCompanionHost {
     };
     this.state.sleep.lastProbeAt = at.toISOString();
     try {
-      const response = await this.companion.model.generate('請只回覆：我在。');
+      const probeProvider = this.companion.model.provider;
+      const response = await this.companion.model.generate(WAKE_PROBE_PROMPT);
+      const probeText = extractModelText(probeProvider, response);
+      this.#recordModelUsage({
+        provider: probeProvider,
+        model: this.companion.model.model,
+        prompt: WAKE_PROBE_PROMPT,
+        reply: probeText,
+        response,
+      });
       const interrupted = probeInterrupted();
       if (interrupted) return interrupted;
-      const text = extractModelText(this.companion.model.provider, response).trim();
+      if (this.#budgetActionLevel().level === 'sleep') {
+        // The probe usage was just recorded and may have crossed 100%.
+        // Persist before returning so a restart sees the same counted total.
+        this.save();
+        const message = '模型預算已用完，角色還在睡覺。';
+        return {
+          woke: false, message, noticeKind: 'info', notice: message,
+        };
+      }
+      const text = probeText.trim();
       if (!text) throw new Error('model probe returned no text');
     } catch (error) {
       const interrupted = probeInterrupted();
@@ -1690,9 +1741,9 @@ export class LocalCompanionHost {
     return parts.join('\n');
   }
 
-  #recentPrompt() {
+  #recentPrompt({ limit = 12, maxChars = null } = {}) {
     const lines = [];
-    for (const message of this.state.messages.slice(-12)) {
+    for (const message of this.state.messages.slice(-limit)) {
       if (message.role === 'system') continue;
       if (message.kind === 'wellbeing-crisis-user') continue;
       if (message.kind === 'wellbeing-elevated-user') continue;
@@ -1701,24 +1752,25 @@ export class LocalCompanionHost {
       } catch {
         continue;
       }
-      lines.push(`${message.role === 'user' ? '使用者' : '角色'}：${message.text}`);
+      const text = maxChars ? message.text.slice(0, maxChars) : message.text;
+      lines.push(`${message.role === 'user' ? '使用者' : '角色'}：${text}`);
     }
     return lines.join('\n');
   }
 
-  #recallPrompt() {
+  #recallPrompt({ limit = 10, maxChars = 200 } = {}) {
     try {
       const recalled = this.#lifeLoop.recall();
       const lines = [];
       for (const type of ['shortTerm', 'longTerm', 'diary']) {
         for (const entry of recalled[type] ?? []) {
-          if (lines.length >= 10) break;
+          if (lines.length >= limit) break;
           try {
-            const safe = this.companion.safetyGate.assertSafeText(String(entry.text).slice(0, 200));
+            const safe = this.companion.safetyGate.assertSafeText(String(entry.text).slice(0, maxChars));
             if (safe.trim() !== '') lines.push(`- ${safe.trim()}`);
           } catch { /* skip unsafe recalled text */ }
         }
-        if (lines.length >= 10) break;
+        if (lines.length >= limit) break;
       }
       if (lines.length === 0) return '';
       return `以下是記得的片段（只在相關時使用，不要逐字念出）：\n${lines.join('\n')}`;
@@ -1727,7 +1779,58 @@ export class LocalCompanionHost {
     }
   }
 
-  async #generateReply({ elevated = false } = {}) {
+  #budgetState(at = null) {
+    const when = at === null ? this.#now() : toDate(at, 'now');
+    return evaluateBudget({
+      settings: this.state.settings.budget,
+      usage: this.state.usage,
+      now: when,
+      timezone: this.state.settings.timezone ?? null,
+    });
+  }
+  #isLocalProvider() {
+    const provider = this.state.settings.provider ?? this.companion.model?.provider ?? 'local';
+    return provider === 'local';
+  }
+  // The brake only applies to cloud providers. Local calls are free and never
+  // count toward the brake, so a cloud-budget sleep or compact state must not
+  // block or shrink a local model. Dashboard totals still report cloud usage.
+  #budgetActionLevel(at = null) {
+    const state = this.#budgetState(at);
+    return this.#isLocalProvider() ? { ...state, level: 'normal' } : state;
+  }
+
+  #recordModelUsage({
+    provider, model, prompt, reply, response, at = null,
+  }) {
+    try {
+      // Accounting always uses the host clock so a caller-supplied date cannot
+      // write future ledger entries or shift the day boundary.
+      const when = toDate(this.#now(), 'now');
+      const dateKey = localDateKey(when, this.state.settings.timezone ?? null);
+      recordModelUsage(this.state.usage, {
+        dateKey,
+        provider,
+        model,
+        promptTokens: estimateTokens(prompt),
+        replyTokens: estimateTokens(reply),
+        actualUsage: extractModelUsage(provider, response),
+      });
+      pruneUsageLedger(this.state.usage, dateKey, BUDGET_RETENTION_DAYS);
+    } catch {
+      // Usage accounting must never block a reply. Record one safe local
+      // error record (four fixed columns, no raw error body) and keep going.
+      try {
+        this.#appendErrorDiary('other', {
+          at: this.#now(),
+          platform: provider ?? 'model',
+          surface: ERROR_SURFACES.chatRecord,
+        });
+      } catch { /* error record is best effort and must not affect the reply */ }
+    }
+  }
+
+  async #generateReply({ elevated = false, compact = false, at = null } = {}) {
     if (!this.companion.model) {
       return {
         ok: false,
@@ -1736,14 +1839,34 @@ export class LocalCompanionHost {
         prefixKey: 'modelNotReady',
       };
     }
-    const recall = this.#recallPrompt();
+    const recentOptions = compact
+      ? { limit: BUDGET_COMPACT.recentMessages, maxChars: BUDGET_COMPACT.recentMaxChars }
+      : {};
+    const recallOptions = compact
+      ? { limit: BUDGET_COMPACT.recallLines, maxChars: BUDGET_COMPACT.recentMaxChars }
+      : {};
+    const recall = this.#recallPrompt(recallOptions);
     const supportContext = elevated
       ? '\n\n使用者表達了需要支持的感受，請用自然、簡短、支持但不說教的方式回覆，不要重述或猜測原句。'
       : '';
-    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt()}${supportContext}\n\n請只輸出你要對使用者說的下一個回覆。`;
+    const compactContext = compact
+      ? '\n\n目前用量進入精簡模式，請用更短的方式回覆（約 60 字內）。'
+      : '';
+    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt(recentOptions)}${supportContext}${compactContext}\n\n請只輸出你要對使用者說的下一個回覆。`;
     try {
-      const response = await this.companion.model.generate(prompt);
-      const text = extractModelText(this.companion.model.provider, response).trim();
+      const requestOptions = compact ? { maxOutputTokens: BUDGET_COMPACT.maxOutputTokens } : {};
+      const provider = this.companion.model.provider;
+      const response = await this.companion.model.generate(prompt, requestOptions);
+      const rawText = extractModelText(provider, response);
+      this.#recordModelUsage({
+        provider,
+        model: this.companion.model.model,
+        prompt,
+        reply: rawText,
+        response,
+        at,
+      });
+      const text = rawText.trim();
       if (!text) throw new Error('model returned no text');
       this.companion.safetyGate.assertSafeText(text);
       return { ok: true, text };
@@ -1925,22 +2048,26 @@ export class LocalCompanionHost {
     if (this.state.sleep.sleeping) {
       // Sleeping breaks the immediate-next-sentence link for any candidate.
       this.#clearQuietHoursCandidate();
-      if (this.#autoWakeOnChat) {
+      const budgetSleep = this.state.sleep.reason === 'budget';
+      const sleepNotice = budgetSleep
+        ? '模型預算已用完，角色正在睡覺，現在沒有回覆。'
+        : '角色正在睡覺，現在沒有回覆。';
+      const budgetRecovered = budgetSleep && this.#budgetActionLevel().level !== 'sleep';
+      if (this.#autoWakeOnChat || budgetRecovered) {
+        const wakeNow = toDate(this.#now(), 'now');
         const last = this.state.sleep.lastProbeAt ? Date.parse(this.state.sleep.lastProbeAt) : 0;
-        if (at.getTime() - last >= this.#wakeProbeMinIntervalMs) {
-          const result = await this.#tryWake({ now: at, force: false });
+        if (wakeNow.getTime() - last >= this.#wakeProbeMinIntervalMs) {
+          const result = await this.#tryWake({ now: wakeNow, force: false });
           if (!result.woke) {
             noticePayload = result.noticeKind
               ? result
               : { noticeKind: 'info', notice: result.message };
           }
         } else {
-          const message = '角色正在睡覺，現在沒有回覆。';
-          noticePayload = { noticeKind: 'info', notice: message };
+          noticePayload = { noticeKind: 'info', notice: sleepNotice };
         }
       } else {
-        const message = '角色正在睡覺，現在沒有回覆。';
-        noticePayload = { noticeKind: 'info', notice: message };
+        noticePayload = { noticeKind: 'info', notice: sleepNotice };
       }
       if (this.state.sleep.sleeping) {
         return finish({ sleeping: true, ...(noticePayload ?? {}) });
@@ -1952,7 +2079,20 @@ export class LocalCompanionHost {
       return finish({ notice: quietReply.notice, noticeKind: 'info' });
     }
 
-    const reply = await this.#generateReply({ elevated });
+    const budget = this.#budgetActionLevel();
+    if (budget.level === 'sleep') {
+      this.#enterSleep('budget', toDate(this.#now(), 'now'));
+      return finish({
+        sleeping: true,
+        noticeKind: 'info',
+        notice: '模型預算已用完，角色去睡覺了，現在沒有回覆。',
+      });
+    }
+    const reply = await this.#generateReply({
+      elevated,
+      compact: budget.level === 'compact',
+      at,
+    });
     if (reply.ok) {
       this.#appendMessage('companion', reply.text, 'chat');
       const dailyRequest = this.requestTracker.maybeTrigger('daily', { now: at });
@@ -2586,9 +2726,14 @@ export class LocalCompanionHost {
     }
   }
 
-  async tickLife({ now = this.#now(), random = null } = {}) {
+  async tickLife({ now = null, random = null } = {}) {
     if (this.#lifeInFlight) return null;
-    const run = this.#runTickLife({ now, random });
+    // `now` is a test-only hook for life-loop scheduling tests. The production
+    // HTTP server disables it and ignores body.now; budget decisions below
+    // always read the host clock regardless of this scheduling value.
+    const tickNow = now === null || now === undefined || !this.#allowTickNow
+      ? this.#now() : toDate(now, 'now');
+    const run = this.#runTickLife({ now: tickNow, random });
     this.#lifeInFlight = run;
     try {
       return await run;
@@ -2600,6 +2745,7 @@ export class LocalCompanionHost {
   async #runTickLife({ now = this.#now(), random = null } = {}) {
     const at = toDate(now, 'now');
     const summary = { at: at.toISOString(), woke: false, items: 0, decisions: 0, organized: null };
+    let recoveredFromBudget = false;
     const sleepingNow = () => this.state.sleep.sleeping === true;
     const syncSleep = () => {
       this.#lifeLoop.setSleepState({
@@ -2628,10 +2774,39 @@ export class LocalCompanionHost {
       return true;
     };
     if (sleepingNow()) {
-      syncSleep();
-      return { ...summary, sleeping: true };
+      const sleepingBudget = this.#budgetActionLevel();
+      if (this.state.sleep.reason === 'budget' && sleepingBudget.level !== 'sleep'
+          && this.companion.model) {
+        const result = await this.#tryWake({ force: true });
+        if (!result.woke) {
+          syncSleep();
+          return { ...summary, sleeping: true };
+        }
+        summary.woke = true;
+        summary.wakeReason = 'budget-recovered';
+        recoveredFromBudget = true;
+      } else {
+        syncSleep();
+        return { ...summary, sleeping: true };
+      }
     }
     this.#lifeLoop.setSleepState({ sleeping: false });
+
+    // Budget brake: 100% puts the companion to sleep and stops all model,
+    // proactive and platform activity; 80% enters compact mode, which pauses
+    // proactive contact and platform fetches while chat keeps working.
+    const budget = this.#budgetActionLevel();
+    if (budget.level === 'sleep') {
+      this.#enterSleep('budget', toDate(this.#now(), 'now'));
+      summary.budget = 'sleep';
+      summary.sleeping = true;
+      return summary;
+    }
+    if (budget.level === 'compact') {
+      summary.budget = 'compact';
+      this.save();
+      return summary;
+    }
 
     // Due appointments run locally only; platform posting is never scheduled.
     for (const appointment of this.#lifeLoop.dueAppointments(at)) {
@@ -2681,8 +2856,10 @@ export class LocalCompanionHost {
 
     if (haltIfSleeping()) return summary;
     const wake = this.#lifeLoop.wake({ at, random: random ?? this.#random });
-    summary.woke = wake.woke;
-    summary.wakeReason = wake.reason ?? null;
+    if (!recoveredFromBudget) {
+      summary.woke = wake.woke;
+      summary.wakeReason = wake.reason ?? null;
+    }
     if (wake.wakeAt !== undefined) summary.wakeAt = wake.wakeAt;
     if (wake.woke) {
       this.state.stats.wakesLife = (this.state.stats.wakesLife ?? 0) + 1;
@@ -2953,6 +3130,42 @@ export class LocalCompanionHost {
         settings.wellbeing.identityReminder = payload.wellbeing.identityReminder;
       }
     }
+    let budgetMessage = null;
+    if (payload.budget !== undefined) {
+      if (!isPlainObject(payload.budget)) throw new TypeError('預算設定格式不正確');
+      const allowedBudgetKeys = ['enabled', ...BUDGET_LIMIT_KEYS, 'confirmRisk'];
+      const unknownBudget = Object.keys(payload.budget)
+        .find((key) => !allowedBudgetKeys.includes(key));
+      if (unknownBudget) throw new TypeError(`不支援的預算設定欄位：${unknownBudget}`);
+      if (payload.budget.confirmRisk !== undefined
+          && typeof payload.budget.confirmRisk !== 'boolean') {
+        throw new TypeError('預算風險確認格式不正確');
+      }
+      const previousBudget = settings.budget ?? defaultBudgetSettings();
+      const nextBudget = {
+        enabled: payload.budget.enabled === undefined
+          ? previousBudget.enabled : payload.budget.enabled,
+        dailyTokens: payload.budget.dailyTokens === undefined
+          ? previousBudget.dailyTokens : payload.budget.dailyTokens,
+        monthlyTokens: payload.budget.monthlyTokens === undefined
+          ? previousBudget.monthlyTokens : payload.budget.monthlyTokens,
+        dailyUsd: payload.budget.dailyUsd === undefined
+          ? previousBudget.dailyUsd : payload.budget.dailyUsd,
+        monthlyUsd: payload.budget.monthlyUsd === undefined
+          ? previousBudget.monthlyUsd : payload.budget.monthlyUsd,
+      };
+      const validatedBudget = validateBudgetSettings(nextBudget);
+      const turningOff = previousBudget.enabled !== false && validatedBudget.enabled === false;
+      if (turningOff && payload.budget.confirmRisk !== true) {
+        throw new Error('blocked: 關閉預算煞車前，請先勾選了解風險');
+      }
+      settings.budget = validatedBudget;
+      if (turningOff) {
+        budgetMessage = `預算煞車已關閉：${BUDGET_DISABLE_RISK_NOTICE}`;
+      } else if (previousBudget.enabled === false && validatedBudget.enabled === true) {
+        budgetMessage = '預算煞車已開啟。';
+      }
+    }
     if (payload.push !== undefined) {
       if (!isPlainObject(payload.push)) throw new TypeError('推送設定格式不正確');
       if (payload.push.browserNotification !== undefined) {
@@ -3104,12 +3317,19 @@ export class LocalCompanionHost {
       this.requestTracker.setEnabled(scene, settings.requests[scene].enabled);
     }
     let wakeMessage = null;
-    if (this.state.sleep.sleeping && this.companion.model && modelChanged) {
+    const budgetRecovered = this.state.sleep.sleeping && this.state.sleep.reason === 'budget'
+      && this.companion.model && this.#budgetActionLevel(now).level !== 'sleep';
+    if (this.state.sleep.sleeping && this.companion.model && (modelChanged || budgetRecovered)) {
       const result = await this.#tryWake({ now, force: true });
-      if (result.woke) wakeMessage = '模型已可用，角色醒來了。';
+      if (result.woke) {
+        wakeMessage = budgetRecovered && this.#budgetState(now).level !== 'sleep'
+          ? '預算已恢復，角色醒來了。' : '模型已可用，角色醒來了。';
+      }
     }
     this.save();
-    return { message: identityMessage || wakeMessage || '設定已儲存。', state: this.snapshot() };
+    const message = [budgetMessage, identityMessage, wakeMessage].filter(Boolean).join(' ')
+      || '設定已儲存。';
+    return { message, state: this.snapshot() };
   }
 
   start() {
@@ -3137,6 +3357,14 @@ export class LocalCompanionHost {
     const records = this.companion.writes.list();
     const draftView = (record) => this.#draftView(record);
     const pushSettings = this.#lifeLoop.pushSettings;
+    const budgetSummary = usageSummary({
+      settings: settings.budget,
+      usage: this.state.usage,
+      now,
+      timezone: settings.timezone ?? null,
+    });
+    const brakeApplies = !this.#isLocalProvider();
+    if (!brakeApplies) budgetSummary.level = 'normal';
     return {
       persona: this.persona ? {
         name: this.persona.name,
@@ -3191,6 +3419,7 @@ export class LocalCompanionHost {
         taste: { ...settings.taste },
         push: { ...settings.push },
         wellbeing: { ...settings.wellbeing },
+        budget: { ...settings.budget },
         life: JSON.parse(JSON.stringify(settings.life)),
         platforms: {
           ...settings.platforms,
@@ -3246,6 +3475,7 @@ export class LocalCompanionHost {
       },
       identityReminder: this.#identityReminderView(),
       sleep: { ...this.state.sleep },
+      budget: { ...budgetSummary, brakeApplies },
       messages: this.state.messages.map((message) => ({ ...message })),
       wellbeingEvents: this.state.wellbeingEvents.map((event) => ({ ...event })),
       stats: { ...this.state.stats },
@@ -3301,7 +3531,7 @@ function tokenMatches(expected, actual) {
  * self-contained and every API call requires the per-run token header.
  */
 export async function startLocalHost(options = {}) {
-  const host = new LocalCompanionHost(options);
+  const host = new LocalCompanionHost({ ...options, allowTickNow: options.allowTickNow === true });
   const port = Number.isInteger(options.port) && options.port >= 0 ? options.port : 0;
   let boundPort = null;
   const server = createServer(async (req, res) => {
@@ -3422,8 +3652,10 @@ export async function startLocalHost(options = {}) {
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/life/tick') {
-        const body = await readJsonBody(req);
-        const summary = await host.tickLife({ now: body.now ? new Date(body.now) : undefined });
+        // A client-supplied clock must not move the budget day boundary or
+        // wake a sleeping companion; the tick always uses the host clock.
+        await readJsonBody(req);
+        const summary = await host.tickLife();
         json(res, 200, { message: '生活閉環已檢查。', summary, state: host.snapshot() });
         return;
       }

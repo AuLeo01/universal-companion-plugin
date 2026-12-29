@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -773,9 +773,7 @@ test('B4 round 4 baseline allows legal shrink relative to parent and rejects tim
   assert.match(`${reorderedCheck.stdout}\n${reorderedCheck.stderr}`, /baseline entries must be in canonical order/);
 });
 
-function makeCheckStubCopy(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'ucp-check-stub-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+function writeCheckStubFiles(dir) {
   mkdirSync(join(dir, 'scripts'), { recursive: true });
   mkdirSync(join(dir, 'src'), { recursive: true });
   mkdirSync(join(dir, 'test'), { recursive: true });
@@ -793,6 +791,12 @@ function makeCheckStubCopy(t) {
     "import assert from 'node:assert/strict';",
     "test('stub pass', () => assert.equal(1, 1));",
   ].join('\n') + '\n');
+}
+
+function makeCheckStubCopy(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-check-stub-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeCheckStubFiles(dir);
   return dir;
 }
 
@@ -822,7 +826,7 @@ test('B4 round 5 check.mjs passes parent baseline locally and fails closed in CI
   rmSync(argsFile, { force: true });
   const localWithGit = run();
   assert.equal(localWithGit.status, 0, `${localWithGit.stdout}\n${localWithGit.stderr}`);
-  assert.match(localWithGit.stdout, /81d280a is not available/);
+  assert.match(localWithGit.stdout, /baseline base a3a3711 is not available/);
   assert.deepEqual(JSON.parse(readFileSync(argsFile, 'utf8')), ['--check', '--baseline-parent', parent]);
 
   rmSync(argsFile, { force: true });
@@ -835,6 +839,71 @@ test('B4 round 5 check.mjs passes parent baseline locally and fails closed in CI
   });
   assert.equal(ciMissingPr.status, 1, `${ciMissingPr.stdout}\n${ciMissingPr.stderr}`);
   assert.match(ciMissingPr.stdout, /refusing to skip parent baseline comparison/);
+});
+
+test('B4 check.mjs resolves main-reachable baseline base in a fresh clone without the orphan commit', (t) => {
+  if (!existsSync(join(root, '.git'))) {
+    t.skip('fresh-clone fixture requires the repository Git history');
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-check-fresh-clone-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+  assert.equal(git(['init']).status, 0);
+  const depth = spawnSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+  assert.match(depth, /^\d+$/);
+  const fetched = git(['fetch', '--no-tags', `--depth=${depth}`, root, 'HEAD']);
+  assert.equal(fetched.status, 0, `${fetched.stdout}\n${fetched.stderr}`);
+  assert.equal(git(['checkout', '-b', 'fresh-clone', 'FETCH_HEAD']).status, 0);
+  assert.notEqual(git(['cat-file', '-e', '81d280a^{commit}']).status, 0, 'fresh clone must not contain the orphan baseline commit');
+  assert.equal(git(['cat-file', '-e', 'a3a3711^{commit}']).status, 0);
+  for (const entry of readdirSync(dir)) {
+    if (entry !== '.git') rmSync(join(dir, entry), { recursive: true, force: true });
+  }
+  writeCheckStubFiles(dir);
+  assert.equal(git(['config', 'user.email', 'test@example.invalid']).status, 0);
+  assert.equal(git(['config', 'user.name', 'Test']).status, 0);
+  assert.equal(git(['add', '-A']).status, 0);
+  assert.equal(git(['commit', '-m', 'fresh clone fixture']).status, 0);
+  const parent = git(['rev-parse', 'HEAD^']).stdout.trim();
+  const result = spawnSync(process.execPath, ['scripts/check.mjs'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '', GITHUB_ACTIONS: '' },
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'check-args.json'), 'utf8')), [
+    '--check', '--baseline-base', 'a3a3711', '--baseline-parent', parent,
+  ]);
+});
+
+test('B4 check.mjs fails closed in CI when the baseline base commit is missing', (t) => {
+  const dir = makeCheckStubCopy(t);
+  const git = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+  assert.equal(git(['init']).status, 0);
+  assert.equal(git(['config', 'user.email', 'test@example.invalid']).status, 0);
+  assert.equal(git(['config', 'user.name', 'Test']).status, 0);
+  assert.equal(git(['add', '.']).status, 0);
+  assert.equal(git(['commit', '-m', 'base']).status, 0);
+  writeFileSync(join(dir, 'src', 'stub.mjs'), 'export const ok = 2;\n');
+  assert.equal(git(['add', '.']).status, 0);
+  assert.equal(git(['commit', '-m', 'second']).status, 0);
+  const parent = git(['rev-parse', 'HEAD^']).stdout.trim();
+  const argsFile = join(dir, 'check-args.json');
+  const result = spawnSync(process.execPath, ['scripts/check.mjs'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      CI: 'true',
+      GITHUB_ACTIONS: 'true',
+      GITHUB_EVENT_NAME: 'push',
+      GITHUB_EVENT_BEFORE: parent,
+    },
+  });
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /CI checkout is missing baseline base a3a3711; refusing to skip relative baseline comparison/);
+  assert.equal(existsSync(argsFile), false);
 });
 
 test('B4 round 5 static scan blocks destructured globals, descriptors, wrappers, spread, imports, and await/catch taint', (t) => {

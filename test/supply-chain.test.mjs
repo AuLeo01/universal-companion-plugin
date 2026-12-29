@@ -263,12 +263,12 @@ test('beginner guide labels text mockups and explains the local demo host honest
   assert.match(guide, /SHA-1[^\n]*指紋/);
   assert.match(guide, /Git blob SHA[^\n]*指紋/);
   const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
-  assert.match(status, /上一個階段推送到 `review\/installer` 的 `7d64260`/);
-  assert.match(status, /run 51999821836/);
-  assert.match(status, /遠端 `review\/installer` 的 `6b8c9ba` 已推送，CI run 52130777169 三平台全部通過/);
-  assert.match(status, /`ea7bd98`（run 52080697775）三平台（Ubuntu、Windows、macOS）全部通過/);
-  assert.match(status, /c3a34ea[^\n]*52079693668[^\n]*Windows 因[^\n]*POSIX 檔案模式斷言失敗/);
-  assert.match(status, /ea7bd98[^\n]*修正後通過/);
+  assert.match(status, /review\/installer/);
+  assert.match(status, /048f6f9/);
+  assert.match(status, /CI\s*(?:綠|green|通過|pass)/i);
+  assert.match(status, /52520641877/);
+  assert.match(status, /success|通過/i);
+  assert.doesNotMatch(status, /上一個階段推送到|commit 由回信申報|the commit is reported in the reply|Historical CI records|CI 紀錄（歷史事實）/);
   assert.match(guide, /即使 CI 通過也不等於實機雙擊驗證/);
   assert.match(guide, /Windows、macOS 的安裝流程/);
   assert.match(guide, /docs\/STATUS\.md/);
@@ -767,8 +767,12 @@ test('INSTALL guides and README internal links and section anchors resolve to ex
 
 test('project docs avoid unpushed current-state phrases and STATUS keeps pushed CI facts', async () => {
   const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
-  assert.match(status, /前一個已推送 HEAD 為 `2775ba4`/);
-  assert.match(status, /CI run `52362024037`/);
+  assert.match(status, /review\/installer/);
+  assert.match(status, /048f6f9/);
+  assert.match(status, /CI\s*(?:綠|green|通過|pass)/i);
+  assert.match(status, /52520641877/);
+  assert.match(status, /success|通過/i);
+  assert.doesNotMatch(status, /前一個已推送 HEAD|2775ba4|52362024037/);
   const docs = [
     join(projectRoot, 'README.md'),
     join(projectRoot, 'INSTALL-ME-FIRST_zh-TW.md'),

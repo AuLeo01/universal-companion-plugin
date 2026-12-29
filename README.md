@@ -30,6 +30,14 @@
 - **發文互動**：X、Facebook 粉專、Instagram 商業帳號、Threads、
   YouTube 都能發文、回覆、按讚，走官方 API。
 - **額度用完會睡覺**：先跟你說一聲再睡，不假裝回覆，醒來報平安。
+- **Token 預算煞車與用量儀表板**：預設開啟，所有雲端模型共用每日／每月
+  Token 或金額上限（預設每日 200,000 Token、每月 4,000,000 Token，可自訂，
+  也可關閉但會先明說風險）。用到 80% 進入精簡模式（縮短上下文與回覆、
+  暫停主動聯繫與平台抓取，聊天照常）；用到 100% 進入睡眠（停止模型呼叫、
+  固定台詞「我餓到無法動了，去睡覺囉」、不發文不假裝，恢復後醒來報平安）。
+  儀表板用白話顯示今日／本月用量、預算比例與模型別統計，估計與實際分開；
+  本機模型免費不計入，不附任何付費或充值連結。詳見
+  [模型 Token 預算與用量儀表板](docs/budget.md)。
 - **連線自檢與費用透明**：設定頁一鍵測平台連線（只讀不發文，
   X 自檢上限 US$0.010）；自檢、窗台、設定、聊天／叫醒與聊天紀錄的錯誤
   都由同一個共用錯誤模組輸出，只顯示白話分類（憑據錯誤／權限不足／
@@ -118,16 +126,30 @@ required.
   official APIs.
 - **Sleeps when out of quota**: says goodnight first, never fakes a
   reply, checks in when it wakes.
+- **Token budget brake and usage dashboard**: on by default, with daily
+  and monthly token or USD limits shared by all cloud models (defaults:
+  200,000 tokens/day and 4,000,000 tokens/month; adjustable, and it can be
+  turned off only after stating the risk). At 80% it enters compact mode
+  (shorter context and replies, proactive contact and platform fetches
+  paused, chat still works); at 100% it sleeps: no model calls, the fixed
+  sleep line (UI: 「我餓到無法動了，去睡覺囉」), no posts and no faking, and it wakes
+  with a check-in once usage recovers. The dashboard shows today/month
+  usage, budget ratios, and per-model statistics in plain language, with
+  estimates and actual usage separate; local models are free and excluded,
+  and no paid or top-up links are added. See the
+  [token budget and usage dashboard](docs/budget.md).
 - **Connection self-test and cost transparency**: one-click platform
   checks in settings (read-only, no posts; X self-test capped at
   US$0.010). Self-test, windowsill, settings, chat/wake, and chat-log
   errors all use one shared error module: they show only a plain-language
-  category (憑據錯誤／權限不足／額度用完／網路問題／其他問題) and next-step
-  advice, never the platform's or model's raw error, plus the fixed reminder
-  「⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。」;
+  category (Credential error / Permission denied / Quota exhausted /
+  Network problem / Other problem; UI: 憑據錯誤／權限不足／額度用完／網路問題／其他問題)
+  and next-step advice, never the platform's or model's raw error, plus
+  the fixed reminder (UI: 「⚠️該訊息可能有你的密鑰，如果你要截圖或分享，請先確認會自行遮住以及勿公開散布，另外我是不會記住這訊息，已遺忘。」);
   normal interactions (chat replies, proactive contacts, shared notes, wake
   check-ins) carry no reminder. Local records keep only four fields:
-  category, time, platform, and surface (自檢／窗台／設定／聊天／叫醒／聊天紀錄).
+  category, time, platform, and surface (self-test / windowsill / settings /
+  chat / wake / chat log; UI: 自檢／窗台／設定／聊天／叫醒／聊天紀錄).
   Estimated and actual post costs are shown separately on drafts and the windowsill.
 - **Your persona**: personality, schedule, interests, and off-limit
   topics — see the [persona templates](docs/persona/README.md).
@@ -135,10 +157,12 @@ required.
   locally with zero extra model calls and no third-party transmission.
   On a crisis signal the host skips role-play generation and returns a
   non-role-play support message with regional resources (Taiwan defaults:
-  安心專線 1925, 生命線 1995, 張老師 1980, 立即危險 110／119; region is
-  configurable). On first launch, every 3 hours or 50 messages of
+  24-hour care line 1925, lifeline 1995, counseling line 1980, and
+  110/119 for immediate danger; UI: 安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119;
+  region is configurable). On first launch, every 3 hours or 50 messages of
   continuous chat, identity questions, or exclusive promises, a
-  non-role-play banner shows 「提醒：目前對話對象為 AI 程式，並非真人。」;
+  non-role-play banner shows the fixed text "This conversation is with an AI
+  program, not a real person." (UI: 「提醒：目前對話對象為 AI 程式，並非真人。」);
   it is on by default, can be turned off with the consequence stated,
   and exclusive-attachment / "if you leave I die" templates are blocked
   by the affection filter. See [wellbeing and identity reminder](docs/wellbeing.md).
