@@ -10,6 +10,7 @@ the README. See `../CHANGELOG.md` for version changes.
 
 > 以下歷史條目對靜態掃描的「補齊／涵蓋／攔截」描述均指該輪新增的代表形式，非窮盡；實際覆蓋、已知限制與保守誤報以 `docs/error-exits.md` 與 `SECURITY.md` 為準，不得解讀為完整覆蓋。
 
+- P0 危機干預與 AI 身分提醒已合併 `main` `a3a3711`（來源 `review/installer` `200cb60`，雙複審通過、本機 384/384、review CI 三平台通過）。`main` CI run `52493277705` 三平台紅燈，根因是合併前父 commit `5578113` 尚無 `scripts/error-exits-baseline.json`，check 讀不到 parent baseline 而 fail-closed，非程式失敗；本次 STATUS 同步推送的父 commit 已含 baseline，待 CI 查證轉綠。
 - `review/installer` 前一個已推送 HEAD 為 `2775ba4`（父 `37ab458`）。CI run `52362024037`：`ubuntu-latest`、`windows-latest` 通過；`macos-latest` attempt 1 因 runner 容量 cancelled，attempt 2 通過，三平台全部通過。
 - 本輪修正內容：elevated 求助資源與事件獨立於模型回覆（SafetyGate 攔截、睡眠中、待處理安靜時段候選、模型未設定、模型回覆被攔截、模型失敗、正常回覆皆附一次本地固定低干擾資源並記一則事件；`crisis` 與 `none` 行為不變）、CHANGELOG 只描述變更內容、INSTALL 繁英內部章節連結修正與測試、`docs/wellbeing.md` 與 `SECURITY.md` 同步；本機驗證見下方。
 - 先前各輪修正內容見 `CHANGELOG.md`；舊 CI 與歷史驗證紀錄見下方。
