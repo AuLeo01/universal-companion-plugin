@@ -472,8 +472,8 @@ test('launcher check failures tell the user what happened without blaming Node.j
       name: 'status1',
       branch: 'failed',
       result: { status: 1, signal: null },
-      expected: /沒有通過.*紅色叉叉.*第一個失敗的測試名稱/,
-      forbidden: /請確認 Node\.js 可執行|找不到或無法執行 Node\.js/,
+      expected: /沒有通過.*✖.*測試失敗.*第一個失敗的測試名稱/,
+      forbidden: /請確認 Node\.js 可執行|找不到或無法執行 Node\.js|紅色叉叉/,
     },
   ];
   const runners = [

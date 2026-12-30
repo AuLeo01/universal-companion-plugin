@@ -612,7 +612,7 @@ export function runOfficialCheck(installationRoot, { spawn = spawnSync } = {}) {
   failForSpawnResult(result, {
     stage: '官方檢查',
     bufferLimitNote: '官方檢查最多保留約 20 MB 的輸出。',
-    statusMessage: '官方檢查沒有通過：請往上看紅色叉叉那幾行，記下第一個失敗的測試名稱；重新執行仍失敗就回報。',
+    statusMessage: '官方檢查沒有通過：請往上看標示 ✖ 的失敗那幾行；如果是測試失敗，記下第一個失敗的測試名稱，重新執行仍失敗就回報。',
   });
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const testCount = output.match(/ℹ tests\s+(\d+)/)?.[1] ?? '請看上方測試摘要';
@@ -628,7 +628,7 @@ export function runLocalCheck(root, { spawn = spawnSync } = {}) {
   });
   failForSpawnResult(result, {
     stage: '本機檢查',
-    statusMessage: '本機檢查沒有通過：請往上看紅色叉叉那幾行，記下第一個失敗的測試名稱；重新執行仍失敗就回報。未開始下載官方檔案。',
+    statusMessage: '本機檢查沒有通過：請往上看標示 ✖ 的失敗那幾行；如果是測試失敗，記下第一個失敗的測試名稱，重新執行仍失敗就回報。未開始下載官方檔案。',
   });
   console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
 }
