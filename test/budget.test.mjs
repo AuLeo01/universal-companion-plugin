@@ -386,7 +386,7 @@ test('token estimation, price lookup, and micro-dollar cost conversion', () => {
   assert.equal(priceForModel('openai', 'gpt-4o-mini').input, 0.15);
   assert.equal(priceForModel('anthropic', 'claude-3-5-haiku-latest').input, 0.8);
   assert.equal(priceForModel('gemini', 'gemini-1.5-pro-preview').output, 5);
-  assert.equal(priceForModel('openai', 'unknown-model').input, 1);
+  assert.equal(priceForModel('openai', 'unknown-model'), null);
   assert.equal(priceForModel('local', 'llama3.2'), null);
   assert.equal(costMicroUsd('openai', 'gpt-4o-mini', 1000000, 0), 150000);
   assert.equal(costMicroUsd('openai', 'gpt-4o-mini', 0, 1000000), 600000);

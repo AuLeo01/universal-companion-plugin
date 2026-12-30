@@ -89,7 +89,7 @@ API 的 `snapshot()` 會回傳 `settings.budget` 與頂層 `budget`（`usageSumm
 ### 估算與實際的差別
 
 - 估算 Token：中日韓字元、全形字元與韓文每個算 1 Token；其他非空白字元每 4 個算 1 Token（無條件進位）；空白忽略。
-- 估算金額：依 `MODEL_PRICES_USD_PER_MILLION` 的每百萬 Token 單價（輸入／輸出）換算成微美元並四捨五入；未知模型使用該供應商的 `default` 單價；本機模型為 0。
+- 估算金額：依 `MODEL_PRICES_USD_PER_MILLION` 的每百萬 Token 單價（輸入／輸出）換算成微美元並四捨五入；未知模型沒有通用單價、金額不估算（見 P1.5 段）；本機模型為 0。
 - 實際用量：從服務商回應的 `usage`／`usageMetadata` 讀取（OpenAI `input_tokens`／`prompt_tokens` 與 `output_tokens`／`completion_tokens`、Anthropic `input_tokens`／`output_tokens`、Gemini `usageMetadata.promptTokenCount`／`candidatesTokenCount`／`totalTokenCount`、本機 `usage.prompt_tokens`／`completion_tokens`）。服務商未回報時，該次以估算值計入，儀表板會標明尚未回報。
 - 實際總量採保守值：`totalTokens = max(回報的 total, input + output)`，不會重複加總；服務商只回報 total 時仍算實際用量，缺 input／output 時以 total 保守推導（只給 total 時視為 output）。超出 input+output 的 Token 以 output 單價計入成本估算，避免低估。
 - Anthropic 的 `cache_read_input_tokens` 與 `cache_creation_input_tokens` 會併入 inputTokens 一起計算實際總量與成本。
@@ -132,13 +132,10 @@ API 的 `snapshot()` 會回傳 `settings.budget` 與頂層 `budget`（`usageSumm
 | --- | --- | --- | --- |
 | `openai` | `gpt-4o-mini` | 0.15 | 0.6 |
 | `openai` | `gpt-4o` | 2.5 | 10 |
-| `openai` | `default` | 1 | 4 |
 | `anthropic` | `claude-3-5-haiku` | 0.8 | 4 |
 | `anthropic` | `claude-3-5-sonnet` | 3 | 15 |
-| `anthropic` | `default` | 3 | 15 |
 | `gemini` | `gemini-1.5-flash` | 0.075 | 0.3 |
 | `gemini` | `gemini-1.5-pro` | 1.25 | 5 |
-| `gemini` | `default` | 1.25 | 5 |
 
 設定畫面欄位（`src/local-host-ui.mjs`）：`budget-enabled`、`budget-daily-tokens`、`budget-monthly-tokens`、`budget-daily-usd`、`budget-monthly-usd`、`budget-disable-confirm`。宿主設定更新白名單與驗證在 `src/local-host.mjs` 的 `updateSettings`，帳本與評估純邏輯在 `src/host/budget.mjs`，模型用量擷取與輸出上限在 `src/models.mjs`。
 
@@ -239,7 +236,6 @@ The dashboard card is 「模型用量與預算煞車」 (`#usage-card`) on the l
 ### Estimates versus actual usage
 
 - Token estimate: each CJK character, fullwidth character, and Hangul character counts as 1 token; every 4 other non-whitespace characters count as 1 token (rounded up); whitespace is ignored.
-- Cost estimate: converted to micro-dollars and rounded using the per-million input/output prices in `MODEL_PRICES_USD_PER_MILLION`; unknown models use the provider's `default` price; local models cost 0.
 - Actual usage: read from provider response `usage`/`usageMetadata` (OpenAI `input_tokens`/`prompt_tokens` and `output_tokens`/`completion_tokens`, Anthropic `input_tokens`/`output_tokens`, Gemini `usageMetadata.promptTokenCount`/`candidatesTokenCount`/`totalTokenCount`, local `usage.prompt_tokens`/`completion_tokens`). When a provider reports none, that call counts at its estimate and the dashboard marks it as not reported.
 - Actual totals are conservative: `totalTokens = max(reported total, input + output)`, never double-counted; a total-only response still counts as actual usage, and missing input/output are derived conservatively (total only is treated as output). Tokens above input+output are priced at the output rate so cost is not underestimated.
 - Anthropic `cache_read_input_tokens` and `cache_creation_input_tokens` are included in inputTokens for both actual totals and cost.
@@ -282,13 +278,10 @@ All adjustable values live in constants in `src/host/budget.mjs`, and the settin
 | --- | --- | --- | --- |
 | `openai` | `gpt-4o-mini` | 0.15 | 0.6 |
 | `openai` | `gpt-4o` | 2.5 | 10 |
-| `openai` | `default` | 1 | 4 |
 | `anthropic` | `claude-3-5-haiku` | 0.8 | 4 |
 | `anthropic` | `claude-3-5-sonnet` | 3 | 15 |
-| `anthropic` | `default` | 3 | 15 |
 | `gemini` | `gemini-1.5-flash` | 0.075 | 0.3 |
 | `gemini` | `gemini-1.5-pro` | 1.25 | 5 |
-| `gemini` | `default` | 1.25 | 5 |
 
 Settings page field IDs (`src/local-host-ui.mjs`): `budget-enabled`, `budget-daily-tokens`, `budget-monthly-tokens`, `budget-daily-usd`, `budget-monthly-usd`, `budget-disable-confirm`. The host settings whitelist and validation live in `updateSettings` in `src/local-host.mjs`; ledger and evaluation logic live in `src/host/budget.mjs`; usage extraction and output limits live in `src/models.mjs`.
 
@@ -302,3 +295,10 @@ Settings page field IDs (`src/local-host-ui.mjs`): `budget-enabled`, `budget-dai
 - Ledgers are not shared across devices or state directories; multiple host processes on one state directory are unsupported.
 - Real providers and real billing are not tested here; every external call in tests is mocked.
 - `/api/life/tick` ignores `body.now` in production HTTP; `tickLife({ now })` is a test-only hook for life scheduling on a directly constructed host, disabled by `startLocalHost`, and budget/wake decisions always use the host clock.
+
+
+## P1.5 模型費率目錄與貨幣換算（第一階段）/ Model price catalog and currency conversion (phase 1)
+
+繁體中文：費率目錄在 `src/host/pricing.mjs`，版本化（price_id、生效期間、來源、狀態），精確匹配優先於前綴，未知模型沒有通用 default 價、不顯示 $0。顯示／預算貨幣可選 USD／TWD／SGD（ISO 4217 小數位：USD／SGD 2 位、TWD 0 位）。匯率第一階段只用手動輸入與版本化快照，不接外部匯率 API、不擴張允許主機白名單；交叉換算保留 `fx_rate_ids` 陣列（直連 1 筆、交叉 2 筆）。金額中間運算一律 BigInt，落盤為十進位字串；估算一律稱 estimated，不稱帳單或已扣款。只開 Token 上限時缺費率可聊、顯示「金額尚未估算」；啟用金額上限但缺費率／缺匯率時呼叫前暫停，白話說明並提供「改只開 Token 上限／手動填」一鍵退路。舊 dailyUsd／monthlyUsd 遷移為 USD 最小單位，舊成本標 legacy_estimate 不回算。成本緩衝預設 10%（1000 bps）可調可關；匯率逾 72 小時標 stale 套緩衝繼續。
+
+English: The versioned price catalog lives in `src/host/pricing.mjs`; exact matches beat prefixes and unknown models have no generic default price and never display $0. Display/budget currencies are USD/TWD/SGD with ISO 4217 exponents (USD/SGD 2, TWD 0). Phase 1 uses manual FX snapshots only, with no external FX API and no allowlist expansion; cross conversions keep an `fx_rate_ids` array (1 direct, 2 cross). Money math is BigInt throughout, persisted as decimal strings, and always labelled estimated, never a bill. Token-only budgets may chat without a price; money limits pause before the call with a plain-language message and one-click exits. Legacy USD limits migrate to USD minor units and old costs stay `legacy_estimate`.

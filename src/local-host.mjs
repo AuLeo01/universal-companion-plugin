@@ -59,6 +59,7 @@ import {
   defaultBudgetSettings, estimateTokens, evaluateBudget, normalizeBudgetSettings,
   normalizeUsageLedger, pruneUsageLedger, recordModelUsage, usageSummary, validateBudgetSettings,
 } from './host/budget.mjs';
+import { gateMoneyCall } from './host/pricing.mjs';
 import {
   DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY, buildDreamSummary,
   emotionLabel, isStickerExtension, nicknameReviewMessage, normalizeEmotionTag, normalizeNickname,
@@ -1905,6 +1906,17 @@ export class LocalCompanionHost {
       }
       return null;
     };
+    const probeGate = gateMoneyCall({
+      settings: this.state.settings.budget,
+      provider: this.companion.model.provider,
+      model: this.companion.model.model,
+    });
+    if (!probeGate.allowed) {
+      return {
+        woke: false, message: probeGate.message, noticeKind: 'info', notice: probeGate.message,
+        pricingGate: { reason: probeGate.reason, actions: probeGate.actions },
+      };
+    }
     this.state.sleep.lastProbeAt = at.toISOString();
     try {
       const probeProvider = this.companion.model.provider;
@@ -2387,6 +2399,18 @@ export class LocalCompanionHost {
         sleeping: true,
         noticeKind: 'info',
         notice: '模型預算已用完，角色去睡覺了，現在沒有回覆。',
+      });
+    }
+    const pricingGate = gateMoneyCall({
+      settings: this.state.settings.budget,
+      provider: this.companion.model?.provider ?? this.state.settings.provider,
+      model: this.companion.model?.model,
+    });
+    if (!pricingGate.allowed) {
+      return finish({
+        noticeKind: 'info',
+        notice: pricingGate.message,
+        pricingGate: { reason: pricingGate.reason, actions: pricingGate.actions },
       });
     }
     const reply = await this.#generateReply({

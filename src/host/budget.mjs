@@ -48,22 +48,19 @@ export const BUDGET_DISABLE_RISK_NOTICE = '關閉預算煞車後，模型用量�
 export const BUDGET_FREE_NOTE = '本機模型免費，不計入預算煞車。';
 
 // Prices are estimates in USD per million tokens. Actual billing always comes
-// from the provider; unknown cloud models fall back to the provider default.
+// from the provider; unknown cloud models have no price (missing_price), never a generic default.
 export const MODEL_PRICES_USD_PER_MILLION = Object.freeze({
   openai: Object.freeze({
     'gpt-4o-mini': Object.freeze({ input: 0.15, output: 0.6 }),
     'gpt-4o': Object.freeze({ input: 2.5, output: 10 }),
-    default: Object.freeze({ input: 1, output: 4 }),
   }),
   anthropic: Object.freeze({
     'claude-3-5-haiku': Object.freeze({ input: 0.8, output: 4 }),
     'claude-3-5-sonnet': Object.freeze({ input: 3, output: 15 }),
-    default: Object.freeze({ input: 3, output: 15 }),
   }),
   gemini: Object.freeze({
     'gemini-1.5-flash': Object.freeze({ input: 0.075, output: 0.3 }),
     'gemini-1.5-pro': Object.freeze({ input: 1.25, output: 5 }),
-    default: Object.freeze({ input: 1.25, output: 5 }),
   }),
 });
 
@@ -104,7 +101,7 @@ export function priceForModel(provider, model) {
     .filter((key) => key !== 'default' && typeof model === 'string' && model.startsWith(key))
     .sort((a, b) => b.length - a.length);
   if (prefixes.length > 0) return table[prefixes[0]];
-  return table.default;
+  return null; // P1.5: unknown models never fall into a generic default price
 }
 
 // microUsd is an integer number of millionths of a US dollar. Since prices
