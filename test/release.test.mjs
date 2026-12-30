@@ -16,7 +16,7 @@ import {
 } from '../scripts/package-release.mjs';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
-const version = '0.9.0';
+const version = '0.9.1';
 const rootName = `universal-companion-plugin-${version}`;
 const executablePaths = new Set(['START_HERE_MAC.command', 'START_HERE_LINUX.sh']);
 

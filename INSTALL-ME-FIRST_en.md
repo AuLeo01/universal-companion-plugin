@@ -62,20 +62,18 @@ Welcome in! Once installed, it should feel like raising a virtual daughter, not 
 
 ## Download the package from the Release page
 
-First go to this project's GitHub Release page ([v0.9.0](https://github.com/AuLeo01/universal-companion-plugin/releases/tag/v0.9.0), or the latest release page at `https://github.com/AuLeo01/universal-companion-plugin/releases/latest`) and download one of the archives for your computer:
+First go to this project's GitHub Release page ([v0.9.1](https://github.com/AuLeo01/universal-companion-plugin/releases/tag/v0.9.1), or the latest release page at `https://github.com/AuLeo01/universal-companion-plugin/releases/latest`) and download one of the archives for your computer:
 
-- **Windows:** download `universal-companion-plugin-0.9.0.zip`.
-- **macOS / Linux:** download `universal-companion-plugin-0.9.0.tar.gz` (this format preserves executable permissions, so double-clicking is easier).
-- Both archives contain the same complete project, ready to use after extracting, with no `.git`, credentials, or local state; after extracting you will see a `universal-companion-plugin-0.9.0` folder.
+- **Windows:** download `universal-companion-plugin-0.9.1.zip`.
+- **macOS / Linux:** download `universal-companion-plugin-0.9.1.tar.gz` (this format preserves executable permissions, so double-clicking is easier).
+- Both archives contain the same complete project, ready to use after extracting, with no `.git`, credentials, or local state; after extracting you will see a `universal-companion-plugin-0.9.1` folder.
 - Sizes and SHA-256 (the file's "fingerprint", used to confirm the download was not swapped):
-  - `universal-companion-plugin-0.9.0.zip`: 1497087 bytes, `2352ec254ad8e9ff66f3ca9961f7574f3645a4f8b650f4d809323b3f6424501c`
-  - `universal-companion-plugin-0.9.0.tar.gz`: 1448176 bytes, `12c0d3ff216549030830f990e1f0182dd608e86fc0d2aaf638dbf571a7ea69ed`
 - The archive includes `SHA256SUMS`; after extracting, run `sha256sum -c SHA256SUMS` in the folder (if macOS does not have `sha256sum`, use the built-in `shasum -a 256 -c SHA256SUMS`) to check every file's fingerprint at once (on Windows you can use PowerShell's `Get-FileHash` or skip this step for now).
 
 ### From download to start: six steps at a glance
 
 1. **Download the matching archive:** `.zip` on Windows, `.tar.gz` on macOS / Linux.
-2. **Extract it:** on Windows, right-click the `.zip` and choose "Extract All"; on macOS, double-click the `.tar.gz`; on Linux, extract it with your file manager. Then open the `universal-companion-plugin-0.9.0` folder.
+2. **Extract it:** on Windows, right-click the `.zip` and choose "Extract All"; on macOS, double-click the `.tar.gz`; on Linux, extract it with your file manager. Then open the `universal-companion-plugin-0.9.1` folder.
 3. **Double-click the launcher:** `START_HERE_WINDOWS.bat` on Windows; `START_HERE_MAC.command` on macOS; on Linux, right-click `START_HERE_LINUX.sh` and choose "Run as a Program". Step 1 has the platform details.
 4. **If the system shows a warning:** on Windows SmartScreen, click "More info" → "Run anyway"; on macOS Gatekeeper, right-click the file in Finder (or hold Control and click) → "Open" → "Open" again, or go to "System Settings" → "Privacy & Security" and click "Open Anyway". Only do this if you are sure the file came from this project's Release page; stop if your company or school policy does not allow it.
 5. **Wait for it to finish:** on most computers this takes about 5–10 minutes, and on slower computers it may take a dozen minutes or more (depending on your computer and connection). There is no fixed time limit, so let the text window keep running and leave it open; you do not need to type commands or run `npm install`.
@@ -83,7 +81,7 @@ First go to this project's GitHub Release page ([v0.9.0](https://github.com/AuLe
 
 ## Step 1: Double-click the start file
 
-If you downloaded and extracted the package from the Release page above, open the extracted `universal-companion-plugin-0.9.0` folder and pick the file for your operating system (if you received another installer package from the maintainer, do the same inside its extracted folder):
+If you downloaded and extracted the package from the Release page above, open the extracted `universal-companion-plugin-0.9.1` folder and pick the file for your operating system (if you received another installer package from the maintainer, do the same inside its extracted folder):
 
 - **Windows:** double-click `START_HERE_WINDOWS.bat`.
 - **macOS:** double-click `START_HERE_MAC.command`. If macOS **Gatekeeper** (the built-in guard that checks new programs) says it does not recognize the file the first time, that is a normal warning: in Finder (the macOS file manager), hold Control and click the file (or right-click it), choose "Open," then choose "Open" again on the system confirmation screen.

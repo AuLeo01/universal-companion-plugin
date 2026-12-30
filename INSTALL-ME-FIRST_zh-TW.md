@@ -60,20 +60,18 @@
 
 ## 從 Release 頁面下載安裝包
 
-先到本專案的 GitHub Release 頁面（[v0.9.0](https://github.com/AuLeo01/universal-companion-plugin/releases/tag/v0.9.0)，或最新版本頁 `https://github.com/AuLeo01/universal-companion-plugin/releases/latest`），依照你的電腦下載其中一個壓縮包：
+先到本專案的 GitHub Release 頁面（[v0.9.1](https://github.com/AuLeo01/universal-companion-plugin/releases/tag/v0.9.1)，或最新版本頁 `https://github.com/AuLeo01/universal-companion-plugin/releases/latest`），依照你的電腦下載其中一個壓縮包：
 
-- **Windows：**下載 `universal-companion-plugin-0.9.0.zip`。
-- **macOS／Linux：**下載 `universal-companion-plugin-0.9.0.tar.gz`（這個格式保留執行權限，雙擊比較方便）。
-- 兩個壓縮包的內容一樣，都是解壓後就能用的完整專案，不會夾帶 `.git`、任何憑據或你的本機狀態；解壓後會看到一個 `universal-companion-plugin-0.9.0` 資料夾。
+- **Windows：**下載 `universal-companion-plugin-0.9.1.zip`。
+- **macOS／Linux：**下載 `universal-companion-plugin-0.9.1.tar.gz`（這個格式保留執行權限，雙擊比較方便）。
+- 兩個壓縮包的內容一樣，都是解壓後就能用的完整專案，不會夾帶 `.git`、任何憑據或你的本機狀態；解壓後會看到一個 `universal-companion-plugin-0.9.1` 資料夾。
 - 檔案大小與 SHA-256（檔案的「指紋」，用來確認下載到的檔案沒有被換過）：
-  - `universal-companion-plugin-0.9.0.zip`：1497087 bytes，`2352ec254ad8e9ff66f3ca9961f7574f3645a4f8b650f4d809323b3f6424501c`
-  - `universal-companion-plugin-0.9.0.tar.gz`：1448176 bytes，`12c0d3ff216549030830f990e1f0182dd608e86fc0d2aaf638dbf571a7ea69ed`
 - 壓縮包裡附有 `SHA256SUMS`。解壓後在資料夾內執行 `sha256sum -c SHA256SUMS`（macOS 若沒有 `sha256sum`，可用內建的 `shasum -a 256 -c SHA256SUMS`），就能一次核對所有檔案的指紋（Windows 可用 PowerShell 的 `Get-FileHash`，或先略過這一步）。
 
 ### 從下載到開始：六步看完
 
 1. **下載對應的壓縮包：**Windows 選 `.zip`，macOS／Linux 選 `.tar.gz`。
-2. **解壓縮：**Windows 對 `.zip` 按右鍵選「解壓縮全部」；macOS 雙擊 `.tar.gz`；Linux 用檔案管理器解壓縮。解壓後打開 `universal-companion-plugin-0.9.0` 資料夾。
+2. **解壓縮：**Windows 對 `.zip` 按右鍵選「解壓縮全部」；macOS 雙擊 `.tar.gz`；Linux 用檔案管理器解壓縮。解壓後打開 `universal-companion-plugin-0.9.1` 資料夾。
 3. **雙擊啟動檔：**Windows 雙擊 `START_HERE_WINDOWS.bat`；macOS 雙擊 `START_HERE_MAC.command`；Linux 對 `START_HERE_LINUX.sh` 按右鍵選「以程式執行」。各平台差異見第 1 步。
 4. **如果系統跳出警告：**Windows SmartScreen 按「更多資訊」→「仍要執行」；macOS Gatekeeper 在 Finder 對檔案按右鍵（或按住 Control 再按一下）→「打開」→再按「打開」，或到「系統設定」→「隱私權與安全性」按「仍要打開」。只有你確認檔案來自本專案 Release 頁面才按；公司或學校電腦原則不允許時請停在這裡。
 5. **等它跑完：**一般電腦大約 5–10 分鐘，較慢的電腦可能要十幾分鐘或更久（依電腦速度與網路而定）；沒有固定時間上限，請讓文字視窗繼續跑、不要關閉，不用自己打指令，也不用 `npm install`。
@@ -81,7 +79,7 @@
 
 ## 第 1 步：雙擊啟動檔
 
-如果你已經照上面從 Release 頁面下載並解壓，打開解壓後的 `universal-companion-plugin-0.9.0` 資料夾，依你的作業系統選擇（若你拿到的是維護者提供的其他安裝套件，也是在解壓後的資料夾裡做同樣的事）：
+如果你已經照上面從 Release 頁面下載並解壓，打開解壓後的 `universal-companion-plugin-0.9.1` 資料夾，依你的作業系統選擇（若你拿到的是維護者提供的其他安裝套件，也是在解壓後的資料夾裡做同樣的事）：
 
 - **Windows：**雙擊 `START_HERE_WINDOWS.bat`。
 - **macOS：**雙擊 `START_HERE_MAC.command`。若 macOS 的守門員 **Gatekeeper** 第一次說這個檔案不認識，這是正常提醒：在 Finder（macOS 的檔案管理器）對檔案按住 Control 再按一下（或按右鍵），選「打開」，再於系統確認畫面選「打開」。
