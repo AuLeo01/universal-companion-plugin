@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -201,7 +201,7 @@ test('unpacked release archives pass integrity, secret scan, and optional sha256
   }
 });
 
-test('release notes are bilingual, include archive hashes and required disclosures, and match versions', async () => {
+test('release notes are bilingual, include archive hashes and required facts, and match versions', async () => {
   const sandbox = await mkdtemp(join(tmpdir(), 'ucp-release-notes-'));
   try {
     const result = buildReleasePackages({ root: projectRoot, outputDir: join(sandbox, 'out') });
@@ -215,19 +215,25 @@ test('release notes are bilingual, include archive hashes and required disclosur
     assert.ok(englishIndex > chineseIndex, 'English section should follow the Traditional Chinese section');
 
     const zhRequired = [
-      '### 這是什麼', '### 下載哪個檔', '### 三平台雙擊步驟', 'Node.js 22.13+',
-      '### 主要功能', '### ⚠️ 風險提醒', '### 已知限制', '### 授權',
-      'MIT', 'CC BY 4.0', '真實憑據未實測', 'Gatekeeper', 'SmartScreen',
-      'X 發文成本', 'YouTube quota units', '平台寫入預設開啟', '憑據只存在你自己的電腦',
-      'START_HERE_WINDOWS.bat', 'START_HERE_MAC.command', 'START_HERE_LINUX.sh',
+      '朵兒', '下載', 'START_HERE_WINDOWS.bat', 'START_HERE_MAC.command', 'START_HERE_LINUX.sh',
+      'Node.js 22.13', 'SmartScreen', 'Gatekeeper', '主要功能', '127.0.0.1',
+      '200,000', '4,000,000', '80%', '100%', '我餓到無法動了，去睡覺囉',
+      '平台寫入預設開啟', '一鍵關閉', '金鑰只留在你自己的電腦', '.env',
+      '不保存原句', '窗台日記', '草稿副本', '平台既有', '真實憑據尚未實測', 'mock',
+      'Windows／macOS', '真機', 'X 發文成本', 'YouTube quota units',
+      'MIT', 'CC BY 4.0', 'assets/host-character-8bit.webp', 'SHA-256', 'SHA256SUMS', '指紋',
     ];
     for (const text of zhRequired) assert.ok(notes.includes(text), `release notes missing Chinese fact: ${text}`);
 
     const enRequired = [
-      '### What is this', '### Which file to download', '### Double-click steps for the three platforms',
-      '### Node.js 22.13+ requirement', '### Main features', '### ⚠️ Risk notice',
-      '### Known limitations', '### License', 'Real credentials have not been tested',
-      'Gatekeeper', 'SmartScreen', 'X posting costs', 'YouTube quota units',
+      'Duoer', 'download', 'START_HERE_WINDOWS.bat', 'START_HERE_MAC.command', 'START_HERE_LINUX.sh',
+      'Node.js 22.13', 'SmartScreen', 'Gatekeeper', '127.0.0.1',
+      '200,000', '4,000,000', '80%', '100%', '我餓到無法動了，去睡覺囉',
+      'Platform writing is on by default', 'one-click off', 'Credentials stay on your own computer', '.env',
+      'crisis event record', 'original wording', 'windowsill diary', 'draft copies', 'platform records',
+      'Real credentials have not been tested', 'mocks', 'Windows/macOS', 'real hardware',
+      'X posting costs', 'YouTube quota units', 'MIT', 'CC BY 4.0',
+      'assets/host-character-8bit.webp', 'SHA-256', 'SHA256SUMS', 'fingerprint',
     ];
     for (const text of enRequired) assert.ok(notes.includes(text), `release notes missing English fact: ${text}`);
 
@@ -241,6 +247,7 @@ test('release notes are bilingual, include archive hashes and required disclosur
     assert.equal(result.tarSha256, sha256(await readFile(result.tarPath)));
     assert.equal(sha256(await readFile(result.zipPath)), result.zipSha256);
 
+    assert.doesNotMatch(notes, /不存原句|原句不落地|原句不寫入|no original text stored/i);
     assert.doesNotMatch(notes, /雙代理|複核|review\/installer|待推送|尚未推送|未推送|CI\s*run|local commit|not pushed|unpushed/i);
 
     const packageJson = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'));
@@ -254,6 +261,68 @@ test('release notes are bilingual, include archive hashes and required disclosur
     assert.ok(readme.includes(`${rootName}.zip`));
     assert.ok(readme.includes(`${rootName}.tar.gz`));
     assert.ok(notes.includes(version));
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('release archives exclude release directories at any depth, including manifest entries', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ucp-release-exclude-'));
+  try {
+    const project = join(sandbox, 'project');
+    await copyProject(project);
+    await mkdir(join(project, 'release'), { recursive: true });
+    await writeFile(join(project, 'release', 'local.txt'), 'top-level release marker\n', 'utf8');
+    await mkdir(join(project, 'nested', 'release', 'deeper'), { recursive: true });
+    await writeFile(join(project, 'nested', 'release', 'deeper', 'note.txt'), 'nested release marker\n', 'utf8');
+    const manifestPath = join(project, 'SHA256SUMS');
+    const originalManifest = await readFile(manifestPath, 'utf8');
+    const skippedPath = 'nested/release/from-manifest.txt';
+    await writeFile(manifestPath, `${originalManifest}${'a'.repeat(64)}  ${skippedPath}\n`, 'utf8');
+
+    const manifestPaths = parseManifest(project).map((entry) => entry.path);
+    assert.equal(manifestPaths.includes(skippedPath), false, 'manifest entries under release/ should be skipped');
+    const result = buildReleasePackages({ root: project, outputDir: join(sandbox, 'out') });
+    assert.equal(result.entries.some((path) => /(?:^|\/)release(?:\/|$)/.test(path)), false);
+    const zipEntries = readZipEntries(await readFile(result.zipPath));
+    const tarEntries = readTarGzEntries(await readFile(result.tarPath));
+    for (const [label, entries] of [['zip', zipEntries], ['tar.gz', tarEntries]]) {
+      for (const name of entries.keys()) {
+        const path = name.slice(result.rootName.length + 1);
+        assert.equal(/(?:^|\/)release(?:\/|$)/.test(path), false, `${label} includes release path: ${name}`);
+      }
+      assert.equal(entries.has(`${result.rootName}/release/local.txt`), false);
+      assert.equal(entries.has(`${result.rootName}/nested/release/deeper/note.txt`), false);
+      assert.equal(entries.has(`${result.rootName}/${skippedPath}`), false);
+    }
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('release packaging stops on symbolic links and does not create output', {
+  skip: process.platform === 'win32' ? 'symbolic links may require elevated privileges on Windows' : false,
+}, async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ucp-release-symlink-'));
+  try {
+    const project = join(sandbox, 'project');
+    await copyProject(project);
+    const outside = join(sandbox, 'outside.txt');
+    await writeFile(outside, 'symlink target must not be packaged\n', 'utf8');
+    await symlink(outside, join(project, 'docs', 'outside-link.txt'));
+    const outputDir = join(sandbox, 'out');
+    assert.throws(
+      () => buildReleasePackages({ root: project, outputDir }),
+      (error) => {
+        assert.match(error.message, /symbolic link/i);
+        assert.ok(error.message.includes('docs/outside-link.txt'));
+        assert.equal(error.relativePath, 'docs/outside-link.txt');
+        return true;
+      },
+    );
+    assert.equal(existsSync(outputDir), false, 'failed packaging should not create output');
+    assert.equal(existsSync(join(outputDir, `${rootName}.zip`)), false);
+    assert.equal(existsSync(join(outputDir, `${rootName}.tar.gz`)), false);
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }

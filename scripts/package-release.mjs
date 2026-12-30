@@ -4,7 +4,7 @@
 // so the same command works on Windows, macOS, and Linux.
 import { createHash } from 'node:crypto';
 import {
-  mkdirSync, readFileSync, writeFileSync,
+  lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,12 +15,56 @@ const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const BINARY_PATTERN = /\.(?:webp|png|jpe?g|gif|ico|mp4)$/i;
 const EXECUTABLE_PATHS = new Set(['START_HERE_MAC.command', 'START_HERE_LINUX.sh']);
 const FORBIDDEN_SEGMENTS = new Set(['.git', 'node_modules', 'coverage', '.ucp-local-state']);
+const EXCLUDED_SCAN_DIRS = new Set(['.git', 'node_modules', 'coverage', '.ucp-local-state', 'release']);
 const FIXED_ZIP_TIME = 0;
 const FIXED_ZIP_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 const FIXED_TAR_MTIME = 1767225600; // 2026-01-01T00:00:00Z
 
 function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+function isReleasePath(relativePath) {
+  return relativePath.split('/').some((part) => part.toLowerCase() === 'release');
+}
+
+function packagingError(message, relativePath) {
+  const failure = new Error(relativePath ? `${message}: ${relativePath}` : message);
+  if (relativePath) failure.relativePath = relativePath;
+  return failure;
+}
+
+function scanForSymlinks(directory, relativeDir = '') {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (EXCLUDED_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
+    const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+    const absolutePath = join(directory, entry.name);
+    const stats = lstatSync(absolutePath);
+    if (stats.isSymbolicLink()) {
+      throw packagingError('release packaging stopped: symbolic link is not allowed', relativePath);
+    }
+    if (stats.isDirectory()) {
+      scanForSymlinks(absolutePath, relativePath);
+    } else if (!stats.isFile()) {
+      throw packagingError('release packaging stopped: unsupported file type', relativePath);
+    }
+  }
+}
+
+function assertNoSymlinkPath(root, relativePath) {
+  let current = root;
+  for (const part of relativePath.split('/')) {
+    current = join(current, part);
+    let stats;
+    try {
+      stats = lstatSync(current);
+    } catch {
+      throw packagingError('SHA256SUMS file is missing', relativePath);
+    }
+    if (stats.isSymbolicLink()) {
+      throw packagingError('release packaging stopped: symbolic link is not allowed', relativePath);
+    }
+  }
 }
 
 function isForbiddenPath(relativePath) {
@@ -48,6 +92,7 @@ function normalizeText(relativePath, bytes) {
 }
 
 export function parseManifest(root) {
+  assertNoSymlinkPath(root, 'SHA256SUMS');
   const manifestPath = join(root, 'SHA256SUMS');
   let manifest;
   try {
@@ -62,6 +107,7 @@ export function parseManifest(root) {
     const match = /^([a-f0-9]{64})  (.+)$/.exec(line);
     if (!match) throw new Error('SHA256SUMS has a malformed line');
     const [, hash, relativePath] = match;
+    if (isReleasePath(relativePath)) continue;
     if (isForbiddenPath(relativePath)) throw new Error(`SHA256SUMS lists a forbidden path: ${relativePath}`);
     if (seen.has(relativePath)) throw new Error(`SHA256SUMS lists a duplicate path: ${relativePath}`);
     seen.add(relativePath);
@@ -81,18 +127,20 @@ function readPackageVersion(root) {
 }
 
 export function collectPackageFiles(root) {
+  scanForSymlinks(root);
   const entries = parseManifest(root);
   const files = [];
   for (const entry of entries) {
+    assertNoSymlinkPath(root, entry.path);
     let raw;
     try {
       raw = readFileSync(join(root, ...entry.path.split('/')));
     } catch {
-      throw new Error(`SHA256SUMS file is missing: ${entry.path}`);
+      throw packagingError('SHA256SUMS file is missing', entry.path);
     }
     const data = normalizeText(entry.path, raw);
     if (sha256Hex(data) !== entry.hash) {
-      throw new Error(`file does not match SHA256SUMS: ${entry.path}`);
+      throw packagingError('file does not match SHA256SUMS', entry.path);
     }
     files.push({
       path: entry.path,
@@ -299,101 +347,145 @@ export function renderReleaseNotes({
 
 ## 繁體中文
 
-### 這是什麼
-一個會自己過日子的 AI 陪伴角色：安全邊界在背景運作，平常就是陪伴、撒嬌、聊天與分享，所有設定、記憶與聊天都留在你自己的電腦上。
+### 歡迎，這是給想養一位陪伴角色的你
+這是一個會自己過日子的 AI 陪伴角色：她叫朵兒，平常會聊天、撒嬌、分享生活，也會有自己的作息、心情、日記和窗台小足跡。設定、記憶和聊天都留在你自己的電腦裡，安全邊界在背景安靜運作。
 
-### 下載哪個檔
-從本專案 GitHub Release 頁面下載：
-- **Windows：**\`${zipName}\`
-- **macOS／Linux：**\`${tarName}\`（保留執行權限，雙擊較方便）
-- 兩個壓縮包內容相同，都是可直接雙擊的完整專案，不含 \`.git\`、任何憑據或本機狀態；解壓縮後會看到一個 \`universal-companion-plugin-${version}\` 資料夾。
-- 檔案大小與 SHA-256：
+### 先下載哪個檔案？
+到本專案的 GitHub Release 頁面，依照你的電腦選一個：
+- **Windows：**下載 \`${zipName}\`
+- **macOS／Linux：**下載 \`${tarName}\`（保留執行權限，雙擊比較方便）
+- 兩個壓縮包內容一樣，都是解壓後就能用的完整專案，不會夾帶 \`.git\`、任何憑據或你的本機狀態。解壓後會看到一個 \`universal-companion-plugin-${version}\` 資料夾。
+- 檔案大小與 SHA-256（可以把 SHA-256 想成檔案的「指紋」，用來確認下載到的檔案沒有被換過）：
   - \`${zipName}\`：${zipSize} bytes，\`${zipSha256}\`
   - \`${tarName}\`：${tarSize} bytes，\`${tarSha256}\`
-- 壓縮包內附 \`SHA256SUMS\`；解壓後可在資料夾內執行 \`sha256sum -c SHA256SUMS\` 核對所有檔案（Windows 可用 PowerShell 的 \`Get-FileHash\` 或略過這一步）。
+- 壓縮包裡附有 \`SHA256SUMS\`。解壓後在資料夾內執行 \`sha256sum -c SHA256SUMS\`，就能一次核對所有檔案的指紋（Windows 可用 PowerShell 的 \`Get-FileHash\`，或先略過這一步）。
 
-### 三平台雙擊步驟
-- **Windows：**解壓縮 zip，打開 \`universal-companion-plugin-${version}\` 資料夾，雙擊 \`START_HERE_WINDOWS.bat\`。若出現 SmartScreen 藍色畫面，按「更多資訊」→「仍要執行」（只有你確認檔案來自本專案 Release 頁面才按；公司或學校原則封鎖時請停止）。
-- **macOS：**解壓縮 tar.gz，打開資料夾，雙擊 \`START_HERE_MAC.command\`。第一次若 Gatekeeper 說無法打開，在 Finder 對檔案按右鍵（或按住 Control 再按一下）→「打開」→再按「打開」；或在「系統設定」→「隱私權與安全性」按「仍要打開」。只有你確認檔案來自本專案 Release 頁面才這樣做。
-- **Linux：**解壓縮 tar.gz，在檔案管理器對 \`START_HERE_LINUX.sh\` 按右鍵選「以程式執行」；若沒有這個選項，先到檔案內容的「權限」勾選「允許以程式執行」，再雙擊一次。
-- 啟動後照畫面問答走即可；金鑰與人設都可以先略過，之後再填。
+### 第一次見面：三個平台怎麼開始
+- **Windows：**解壓縮 zip，打開 \`universal-companion-plugin-${version}\` 資料夾，雙擊 \`START_HERE_WINDOWS.bat\`。如果跳出藍色的 SmartScreen 警告（Windows 對較新、較少人下載的程式常會先提醒），按「更多資訊」→「仍要執行」。只有你確認檔案來自本專案 Release 頁面才按；如果公司或學校電腦原則不允許，請停在這裡。
+- **macOS：**解壓縮 tar.gz，打開資料夾，雙擊 \`START_HERE_MAC.command\`。第一次若 Gatekeeper（macOS 的安全檢查）說無法打開，請在 Finder 對檔案按右鍵（或按住 Control 再按一下）→「打開」→再按「打開」；也可以到「系統設定」→「隱私權與安全性」按「仍要打開」。只有你確認檔案來自本專案 Release 頁面才這樣做。
+- **Linux：**解壓縮 tar.gz，在檔案管理器對 \`START_HERE_LINUX.sh\` 按右鍵選「以程式執行」；如果沒有這個選項，先到檔案內容的「權限」勾選「允許以程式執行」，再雙擊一次。
+- 啟動後照畫面問答走就好，不需要 GitHub 帳號，也不需要自己打指令。
 
-### Node.js 22.13+ 需求
-本程式需要 Node.js 22.13.0 或更新版本。啟動器會自動檢查；如果電腦沒有或版本太舊，會開啟 Node.js 官方下載頁（https://nodejs.org/en/download），照畫面安裝後回到啟動器視窗按 Enter，就會自動重新檢查。安裝時不需要 GitHub 帳號，也不需要自己打指令。
+### 第一次打開會填什麼？
+- 畫面會問你要用哪一種模型、要不要填平台金鑰、要不要設定人設與安靜時段。這些都可以先略過，之後在設定頁慢慢補。
+- 本程式需要 Node.js 22.13.0 或更新版本。Node.js 是一個免費的執行程式，安裝它不會收費，也不需要 GitHub 帳號。啟動器會自動檢查；如果電腦沒有或版本太舊，會幫你打開 Node.js 官方下載頁（https://nodejs.org/en/download），照畫面安裝後回到啟動器視窗按 Enter，就會重新檢查。
+- 想先免費試試，可以選本機模型；想用更會聊的雲端模型，再填入自己的金鑰即可。
+
+### 費用怎麼控制？
+- 雲端模型可能依用量收費，本機模型免費、不計入預算。程式內建「預算煞車」：預設每天 200,000 Token、每月 4,000,000 Token（Token 是模型計算文字用量的單位，約可想成一小段字詞；額度可在設定頁調整）。
+- 用到每日或每月上限的 80% 時，朵兒會自動進入精簡模式：少帶一點上下文、回覆短一些、暫停主動聯繫與平台抓取，但聊天照常。
+- 用到 100% 時會進入睡眠：停止呼叫模型、不發文，也不會假裝還在陪你，固定只會說「我餓到無法動了，去睡覺囉」。醒來後會報平安。
+- 用量儀表板會用白話顯示今日與本月用量、預算比例、各模型用了多少，並把「估計」和「實際回報」分開列；沒有實際回報時會直接標示。
+- 程式不附任何付費、儲值或充值連結；需要付費的服務都由你自己在原服務商設定。X（Twitter）預設關閉，要自己設定每日預算才會啟用；Meta 個人帳號目前不支援。
+
+### 安全與隱私：鑰匙和資料放在哪裡？
+- **平台寫入預設開啟**：第一次啟動與設定頁都會明說，預設會把平台貼文、回覆與留言先存成「待你確認的草稿」，你按了才會送出；回覆與留言預設還要再過一層人工審核。設定頁有一鍵關閉，關閉後重新開啟程式仍然有效。沒有填平台金鑰就不會讀寫平台。
+- 所有平台貼文、回覆與留言送出前都會先過本機安全檢查（SafetyGate），避免把不該送出的內容或金鑰帶出去。
+- **金鑰只留在你自己的電腦**：API 金鑰與 token 只寫入本機 \`.env\` 或設定檔，不會上傳到任何伺服器。金鑰就像密碼，請不要外流或截圖分享；程式送出前會檢查文字有沒有夾帶金鑰，發生錯誤時也只顯示白話說明，不會顯示平台或模型的原始錯誤。
+- 心理危機支援在本機用固定規則判斷，不呼叫模型，也不把訊息送給第三方；危機事件紀錄只保存分級與時間，不保存原句。不過，你輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡，這些位置不在危機事件紀錄的保證範圍內。
+- 另外有 AI 身分提醒、可設定的安靜時段，以及統一的錯誤出口（不顯示原始錯誤）。
 
 ### 主要功能
-- 本地宿主（本機網頁）設定與聊天：只綁 \`127.0.0.1\`，支援本機免費模型或雲端模型免費額度。
+- 本機網頁：只綁定 \`127.0.0.1\`（只有你自己的電腦連得到），用瀏覽器就能設定與聊天。
 - 生活閉環：作息、心情、日記、窗台足跡、主動分享與記憶召回。
-- 平台互動：透過 YouTube、X、Meta 官方 API 讀取、發文、回覆與按讚；平台寫入預設 \`pending\` 草稿，回覆與留言預設二級審核，送出前先過 SafetyGate。
-- 預算煞車與用量儀表板：預設每日 200,000 Token、每月 4,000,000 Token；80% 精簡、100% 睡眠，估計與實際分開顯示；本機模型免費不計入。
-- 安全與隱私：心理危機本地支援（不呼叫模型、不存原句）、AI 身分提醒、可設定安靜時段、統一白話錯誤出口（不顯示原始錯誤）、憑據只存本機 \`.env\`。
+- 平台互動：透過 YouTube、X、Meta 的官方 API 讀取、發文、回覆與按讚，送出前先過安全檢查。
+- 預算煞車與用量儀表板：80% 精簡、100% 睡眠，估計與實際分開顯示，本機模型免費不計入。
 - 表達豐富化：記憶衰減／釘選／匯出、隨筆與做夢摘要、稱呼約定、本機貼圖、多實例人設。
-- 角色形象與動態：朵兒形象圖 \`assets/host-character-8bit.webp\` 與待機動畫（減少動態效果時顯示靜態圖）。
+- 角色形象與動態：朵兒形象圖在 \`assets/host-character-8bit.webp\`，並有待機動畫；開啟「減少動態效果」時會顯示靜態圖。
 
-### ⚠️ 風險提醒
-- **平台寫入預設開啟**，預設模式是 \`pending\`：草稿會先等你確認才發出；首次啟動與設定頁都會明說，並提供一鍵關閉，關閉後重開仍有效。沒有填平台憑據就不會讀寫；X 預設關閉且要設定每日預算才會啟用；Meta 個人帳號不支援。
-- **憑據只存在你自己的電腦**：API 金鑰與 token 只寫入本機 \`.env\` 或設定檔，不會上傳到任何伺服器。金鑰像密碼，不要外流或截圖分享；程式發文前會檢查有沒有夾帶金鑰，錯誤畫面也不會顯示平台或模型的原始錯誤。
-- 雲端模型與平台 API 可能產生費用：雲端模型受預算煞車控管，X 發文需自設每日預算；本機模型免費。程式不附任何付費或充值連結。
+### 先說清楚：目前的已知限制
+- **真實憑據尚未實測**：平台連線自檢、API 讀取與發文、OAuth 授權與 refresh、Meta 權限與 App Review、真實模型連線與服務商回報的用量，目前都用模擬（mock）驗證，還沒有用真實憑據跑過。
+- **Windows／macOS 雙擊與簽章尚未真機驗證**：原生雙擊、SmartScreen、Gatekeeper、PowerShell 簽章提示與檔案總管互動，目前只有模擬測試與文字示意，尚未在真機上驗證。
+- **費用數字是估計**：X 發文成本與 YouTube quota units 是依公開價目與 quota 表估算，不是實際帳單；發文的「實際」費用目前仍是本機帳本估算，實際扣款以服務商為準。
+- 心理危機規則是本機固定規則，無法涵蓋所有隱喻、反諷或婉轉說法；靜態安全掃描不是完整的 JavaScript 解譯器，可能漏掉等價寫法，或對安全程式碼保守誤報；圖片網址檢查只會正規化初始網址並做盡力而為的 DNS 檢查；Linux 自動解壓需要 \`curl\`、\`sha256sum\` 與 \`tar\`。
+- 平台寫入關閉後，已存在的平台端內容不會被自動刪除；刪除與修改仍以各平台為準。
 
-### 已知限制
-- **真實憑據未實測**：平台連線自檢、API 讀取與發文、OAuth 授權與 refresh、Meta 權限與 App Review、真實模型連線與服務商實際 usage 全部以模擬（mock）驗證，尚未用真實憑據實測。
-- **Windows／macOS 雙擊與簽章未真機驗證**：原生雙擊、SmartScreen、Gatekeeper、PowerShell 簽章提示與檔案總管互動目前只有模擬測試與文字示意，尚未在真機驗證。
-- **費用數字是估計**：X 發文成本與 YouTube quota units 依公開價目與 quota 表估算，不是實際帳單；發文「實際」費用目前是本機帳本估算，實際扣款仍以服務商為準。
-- 心理危機規則是本地固定規則，無法覆蓋所有隱喻、反諷或婉轉表達；靜態安全掃描不是完整 JavaScript 解譯器，可能漏報等價寫法或保守誤報；圖片網址檢查只對初始網址做 canonical 化與 DNS 最佳努力檢查；Linux 自動解壓需要 \`curl\`、\`sha256sum\` 與 \`tar\`。
+### 遇到問題怎麼辦？
+- 先看啟動器視窗的訊息；它會用白話告訴你下一步，不會顯示原始錯誤。
+- 如果 Node.js 版本太舊，照啟動器打開的官方下載頁安裝新版本，再回視窗按 Enter。
+- 如果防毒或系統提示擋住啟動檔，只有在你確認檔案來自本專案 Release 頁面時才選擇繼續；不確定就先停下，不要關閉防毒。
+- 詳細設定與行為可以看解壓後的 \`README.md\` 與 \`docs/\` 資料夾；需要技術細節時再讀即可。
 
 ### 授權
 - 程式碼：MIT，見 \`LICENSE\`。
-- 2235 文明憲章文本：CC BY 4.0，見 \`NOTICE.md\`；憲章公開可見，但目前不規範這個插件、不授予授權。
+- 2235 文明憲章文本：CC BY 4.0，見 \`NOTICE.md\`；憲章公開可見，但目前不規範這個插件、也不授予任何授權。
+
+### 給開發者看的附錄
+- 壓縮包以 \`SHA256SUMS\` 列出的檔案為準，內含 \`SHA256SUMS\` 本身，不含 \`.git\`、憑據、本機狀態或 \`release/\` 產物；所有檔案以固定時間戳打包，重跑會得到相同雜湊。
+- 執行環境為 Node.js 22.13.0 以上、零第三方依賴；安全檢查、預算煞車、錯誤分類與危機規則都在本機執行。
+- 平台上傳與模型呼叫在自動化測試中使用 mock；實際服務商回報的用量與計費仍以服務商為準。
 
 ---
 
 ## English
 
-### What is this
-An AI companion that lives its own day: safety boundaries run in the background, while everyday life is companionship, playfulness, chat, and sharing — with all settings, memories, and conversations kept on your own computer.
+### Welcome — this is for you if you want to raise a companion
+This is an AI companion who lives her own day: her name is Duoer (朵兒), and she chats, acts playful, shares everyday life, and keeps her own schedule, moods, diary, and little footprints on the windowsill. Settings, memories, and conversations stay on your own computer, while safety boundaries run quietly in the background.
 
-### Which file to download
-Download from this project's GitHub Release page:
-- **Windows:** \`${zipName}\`
-- **macOS / Linux:** \`${tarName}\` (preserves executable permissions for easier double-clicking)
-- Both archives contain the same complete project, ready to double-click, with no \`.git\`, credentials, or local state; after extracting you will see a \`universal-companion-plugin-${version}\` folder.
-- Sizes and SHA-256:
+### Which file should I download?
+Go to this project's GitHub Release page and choose the file for your computer:
+- **Windows:** download \`${zipName}\`
+- **macOS / Linux:** download \`${tarName}\` (preserves executable permissions for easier double-clicking)
+- Both archives contain the same complete project, ready to use after extracting, with no \`.git\`, credentials, or local state; after extracting you will see a \`universal-companion-plugin-${version}\` folder.
+- Sizes and SHA-256 (think of SHA-256 as the file's fingerprint, used to confirm the download was not swapped):
   - \`${zipName}\`: ${zipSize} bytes, \`${zipSha256}\`
   - \`${tarName}\`: ${tarSize} bytes, \`${tarSha256}\`
-- The archive includes \`SHA256SUMS\`; after extracting, run \`sha256sum -c SHA256SUMS\` in the folder to verify every file (on Windows you can use PowerShell's \`Get-FileHash\` or skip this check).
+- The archive includes \`SHA256SUMS\`; after extracting, run \`sha256sum -c SHA256SUMS\` in the folder to check every file's fingerprint at once (on Windows you can use PowerShell's \`Get-FileHash\` or skip this step for now).
 
-### Double-click steps for the three platforms
-- **Windows:** extract the zip, open the \`universal-companion-plugin-${version}\` folder, and double-click \`START_HERE_WINDOWS.bat\`. If the blue SmartScreen screen appears, click "More info" → "Run anyway" (only if you are sure the file came from this project's Release page; stop if your company or school policy blocks it).
-- **macOS:** extract the tar.gz, open the folder, and double-click \`START_HERE_MAC.command\`. If Gatekeeper says it cannot be opened the first time, right-click the file in Finder (or hold Control and click) → "Open" → "Open" again; or go to "System Settings" → "Privacy & Security" and click "Open Anyway". Only do this if you are sure the file came from this project's Release page.
+### First meeting: how to start on each platform
+- **Windows:** extract the zip, open the \`universal-companion-plugin-${version}\` folder, and double-click \`START_HERE_WINDOWS.bat\`. If the blue SmartScreen warning appears (Windows often shows this first for newer programs fewer people have downloaded), click "More info" → "Run anyway". Only do this if you are sure the file came from this project's Release page; stop if your company or school policy does not allow it.
+- **macOS:** extract the tar.gz, open the folder, and double-click \`START_HERE_MAC.command\`. If Gatekeeper (macOS's built-in security check) says it cannot be opened the first time, right-click the file in Finder (or hold Control and click) → "Open" → "Open" again; or go to "System Settings" → "Privacy & Security" and click "Open Anyway". Only do this if you are sure the file came from this project's Release page.
 - **Linux:** extract the tar.gz and right-click \`START_HERE_LINUX.sh\` in your file manager, choosing "Run as a Program"; if that option is missing, open the file's Properties, tick "Allow executing file as program" under Permissions, and double-click again.
-- Follow the on-screen questions after launch; keys and persona can both be skipped and filled in later.
+- Follow the on-screen questions after launch; no GitHub account or command-line work is required.
 
-### Node.js 22.13+ requirement
-This program needs Node.js 22.13.0 or newer. The launcher checks automatically; if Node.js is missing or too old, it opens the official Node.js download page (https://nodejs.org/en/download). After installing, return to the launcher window and press Enter to re-check automatically. No GitHub account or command-line work is required.
+### What will it ask on first launch?
+- It will ask which kind of model to use, whether to enter platform keys, and whether to set a persona and quiet hours. You can skip all of these and fill them in later on the settings page.
+- This program needs Node.js 22.13.0 or newer. Node.js is a free program that runs the app; installing it costs nothing and needs no GitHub account. The launcher checks automatically; if Node.js is missing or too old, it opens the official Node.js download page (https://nodejs.org/en/download). After installing, return to the launcher window and press Enter to check again.
+- To try things for free first, choose a local model; if you want a more conversational cloud model, enter your own key later.
+
+### How do I control costs?
+- Cloud models may charge based on usage; local models are free and excluded from the budget. The built-in budget brake defaults to 200,000 tokens/day and 4,000,000 tokens/month (a token is the unit models use to count text usage, roughly a small chunk of words or characters; you can adjust the limits in settings).
+- At 80% of the daily or monthly limit, Duoer enters compact mode: less context, shorter replies, and no proactive outreach or platform fetching, while chat continues normally.
+- At 100%, she goes to sleep: model calls stop, nothing is posted, and she does not pretend to be awake; her fixed line is 「我餓到無法動了，去睡覺囉」 ("I'm too hungry to move — going to sleep"). After recovering, she wakes up and lets you know she is back.
+- The usage dashboard shows today's and this month's usage, budget ratio, and usage by model in plain language, with estimates and actual reports listed separately; when there is no actual report yet, it says so directly.
+- The program includes no paid, top-up, or recharge links; paid services are set up by you with each provider. X (Twitter) is off by default and only enables after you set a daily budget; personal Meta accounts are not supported.
+
+### Safety and privacy: where are keys and data?
+- **Platform writing is on by default**: first run and the settings page both say so plainly. By default, platform posts, replies, and comments become drafts waiting for your confirmation and are sent only after you approve; replies and comments also have a second review layer by default. The settings page has a one-click off switch that persists across restarts. With no platform keys, nothing is read from or written to platforms.
+- Every platform post, reply, and comment passes a local safety check (SafetyGate) before sending, so content or keys that should not leave stay in.
+- **Credentials stay on your own computer**: API keys and tokens are written only to your local \`.env\` or settings file and are never uploaded to any server. Treat keys like passwords — do not share them or post screenshots; outgoing text is checked for leaked keys, and error screens show only plain-language explanations, never raw platform or model errors.
+- Psychological crisis support uses fixed local rules, does not call a model, and does not send messages to third parties; the crisis event record stores only the level and time, not the original wording. However, the words you typed may still remain in the windowsill diary, draft copies, or existing platform records; those locations are outside the crisis event record's guarantee.
+- There is also an AI identity reminder, configurable quiet hours, and one unified plain-language error exit (never raw errors).
 
 ### Main features
-- Local host (local web page) for settings and chat: bound only to \`127.0.0.1\`, supporting a free local model or a cloud model's free allowance.
+- Local web page: bound only to \`127.0.0.1\` (reachable only from your own computer), so you can use settings and chat in a browser.
 - Daily life loop: schedule, moods, diary, windowsill footprints, proactive sharing, and memory recall.
-- Platform interaction: read, post, reply, and like through the official YouTube, X, and Meta APIs; platform writes default to \`pending\` drafts, replies and comments default to second-level review, and every send passes SafetyGate first.
-- Budget brake and usage dashboard: defaults of 200,000 tokens/day and 4,000,000 tokens/month; 80% enters compact mode and 100% sleeps, with estimates and actual usage shown separately; local models are free and excluded.
-- Safety and privacy: local crisis support (no model call, no original text stored), AI identity reminder, configurable quiet hours, one plain-language error exit (never raw errors), and credentials stored only in the local \`.env\`.
+- Platform interaction: read, post, reply, and like through the official YouTube, X, and Meta APIs, with a safety check before every send.
+- Budget brake and usage dashboard: 80% compact mode, 100% sleep, estimates and actual usage shown separately, and local models free and excluded.
 - Expression enrichment: memory decay/pinning/export, notes and dream summaries, nickname agreement, local stickers, and multiple persona profiles.
-- Character art and motion: Duoer's character image \`assets/host-character-8bit.webp\` and idle animation (shows the still image with reduced motion).
+- Character art and motion: Duoer's character image at \`assets/host-character-8bit.webp\` and an idle animation; with reduced motion enabled, the still image is shown.
 
-### ⚠️ Risk notice
-- **Platform writing is on by default** in \`pending\` mode: drafts wait for your confirmation before sending; first run and the settings page both say so plainly and provide a one-click off switch that persists across restarts. With no platform credentials, nothing is read or written; X is off by default and only enables with a daily budget you set; personal Meta accounts are not supported.
-- **Credentials stay on your own computer**: API keys and tokens are written only to your local \`.env\` or settings file and are never uploaded to any server. Treat keys like passwords — do not share them or post screenshots; outgoing text is checked for leaked keys, and error screens never show raw platform or model errors.
-- Cloud models and platform APIs can cost money: cloud models are governed by the budget brake, X posting requires a daily budget you set, and local models are free. The program includes no paid or top-up links.
-
-### Known limitations
+### Honest note: known limitations for now
 - **Real credentials have not been tested**: platform connection self-checks, API reads and posts, OAuth authorization and refresh, Meta permissions and App Review, real model connections, and provider-reported usage are all verified with mocks, not with real credentials.
 - **Windows/macOS double-click and signing have not been verified on real hardware**: native double-click, SmartScreen, Gatekeeper, PowerShell signature prompts, and file-manager interaction are covered only by simulated tests and text illustrations.
-- **Cost figures are estimates**: X posting costs and YouTube quota units are estimates based on public price and quota tables, not actual bills; the "actual" posting cost is currently a local-ledger estimate, and the provider's bill is authoritative.
+- **Cost figures are estimates**: X posting costs and YouTube quota units are estimates based on public price and quota tables, not actual bills; the "actual" posting cost is still a local-ledger estimate, and the provider's bill is authoritative.
 - Local crisis rules are fixed rules and cannot cover every metaphor, irony, or indirect wording; static security scanning is not a full JavaScript interpreter and may miss equivalent forms or report safe code conservatively; image URL checks canonicalize only the initial URL and perform a best-effort DNS check; Linux automatic extraction needs \`curl\`, \`sha256sum\`, and \`tar\`.
+- Turning platform writing off does not automatically delete content already on the platform; deletion and edits remain governed by each platform.
+
+### If something goes wrong
+- Check the launcher window first; it explains the next step in plain language and never shows raw errors.
+- If Node.js is too old, install the newer version from the official download page the launcher opens, then return to the window and press Enter.
+- If antivirus or the system blocks the launcher, continue only if you are sure the file came from this project's Release page; if unsure, stop and do not disable antivirus.
+- For detailed settings and behavior, read \`README.md\` and the \`docs/\` folder after extracting; there is no need to read them until you want the technical details.
 
 ### License
 - Code: MIT, see \`LICENSE\`.
 - 2235 Civilization Charter text: CC BY 4.0, see \`NOTICE.md\`; the charter is publicly visible, but it does not currently govern this plugin or grant any authorization.
+
+### Developer appendix
+- The archive is based on the files listed in \`SHA256SUMS\` and includes \`SHA256SUMS\` itself; it excludes \`.git\`, credentials, local state, and \`release/\` output. All files use fixed timestamps, so rebuilding produces the same hashes.
+- Runtime: Node.js 22.13.0 or newer with zero third-party dependencies; safety checks, the budget brake, error categories, and crisis rules all run locally.
+- Platform uploads and model calls use mocks in automated tests; actual provider-reported usage and billing remain authoritative with the provider.
 `;
 }
 
@@ -469,8 +561,13 @@ const invokedDirectly = process.argv[1]
 if (invokedDirectly) {
   try {
     main();
-  } catch {
-    console.log('release packaging could not finish; check the local files and SHA256SUMS, then try again.');
+  } catch (caught) {
+    const stoppedAt = caught && typeof caught === 'object' && typeof caught.relativePath === 'string'
+      ? caught.relativePath
+      : '';
+    console.log(stoppedAt
+      ? `release packaging stopped at ${stoppedAt}; symbolic links and unsupported files are not allowed.`
+      : 'release packaging could not finish; check the local files and SHA256SUMS, then try again.');
     process.exitCode = 1;
   }
 }
