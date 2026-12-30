@@ -13,10 +13,11 @@
     "check": "node scripts/check.mjs",
     "local-host": "node scripts/local-host.mjs",
     "local-host:check": "node scripts/local-host.mjs --check",
+    "package:release": "node scripts/package-release.mjs",
     "secret-scan": "node scripts/secret-scan.mjs",
     "setup:check": "node scripts/first-run.mjs",
     "test": "node scripts/check.mjs"
   },
   "type": "module",
-  "version": "0.2.0"
+  "version": "0.9.0"
 }

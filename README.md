@@ -12,9 +12,9 @@
 
 ### 快速開始
 
-1. 看[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)，下載對應系統的啟動檔。
-2. 雙擊啟動，照問答走（金鑰與人設都可以之後再填）。
-3. 安裝完成會開啟本機網頁，選模型，就能開始聊天。
+1. 到 [GitHub Release 頁面](https://github.com/AuLeo01/universal-companion-plugin/releases/latest) 下載安裝包：Windows 選 `universal-companion-plugin-0.9.0.zip`，macOS／Linux 選 `universal-companion-plugin-0.9.0.tar.gz`。解壓縮後打開資料夾，雙擊對應的啟動檔（Windows：`START_HERE_WINDOWS.bat`；macOS：`START_HERE_MAC.command`；Linux：`START_HERE_LINUX.sh`）。詳細步驟與 SmartScreen／Gatekeeper 提示見[新手安裝指南](INSTALL-ME-FIRST_zh-TW.md)。
+2. 想用 Git 的話，也可以 clone 這個專案再雙擊資料夾裡的啟動檔：`git clone https://github.com/AuLeo01/universal-companion-plugin.git`。
+3. 雙擊啟動後照問答走（金鑰與人設都可以之後再填）；安裝完成會開啟本機網頁，選模型，就能開始聊天。
 
 不用 GitHub 經驗、不用打指令。缺 Node.js（跑這個程式需要的工具）
 時，啟動器會帶你去官方下載並自動重檢。模型可以選自己電腦跑的
@@ -105,12 +105,9 @@ cookie logins, no scraping.
 
 ### Quick start
 
-1. Open the [beginner guide](INSTALL-ME-FIRST_en.md) (English;
-   [Traditional Chinese](INSTALL-ME-FIRST_zh-TW.md) also available) and download the launcher for your system.
-2. Double-click it and follow the questions (keys and persona can
-   wait until later).
-3. When install finishes, a local web page opens. Pick a model and
-   start chatting.
+1. Download an archive from the [GitHub Release page](https://github.com/AuLeo01/universal-companion-plugin/releases/latest): `universal-companion-plugin-0.9.0.zip` for Windows, or `universal-companion-plugin-0.9.0.tar.gz` for macOS / Linux. Extract it, open the folder, and double-click the launcher for your system (Windows: `START_HERE_WINDOWS.bat`; macOS: `START_HERE_MAC.command`; Linux: `START_HERE_LINUX.sh`). Step-by-step instructions and SmartScreen / Gatekeeper notes are in the [beginner guide](INSTALL-ME-FIRST_en.md) (English; [Traditional Chinese](INSTALL-ME-FIRST_zh-TW.md) also available).
+2. If you use Git, you can also clone the project and double-click the launcher inside: `git clone https://github.com/AuLeo01/universal-companion-plugin.git`.
+3. Follow the questions after launch (keys and persona can wait until later). When install finishes, a local web page opens. Pick a model and start chatting.
 
 No GitHub experience, no terminal commands. If Node.js (the runtime
 this needs) is missing or old, the launcher opens the official

@@ -12,3 +12,4 @@ state.json
 quota.json
 quota.lock
 *.corrupt-*
+release/
