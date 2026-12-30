@@ -224,7 +224,7 @@ test('release notes are bilingual, include archive hashes and required facts, an
       'MIT', 'CC BY 4.0', 'assets/host-character-8bit.webp', 'SHA-256', 'SHA256SUMS', '指紋',
       '大約', '分鐘', '成功時', '瀏覽器', 'Ctrl+C', '關閉啟動器視窗', '鑰匙',
       'INSTALL-ME-FIRST', '以本頁',
-      '3 分鐘', '安裝或檢查未完成', '大致相同', '簽章', '抓不到',
+      '沒有固定時間上限', '較慢的電腦', '大致相同', '簽章', '抓不到',
     ];
     for (const text of zhRequired) assert.ok(notes.includes(text), `release notes missing Chinese fact: ${text}`);
 
@@ -239,7 +239,7 @@ test('release notes are bilingual, include archive hashes and required facts, an
       'assets/host-character-8bit.webp', 'SHA-256', 'SHA256SUMS', 'fingerprint',
       'about', 'minutes', 'succeeds', 'browser', 'Ctrl+C', 'launcher window', 'keys',
       'INSTALL-ME-FIRST', 'this page',
-      '3 minutes', 'did not finish', 'mostly the same', 'signature', 'none is detected',
+      'no fixed time limit', 'slower computers', 'mostly the same', 'signature', 'none is detected',
     ];
     for (const text of enRequired) assert.ok(notes.includes(text), `release notes missing English fact: ${text}`);
     assert.match(notes, /(?:自己電腦[^。]{0,40}鑰匙|鑰匙[^。]{0,40}自己電腦)/);

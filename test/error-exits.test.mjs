@@ -460,17 +460,20 @@ test('B4 round 3 baseline snippet changes, digest recomputation, and base compar
     '  console.error(error);',
   );
   assert.notEqual(changedFirstRun, originalFirstRun);
+  const firstRunErrorLine = originalFirstRun.split('\n')
+    .findIndex((line) => line.includes('安裝或檢查未完成：${safeText}')) + 1;
+  assert.ok(firstRunErrorLine > 0, 'first-run error line should exist');
   writeFileSync(firstRun, changedFirstRun);
   const changed = runCheck(dir);
   assert.equal(changed.status, 1, `${changed.stdout}\n${changed.stderr}`);
-  assert.match(`${changed.stdout}\n${changed.stderr}`, /baseline snippet changed: scripts\/first-run\.mjs:961 \[naked-console-error\]/);
+  assert.match(`${changed.stdout}\n${changed.stderr}`, new RegExp(`baseline snippet changed: scripts/first-run\\.mjs:${firstRunErrorLine} \\[naked-console-error\\]`));
   writeFileSync(firstRun, originalFirstRun.replace(
     "  console.error(`\\n安裝或檢查未完成：${safeText}`);",
     "  console.error('secret:' + token);",
   ));
   const changedAgain = runCheck(dir);
   assert.equal(changedAgain.status, 1, `${changedAgain.stdout}\n${changedAgain.stderr}`);
-  assert.match(`${changedAgain.stdout}\n${changedAgain.stderr}`, /baseline snippet changed: scripts\/first-run\.mjs:961 \[naked-console-error\]/);
+  assert.match(`${changedAgain.stdout}\n${changedAgain.stderr}`, new RegExp(`baseline snippet changed: scripts/first-run\\.mjs:${firstRunErrorLine} \\[naked-console-error\\]`));
   writeFileSync(firstRun, originalFirstRun);
 
   const baselineFile = join(dir, 'scripts', 'error-exits-baseline.json');
@@ -659,7 +662,7 @@ test('B4 round 4 baseline rejects duplicate approved fingerprints and unapproved
     maxEntries: originalBaseline.maxEntries,
     entries: sortBaselineEntries([
       ...originalBaseline.entries.filter((entry) => !(entry.file === 'scripts/first-run.mjs'
-        && entry.line === 962 && entry.rule === 'naked-console-error')),
+        && entry.rule === 'naked-console-error' && entry.snippet.includes('請記下上方第一個錯誤'))),
       {
         file: 'scripts/local-host.mjs', line: duplicateLine, rule: 'naked-console-error',
         snippet: "console.error('本地宿主無法啟動：請確認 Node.js 可執行後再試。');",
@@ -683,7 +686,7 @@ test('B4 round 4 baseline rejects duplicate approved fingerprints and unapproved
     maxEntries: originalBaseline.maxEntries,
     entries: sortBaselineEntries([
       ...originalBaseline.entries.filter((entry) => !(entry.file === 'scripts/first-run.mjs'
-        && entry.line === 962 && entry.rule === 'naked-console-error')),
+        && entry.rule === 'naked-console-error' && entry.snippet.includes('請記下上方第一個錯誤'))),
       {
         file: 'scripts/local-host.mjs', line: unapprovedLine, rule: 'naked-console-error',
         snippet: "console.error('unapproved probe');",

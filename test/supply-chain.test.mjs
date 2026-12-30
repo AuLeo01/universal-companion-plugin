@@ -364,6 +364,64 @@ test('first-run on an installed folder verifies integrity and opens the demo hos
   }
 });
 
+test('launcher local and official checks have no fixed wall-clock timeout and still fail closed', async () => {
+  const { runLocalCheck, runOfficialCheck } = await import('../scripts/first-run.mjs');
+  const localCalls = [];
+  runLocalCheck('/tmp/ucp-local-root', {
+    spawn: (command, args, options) => {
+      localCalls.push({ command, args, options });
+      return { status: 0 };
+    },
+  });
+  assert.equal(localCalls.length, 1);
+  assert.equal(localCalls[0].command, process.execPath);
+  assert.deepEqual(localCalls[0].args, ['scripts/check.mjs']);
+  assert.equal(localCalls[0].options.cwd, '/tmp/ucp-local-root');
+  assert.equal(localCalls[0].options.stdio, 'inherit');
+  assert.equal(Object.hasOwn(localCalls[0].options, 'timeout'), false);
+  assert.equal(localCalls[0].options.timeout, undefined);
+
+  const officialCalls = [];
+  const originalWrite = process.stdout.write;
+  let testCount;
+  try {
+    process.stdout.write = () => true;
+    testCount = runOfficialCheck('/tmp/ucp-official-root', {
+      spawn: (command, args, options) => {
+        officialCalls.push({ command, args, options });
+        return { status: 0, stdout: 'ℹ tests 475\n', stderr: '' };
+      },
+    });
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  assert.equal(testCount, '475');
+  assert.equal(officialCalls.length, 1);
+  assert.equal(officialCalls[0].command, process.execPath);
+  assert.deepEqual(officialCalls[0].args, ['scripts/check.mjs']);
+  assert.equal(officialCalls[0].options.cwd, '/tmp/ucp-official-root');
+  assert.equal(officialCalls[0].options.encoding, 'utf8');
+  assert.equal(Object.hasOwn(officialCalls[0].options, 'timeout'), false);
+  assert.equal(officialCalls[0].options.timeout, undefined);
+
+  assert.throws(
+    () => runLocalCheck('/tmp/ucp-local-root', { spawn: () => ({ error: new Error('ENOENT') }) }),
+    /無法啟動安裝套件自我檢查/,
+  );
+  assert.throws(
+    () => runLocalCheck('/tmp/ucp-local-root', { spawn: () => ({ status: 1 }) }),
+    /安裝套件本機完整性或回歸測試未通過/,
+  );
+  assert.throws(
+    () => runOfficialCheck('/tmp/ucp-official-root', { spawn: () => ({ error: new Error('ENOENT') }) }),
+    /無法執行官方檢查/,
+  );
+  assert.throws(
+    () => runOfficialCheck('/tmp/ucp-official-root', { spawn: () => ({ status: 1 }) }),
+    /官方檢查未通過（結束狀態 1）/,
+  );
+});
+
 test('an unlisted test file is rejected before the test runner executes it', async () => {
   const sandbox = await mkdtemp(join(tmpdir(), 'universal-companion-integrity-'));
   const copy = join(sandbox, 'project');

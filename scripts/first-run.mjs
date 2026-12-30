@@ -118,7 +118,19 @@ function assertSafeRelativePath(path) {
   }
 }
 
-async function fetchResponse(url, { json = false, fetchImpl = fetch } = {}) {
+async function fetchResponse(url, { json = false, fetchImpl = fetch, timeoutBody = true } = {}) {
+  // Metadata requests keep the full timeout; raw file downloads only guard
+  // connection and response headers so a slow but progressing body is not cut.
+  let clearResponseTimer = null;
+  let signal;
+  if (timeoutBody) {
+    signal = AbortSignal.timeout(45_000);
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    signal = controller.signal;
+    clearResponseTimer = () => clearTimeout(timer);
+  }
   let response;
   try {
     response = await fetchImpl(url, {
@@ -126,11 +138,13 @@ async function fetchResponse(url, { json = false, fetchImpl = fetch } = {}) {
         ? { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': userAgent }
         : { 'User-Agent': userAgent },
       redirect: 'follow',
-      signal: AbortSignal.timeout(45_000),
+      signal,
     });
   } catch {
+    clearResponseTimer?.();
     fail('連線官方下載來源失敗：請檢查網路後再試。');
   }
+  clearResponseTimer?.();
   const requested = new URL(url);
   const finalUrl = new URL(response.url);
   if (finalUrl.origin !== requested.origin) fail('官方來源導向非預期網域，已停止下載。');
@@ -397,7 +411,7 @@ function rawFileUrl(rawRoot, commitSha, path) {
 }
 
 async function downloadEntry(entry, commitSha, installationRoot, { fetchImpl, rawRoot }) {
-  const response = await fetchResponse(rawFileUrl(rawRoot, commitSha, entry.path), { fetchImpl });
+  const response = await fetchResponse(rawFileUrl(rawRoot, commitSha, entry.path), { fetchImpl, timeoutBody: false });
   const bytes = await readBoundedResponse(response, entry.size, entry.path);
   if (bytes.length !== entry.size) fail(`官方檔案大小與 Git tree 不符：${entry.path}`);
   const actualSha = gitBlobSha(bytes);
@@ -451,7 +465,7 @@ export function documentsPath({
       const result = spawnSync(
         'powershell.exe',
         ['-NoLogo', '-NoProfile', '-Command', "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath('MyDocuments')))"],
-        { encoding: 'utf8', timeout: 15_000, windowsHide: true },
+        { encoding: 'utf8', windowsHide: true },
       );
       return result.status === 0 ? Buffer.from(result.stdout.trim(), 'base64').toString('utf8') : '';
     });
@@ -557,15 +571,14 @@ export function testEnvironment() {
   return env;
 }
 
-function runOfficialCheck(installationRoot) {
+export function runOfficialCheck(installationRoot, { spawn = spawnSync } = {}) {
   console.log('\n正在執行剛從官方來源取得的 node scripts/check.mjs（Node.js 語法檢查與自動測試）。');
   console.log('測試使用模擬資料，不會使用你的 API 金鑰或發送平台貼文。\n');
-  const result = spawnSync(process.execPath, ['scripts/check.mjs'], {
+  const result = spawn(process.execPath, ['scripts/check.mjs'], {
     cwd: installationRoot,
     encoding: 'utf8',
     env: testEnvironment(),
     maxBuffer: 20 * 1024 * 1024,
-    timeout: 180_000,
     windowsHide: true,
   });
   if (result.stdout) process.stdout.write(result.stdout);
@@ -575,6 +588,18 @@ function runOfficialCheck(installationRoot) {
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const testCount = output.match(/ℹ tests\s+(\d+)/)?.[1] ?? '請看上方測試摘要';
   return testCount;
+}
+export function runLocalCheck(root, { spawn = spawnSync } = {}) {
+  console.log('\n第 1 步：先檢查你開啟的安裝套件本機完整性與安全回歸測試。');
+  const result = spawn(process.execPath, ['scripts/check.mjs'], {
+    cwd: root,
+    stdio: 'inherit',
+    env: testEnvironment(),
+    windowsHide: true,
+  });
+  if (result.error) fail('無法啟動安裝套件自我檢查：請確認 Node.js 可執行後再試。');
+  if (result.status !== 0) fail('安裝套件本機完整性或回歸測試未通過；未開始下載官方檔案。');
+  console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
 }
 function runLocalHost(cwd, { smoke = false } = {}) {
   printWriteDisclosure();
@@ -862,7 +887,6 @@ export async function main({
       cwd: root,
       stdio: 'inherit',
       env: testEnvironment(),
-      timeout: 60_000,
       windowsHide: true,
     });
     if (integrity.error) fail('無法執行本機完整性檢查：請確認 Node.js 可執行後再試。');
@@ -874,17 +898,7 @@ export async function main({
     return;
   }
 
-  console.log('\n第 1 步：先檢查你開啟的安裝套件本機完整性與安全回歸測試。');
-  const localCheck = spawnSync(process.execPath, ['scripts/check.mjs'], {
-    cwd: root,
-    stdio: 'inherit',
-    env: testEnvironment(),
-    timeout: 180_000,
-    windowsHide: true,
-  });
-  if (localCheck.error) fail('無法啟動安裝套件自我檢查：請確認 Node.js 可執行後再試。');
-  if (localCheck.status !== 0) fail('安裝套件本機完整性或回歸測試未通過；未開始下載官方檔案。');
-  console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
+  runLocalCheck(root);
 
   const snapshot = await resolveOfficialSnapshot({ fetchImpl, apiRoot, root });
   console.log(`官方來源分支：${snapshot.sourceBranch}（Git tree 與這個安裝包完全相同）。`);
