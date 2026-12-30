@@ -1,4 +1,8 @@
 # Changelog
+
+## Unreleased
+
+CI tag push 修法：tag 事件沒有 `github.event.before`（新 ref 為全零），CI 改以被標記提交的父提交（`HEAD^`）作為 baseline parent，分支 push 照舊，baseline 比對維持 fail-closed。測試 478/478。
 ## 0.9.1 — 文件同步版
 
 安裝指南繁英同步 Release 下載流程；危機敘述改準確範圍；狀態文件同步。需要 Git 的基線比對與 fresh-clone 測試在沒有 Git 的電腦上改為略過並說明原因，不再讓本機自我檢查誤判失敗。不改程式行為。
