@@ -21,11 +21,9 @@ jobs:
     timeout-minutes: 15
     env:
       GITHUB_EVENT_NAME: ${{ github.event_name }}
-      GITHUB_EVENT_BEFORE: ${{ github.event.before }}
       GITHUB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      # SHAs cross-checked against public tag mappings on 2026-12-30.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -34,5 +32,13 @@ jobs:
         with:
           node-version: 22.13.0
           package-manager-cache: false
+      - name: Set baseline parent
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "GITHUB_EVENT_BEFORE=$(git rev-parse HEAD^)" >> "$GITHUB_ENV"
+          else
+            echo "GITHUB_EVENT_BEFORE=${{ github.event.before }}" >> "$GITHUB_ENV"
+          fi
       - run: npm test
       - run: npm run check
