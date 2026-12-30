@@ -854,7 +854,7 @@ function renderPricingActions(gate) {
   }
 }
 const $ = (id) => document.getElementById(id);
-{ const v = $('duoer-video'); if (v && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) { const played = v.play(); if (played && played.catch) played.catch(() => {}); } }
+{ const v = $('duoer-video'); if (v && v.play && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) { const played = v.play(); if (played && played.catch) played.catch(() => {}); } }
 let settingsSynced = false;
 let savedBudgetEnabled = true;
 let busy = false;
