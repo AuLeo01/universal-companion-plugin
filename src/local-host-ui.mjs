@@ -92,6 +92,9 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
   details.guide { margin-top: 6px; font-size: .85rem; color: var(--muted); }
   details.guide summary { cursor: pointer; color: var(--accent); }
   .draft { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-top: 8px; }
+  .duoer { display: flex; gap: 14px; align-items: center; }
+  .duoer video { width: 180px; max-width: 45vw; aspect-ratio: 1; object-fit: cover; border-radius: 14px; border: 1px solid var(--line); background: var(--bg); }
+  @media (max-width: 560px) { .duoer { flex-direction: column; align-items: flex-start; } .duoer video { width: 220px; max-width: 80vw; } }
 </style>
 </head>
 <body>
@@ -103,6 +106,10 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
     </div>
     <span id="status-pill" class="pill">載入中…</span>
   </header>
+  <section class="card duoer" aria-label="朵兒">
+    <video id="duoer-video" src="/assets/host-character-idle.mp4" poster="/assets/host-character-8bit.webp" muted loop playsinline preload="metadata" aria-label="朵兒坐在視窗邊微笑揮手、晃著小腳"></video>
+    <div><h2>朵兒</h2><p class="hint">她坐在小視窗邊陪你。動畫只在本機載入；系統開啟減少動態效果時會自動停播，改顯示靜態形象圖。</p></div>
+  </section>
   <section id="identity-banner" class="card hidden" role="status">
     <p id="identity-banner-text">提醒：目前對話對象為 AI 程式，並非真人。</p>
     <div class="row spaced">
@@ -847,6 +854,7 @@ function renderPricingActions(gate) {
   }
 }
 const $ = (id) => document.getElementById(id);
+{ const v = $('duoer-video'); if (v && v.play && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) { const played = v.play(); if (played && played.catch) played.catch(() => {}); } }
 let settingsSynced = false;
 let savedBudgetEnabled = true;
 let busy = false;
