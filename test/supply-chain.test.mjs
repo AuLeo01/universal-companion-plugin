@@ -60,6 +60,12 @@ test('CI check steps receive GitHub event variables for parent baseline comparis
   const jobEnvMatch = workflow.match(/^ {4}env:\n((?: {6}[^\n]*\n)+)/m);
   const jobEnv = jobEnvMatch?.[1] || '';
   const jobHasAll = requiredKeys.every((key) => new RegExp(`^ {6}${key}:`, 'm').test(jobEnv));
+  // Tag pushes have no event.before; CI sets GITHUB_EVENT_BEFORE via a
+  // preceding step writing to $GITHUB_ENV (HEAD^ for tags). Accept that
+  // when the other keys are in job env.
+  const beforeViaGithubEnv = /GITHUB_EVENT_BEFORE=.*>> "\$GITHUB_ENV"/.test(workflow)
+    && requiredKeys.filter((k) => k !== 'GITHUB_EVENT_BEFORE')
+      .every((key) => new RegExp(`^ {6}${key}:`, 'm').test(jobEnv));
   const steps = workflow.split(/^ {6}- /m).slice(1);
   const checkSteps = steps.filter((step) => /^\s*run:\s*npm (?:test|run check)\b/m.test(step));
   assert.ok(checkSteps.length >= 2, 'expected both npm test and npm run check steps');
@@ -67,7 +73,7 @@ test('CI check steps receive GitHub event variables for parent baseline comparis
     const stepEnvMatch = step.match(/^ {8}env:\n((?: {10}[^\n]*\n)+)/m);
     const stepEnv = stepEnvMatch?.[1] || '';
     const stepHasAll = requiredKeys.every((key) => new RegExp(`^ {10}${key}:`, 'm').test(stepEnv));
-    assert.ok(jobHasAll || stepHasAll, `CI check step is missing GitHub event env: ${step.split('\n')[0]}`);
+    assert.ok(jobHasAll || stepHasAll || beforeViaGithubEnv, `CI check step is missing GitHub event env: ${step.split('\n')[0]}`);
   }
 });
 
