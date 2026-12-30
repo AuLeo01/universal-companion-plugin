@@ -197,7 +197,7 @@ The downloaded official program goes into a new folder in your Documents folder 
 
 After creating the folder, the installer checks whether the destination is inside OneDrive or iCloud sync range. If it is, a warning is shown on screen (your `.env` keys and state files could be synced to the cloud). The installer only warns — it does not change your path or delete files for you. If the current account has no permission to write to the Documents folder, the installer stops and says in plain language, in effect, "no permission to write here… please use a folder the current account can write to, or open the installer with an account that has permission," instead of throwing only a system error code at you.
 
-If a check fails, the installer does not go on to the key or persona questions. Look up at the lines marked ✖; if it was a test failure, note the name of the first failed test, and report it if it still fails after rerunning (you can also include your Node.js version and operating system).
+If the installer stops, first read the plain-language message in the launcher window and follow it; if it says a check did not pass, look up at the lines marked ✖, and if it was a test failure, note the name of the first failed test, and report it if it still fails after rerunning (you can also include your Node.js version and operating system). When a check does not pass, the installer does not go on to the key or persona questions.
 
 ## Step 3: Key questions (you can skip them all)
 
