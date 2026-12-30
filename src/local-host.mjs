@@ -4340,7 +4340,7 @@ export async function startLocalHost(options = {}) {
     res.setHeader('cache-control', 'no-store');
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('content-security-policy',
-      `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
+      `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
     try {
       const remote = req.socket.remoteAddress ?? '';
       if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
@@ -4361,6 +4361,29 @@ export async function startLocalHost(options = {}) {
         });
         res.end(html);
         return;
+      }
+      const assetRoutes = {
+        '/assets/host-character-idle.mp4': ['host-character-idle.mp4', 'video/mp4'],
+        '/assets/host-character-8bit.webp': ['host-character-8bit.webp', 'image/webp'],
+      };
+      if (req.method === 'GET' && Object.hasOwn(assetRoutes, url.pathname)) {
+        const [fileName, contentType] = assetRoutes[url.pathname];
+        const assetPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', fileName);
+        let content;
+        try { content = readFileSync(assetPath); } catch { res.writeHead(404); res.end(); return; }
+        const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+        if (range && (range[1] !== '' || range[2] !== '')) {
+          let start = range[1] === '' ? Math.max(0, content.length - Number(range[2])) : Number(range[1]);
+          let end = range[1] === '' ? content.length - 1 : (range[2] === '' ? content.length - 1 : Math.min(Number(range[2]), content.length - 1));
+          if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= content.length) {
+            res.writeHead(416, { 'content-range': `bytes */${content.length}` }); res.end(); return;
+          }
+          const chunk = content.subarray(start, end + 1);
+          res.writeHead(206, { 'content-type': contentType, 'content-length': chunk.length, 'content-range': `bytes ${start}-${end}/${content.length}`, 'accept-ranges': 'bytes' });
+          res.end(chunk); return;
+        }
+        res.writeHead(200, { 'content-type': contentType, 'content-length': content.length, 'accept-ranges': 'bytes' });
+        res.end(content); return;
       }
       if (!url.pathname.startsWith('/api/')) {
         json(res, 404, { error: 'not found' });

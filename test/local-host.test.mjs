@@ -5257,3 +5257,30 @@ test('B3-5 crisis chat skips the model, clears pending quiet-hours candidate, pr
     assert.equal(text.includes(marker), false, path);
   }
 });
+
+test('host UI embeds Duoer true-motion video and asset routes serve only fixed files', async (t) => {
+  const html = renderLocalHostHtml({ token: 't', nonce: 'n' });
+  assert.match(html, /id="duoer-video"[^>]*src="\/assets\/host-character-idle\.mp4"[^>]*poster="\/assets\/host-character-8bit\.webp"[^>]*muted loop playsinline/);
+  assert.doesNotMatch(html, /id="duoer-video"[^>]*autoplay/);
+  assert.match(html, /prefers-reduced-motion: reduce/);
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-local-host-'));
+  const server = await startLocalHost({ root: dir, stateDir: join(dir, 'state'), envPath: join(dir, '.env'), personaPath: join(dir, 'missing.json'), examplePersonaPath: join(dir, 'missing-example.json'), fetchImpl: async () => localOk('ok'), proactiveIntervalMs: 0, requestChance: 0 });
+  t.after(async () => { try { await server.close(); } finally { rmSync(dir, { recursive: true, force: true }); } });
+  const base = `http://127.0.0.1:${server.port}`;
+  const page = await fetch(`${base}/`);
+  assert.match(page.headers.get('content-security-policy'), /img-src 'self'; media-src 'self'/);
+  const range = await fetch(`${base}/assets/host-character-idle.mp4`, { headers: { range: 'bytes=0-99' } });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('content-type'), 'video/mp4');
+  assert.equal((await range.arrayBuffer()).byteLength, 100);
+  const suffix = await fetch(`${base}/assets/host-character-idle.mp4`, { headers: { range: 'bytes=-10' } });
+  assert.equal(suffix.status, 206);
+  assert.equal((await suffix.arrayBuffer()).byteLength, 10);
+  const invalid = await fetch(`${base}/assets/host-character-idle.mp4`, { headers: { range: 'bytes=999999999-' } });
+  assert.equal(invalid.status, 416);
+  const poster = await fetch(`${base}/assets/host-character-8bit.webp`);
+  assert.equal(poster.status, 200);
+  assert.equal(poster.headers.get('content-type'), 'image/webp');
+  assert.equal((await fetch(`${base}/assets/%2e%2e/src/local-host.mjs`)).status, 404);
+  assert.equal((await fetch(`${base}/assets/unknown.mp4`)).status, 404);
+});

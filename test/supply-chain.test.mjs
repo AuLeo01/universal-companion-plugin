@@ -402,7 +402,7 @@ test('manifest hashes match checkout bytes with only line-ending normalization',
   for (const line of manifest.split('\n')) {
     if (!line.trim()) continue;
     const [expected, path] = [line.slice(0, 64), line.slice(66)];
-    if (/\.(?:webp|png|jpe?g|gif|ico)$/i.test(path)) {
+    if (/\.(?:webp|png|jpe?g|gif|ico|mp4)$/i.test(path)) {
       const bytes = await readFile(join(projectRoot, path));
       assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, path);
       continue;

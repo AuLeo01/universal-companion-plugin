@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const manifestPath = join(projectRoot, 'SHA256SUMS');
 const executableDirectories = ['src', 'test', 'scripts'];
-const binaryExtensionPattern = /\.(?:webp|png|jpe?g|gif|ico)$/i;
+const binaryExtensionPattern = /\.(?:webp|png|jpe?g|gif|ico|mp4)$/i;
 function isBinaryPath(relativePath) {
   return binaryExtensionPattern.test(relativePath);
 }
