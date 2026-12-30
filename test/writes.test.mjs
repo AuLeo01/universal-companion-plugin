@@ -756,8 +756,10 @@ test('billing: journal validates cost fields, restores old records, and marks cr
   const journal = new WriteJournal({ safetyGate: new SafetyGate() });
   const record = journal.create({
     platform: 'x', action: 'post', text: 'hello', targetId: null, accountId: null, imageUrl: null,
+    stickerId: 'happy_smile.png',
   }, { costEstimate: { kind: 'x-usd', amount: 0.015, note: 'preview' } });
   assert.equal(record.costEstimate.amount, 0.015);
+  assert.equal(record.stickerId, 'happy_smile.png');
   assert.equal(record.actualUsage.source, 'not-dispatched');
   assert.throws(
     () => journal.create({
@@ -781,6 +783,7 @@ test('billing: journal validates cost fields, restores old records, and marks cr
   const restored = new WriteJournal({ safetyGate: new SafetyGate() });
   restored.restore(snapshot);
   assert.equal(restored.get(record.id).costEstimate.amount, 0.015);
+  assert.equal(restored.get(record.id).stickerId, 'happy_smile.png');
   assert.equal(restored.get(record.id).actualUsage.source, 'local-ledger');
 
   // Old state without the new fields restores as null instead of failing.
@@ -795,6 +798,7 @@ test('billing: journal validates cost fields, restores old records, and marks cr
   });
   assert.equal(legacy.get('write-legacy').costEstimate, null);
   assert.equal(legacy.get('write-legacy').actualUsage, null);
+  assert.equal(legacy.get('write-legacy').stickerId, null);
 
   // Crash while dispatching keeps the estimate but labels actual usage unknown.
   const crashed = new WriteJournal({ safetyGate: new SafetyGate() });

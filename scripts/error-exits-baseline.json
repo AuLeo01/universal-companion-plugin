@@ -1,7 +1,7 @@
 {
   "version": 1,
   "maxEntries": 13,
-  "digest": "f3e58758d327b822e802ff0a26f63cacf950b0ac98df4ee66965314789308a55",
+  "digest": "7b07eb1a6adbe60c5c9864fbdaf2f9577063066b0bf268ca0891c01dd91d5628",
   "entries": [
     {
       "file": "scripts/first-run.mjs",
@@ -41,43 +41,43 @@
     },
     {
       "file": "scripts/verify-integrity.mjs",
-      "line": 11,
+      "line": 15,
       "rule": "naked-console-error",
       "snippet": "console.error(`完整性檢查失敗：${message}`);"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 3550,
+      "line": 4252,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'loopback only' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 3555,
+      "line": 4257,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid host' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 3569,
+      "line": 4271,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 404, { error: 'not found' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 3573,
+      "line": 4275,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid local token' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 3580,
+      "line": 4282,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid origin' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 3662,
+      "line": 4452,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 404, { error: 'not found' });"
     }

@@ -27,6 +27,13 @@
 - **主動找你**：看到值得分享的會留言給你，有節制、不洗版；
   頻率可調，永遠開啟。窗台足跡可以按天回看它發現了什麼。
 - **記得事情**：記憶附來源，公開日記與私人日記分開。
+- **表達豐富化**：記憶可衰減、釘選與匯出（JSON 與白話 Markdown，匯入可還原）；
+  隨筆與睡眠時本地整理的做夢摘要（不呼叫模型、附來源日期、不假裝經歷）；
+  聊天固定句型可改稱呼，每 30 天回顧一次且可關閉；本機貼圖目錄依情緒標籤對應，
+  送平台前先過 SafetyGate；平台回覆與留言預設二級審核（預覽／修改／核准／駁回，
+  逾時不自動送出）；多實例人設以目錄隔離記憶、日記與預算。所有可調數值見
+  [表達豐富化說明](docs/expression.md)；宿主角色形象圖與二進位完整性說明見
+  [宿主角色形象圖](docs/host/character.md)。
 - **發文互動**：X、Facebook 粉專、Instagram 商業帳號、Threads、
   YouTube 都能發文、回覆、按讚，走官方 API。
 - **額度用完會睡覺**：先跟你說一聲再睡，不假裝回覆，醒來報平安。
@@ -121,6 +128,19 @@ required.
   lets you review what it found, day by day.
 - **Remembers**: memories carry their sources; public and private
   diaries stay separate.
+- **Expression enrichment**: memories can decay, be pinned, and be exported
+  (JSON and plain-language Markdown, restorable by import); notes and a
+  local dream summary built during sleep (no model call, source dates
+  included, never presented as an experienced dream); fixed chat sentences
+  change the nickname, with a review reminder every 30 days that can be
+  turned off; a local sticker catalog maps files to emotion tags and passes
+  SafetyGate before any platform send; platform replies and comments default
+  to second-level review (preview, edit, approve, reject; expiry never
+  auto-sends); multiple persona profiles isolate memory, diary, and budget
+  by directory. Every adjustable value is listed in
+  [expression enrichment](docs/expression.md); see the
+  [host character image](docs/host/character.md) for the image asset and
+  binary integrity notes.
 - **Posts and interacts**: X, Facebook Pages, Instagram business
   accounts, Threads, and YouTube — posting, replies, likes, all via
   official APIs.

@@ -360,6 +360,17 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       </label>
     </div>
     <div class="row">
+      <label>記憶衰減半衰期（天，大於 0）
+        <input id="life-memory-decay-half-life" type="number" min="0" max="3650" step="any">
+      </label>
+      <label>記憶最低權重（大於 0，最多 1）
+        <input id="life-memory-decay-min-weight" type="number" min="0" max="1" step="any">
+      </label>
+      <label>釘選記憶權重（大於 0，最多 1）
+        <input id="life-memory-pin-weight" type="number" min="0" max="1" step="any">
+      </label>
+    </div>
+    <div class="row">
       <label>待完成預約上限
         <input id="life-appointments-max-pending" type="number" min="1" max="20" step="1">
       </label>
@@ -612,6 +623,67 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       <p>官方連結：<a href="https://developers.facebook.com/apps" target="_blank" rel="noopener noreferrer">Meta 開發者 App</a>、<a href="https://developers.facebook.com/documentation/development/register" target="_blank" rel="noopener noreferrer">註冊開發者</a>、<a href="https://developers.facebook.com/documentation/development/create-an-app" target="_blank" rel="noopener noreferrer">建立 App</a>、<a href="https://developers.facebook.com/docs/graph-api/overview" target="_blank" rel="noopener noreferrer">Graph API 總覽</a>、<a href="https://developers.facebook.com/docs/graph-api/overview/rate-limiting" target="_blank" rel="noopener noreferrer">速率限制</a>、<a href="https://developers.facebook.com/docs/facebook-login/guides/access-tokens/get-long-lived" target="_blank" rel="noopener noreferrer">長期權杖</a>、<a href="https://developers.facebook.com/docs/development/build-and-test/app-modes" target="_blank" rel="noopener noreferrer">App 模式</a>、<a href="https://developers.facebook.com/docs/graph-api/overview/access-levels" target="_blank" rel="noopener noreferrer">存取層級</a>、<a href="https://developers.facebook.com/documentation/resp-plat-initiatives/individual-processes/app-review" target="_blank" rel="noopener noreferrer">App Review</a>、<a href="https://developers.facebook.com/documentation/development/release/business-verification" target="_blank" rel="noopener noreferrer">商業驗證</a>、<a href="https://developers.facebook.com/documentation/instagram-platform/overview" target="_blank" rel="noopener noreferrer">Instagram 平台</a>、<a href="https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login" target="_blank" rel="noopener noreferrer">IG 商業登入</a>、<a href="https://developers.facebook.com/documentation/instagram-platform/create-an-instagram-app" target="_blank" rel="noopener noreferrer">建立 IG App</a>、<a href="https://developers.facebook.com/docs/threads/get-started" target="_blank" rel="noopener noreferrer">Threads 入門</a>、<a href="https://developers.facebook.com/documentation/threads/overview" target="_blank" rel="noopener noreferrer">Threads 總覽</a>、<a href="https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens" target="_blank" rel="noopener noreferrer">Threads 長期權杖</a>、<a href="https://developers.facebook.com/docs/graph-api/changelog" target="_blank" rel="noopener noreferrer">Graph API 更新紀錄</a>。</p>
     </details>
 
+    <h3>表達豐富化（稱呼、隨筆、貼圖、二級審核、多實例）</h3>
+    <div class="row">
+      <label>稱呼（也可在聊天說「叫我○○」）
+        <input id="nickname-value" type="text" maxlength="20" autocomplete="off" placeholder="尚未設定">
+      </label>
+      <label>稱呼回顧間隔（天）
+        <input id="nickname-interval-days" type="number" min="1" max="365" step="1">
+      </label>
+      <label class="check"><input id="nickname-review-enabled" type="checkbox"> 開啟稱呼回顧提醒</label>
+    </div>
+    <div class="row">
+      <label class="check"><input id="reply-review-enabled" type="checkbox"> 平台回覆／留言草稿送二級審核（預設開啟）</label>
+      <label>二級審核逾時（分鐘）
+        <input id="reply-review-timeout" type="number" min="1" max="43200" step="1">
+      </label>
+    </div>
+    <div class="row">
+      <label>新增隨筆（只存本機，保留 90 天）
+        <textarea id="note-text" rows="2" placeholder="睡前想到的一句話"></textarea>
+      </label>
+      <button id="add-note" type="button" class="secondary">記下隨筆</button>
+    </div>
+    <div class="row">
+      <label>新增貼圖檔案路徑（本機檔案，或填檔名與 base64）
+        <input id="sticker-source" type="text" placeholder="/path/to/happy_smile.png" autocomplete="off">
+      </label>
+      <label>情緒標籤
+        <select id="sticker-emotion">
+          <option value="">依檔名判斷</option>
+          <option value="happy">開心</option>
+          <option value="sad">難過</option>
+          <option value="angry">生氣</option>
+          <option value="surprised">驚訝</option>
+          <option value="love">喜歡</option>
+          <option value="tired">累了</option>
+          <option value="neutral">平常</option>
+        </select>
+      </label>
+      <button id="add-sticker" type="button" class="secondary">加入貼圖</button>
+    </div>
+    <div id="sticker-list" class="hint"></div>
+    <div class="row">
+      <label>實例（各自獨立的記憶、日記、預算與設定）
+        <select id="profile-select"></select>
+      </label>
+      <label>新實例 ID
+        <input id="profile-new-id" type="text" placeholder="例如 daughter2" autocomplete="off">
+      </label>
+      <button id="create-profile" type="button" class="secondary">建立實例</button>
+      <button id="switch-profile" type="button" class="secondary">切換實例</button>
+    </div>
+    <div class="row">
+      <button id="export-memory-json" type="button" class="secondary">匯出記憶 JSON</button>
+      <button id="export-memory-md" type="button" class="secondary">匯出記憶 Markdown</button>
+      <label>匯入記憶（JSON 或 Markdown）
+        <textarea id="memory-import-text" rows="2" placeholder="貼上先前匯出的內容"></textarea>
+      </label>
+      <button id="import-memory" type="button" class="secondary">匯入記憶</button>
+    </div>
+    <div id="expression-status" class="hint"></div>
+
     <div class="row spaced">
       <button id="save-settings" type="button">儲存設定</button>
       <span id="settings-message" class="hint"></span>
@@ -750,6 +822,9 @@ const SETTINGS_FIELD_IDS = [
   'life-fetch-meta-per-platform',
   'life-memory-short-retention', 'life-memory-short-recall', 'life-memory-long-entries',
   'life-memory-long-recall', 'life-memory-diary-retention', 'life-memory-diary-recall',
+  'life-memory-decay-half-life', 'life-memory-decay-min-weight', 'life-memory-pin-weight',
+  'nickname-value', 'nickname-interval-days', 'nickname-review-enabled',
+  'reply-review-enabled', 'reply-review-timeout',
   'life-appointments-max-pending', 'life-appointments-min-interval',
   'life-writes-platform-limit', 'life-writes-total-limit',
   'life-recall-shortTerm', 'life-recall-longTerm', 'life-recall-diary',
@@ -992,6 +1067,8 @@ function renderDrafts(write) {
     const meta = document.createElement('div');
     meta.className = 'meta';
     meta.textContent = (draft.platform || '') + ' · ' + (draft.action || 'post') + ' · ' + (draft.status || '');
+    if (draft.reviewRequired) meta.textContent += ' · 二級審核';
+    if (draft.expired) meta.textContent += ' · 已逾時（保留待審，不會自動送出）';
     const text = document.createElement('div');
     text.textContent = draft.text || '';
     const cost = document.createElement('div');
@@ -1008,18 +1085,25 @@ function renderDrafts(write) {
     }
     const row = document.createElement('div');
     row.className = 'row spaced';
-    const confirm = document.createElement('button');
-    confirm.type = 'button';
-    confirm.textContent = '確認送出';
-    confirm.dataset.action = 'confirm';
-    confirm.dataset.id = draft.id;
-    const discard = document.createElement('button');
-    discard.type = 'button';
-    discard.className = 'secondary';
-    discard.textContent = '取消';
-    discard.dataset.action = 'discard';
-    discard.dataset.id = draft.id;
-    row.append(confirm, discard);
+    const makeButton = (label, action, secondary = false) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      if (secondary) button.className = 'secondary';
+      button.dataset.action = action;
+      button.dataset.id = draft.id;
+      return button;
+    };
+    if (draft.reviewRequired) {
+      row.append(
+        makeButton('預覽', 'preview', true),
+        makeButton('修改', 'edit', true),
+        makeButton('核准送出', 'approve'),
+        makeButton('駁回', 'reject', true),
+      );
+    } else {
+      row.append(makeButton('確認送出', 'confirm'), makeButton('取消', 'discard', true));
+    }
     item.append(row);
     box.append(item);
   }
@@ -1194,6 +1278,16 @@ function syncSettings(data, { saved = false } = {}) {
   setField('life-memory-long-recall', lmem.longTermMaxRecall);
   setField('life-memory-diary-retention', lmem.diaryRetentionDays);
   setField('life-memory-diary-recall', lmem.diaryMaxRecall);
+  setField('life-memory-decay-half-life', lmem.decayHalfLifeDays);
+  setField('life-memory-decay-min-weight', lmem.decayMinWeight);
+  setField('life-memory-pin-weight', lmem.pinWeight);
+  const nickname = settings.nickname || {};
+  setField('nickname-value', nickname.value);
+  setField('nickname-interval-days', nickname.reviewIntervalDays);
+  $('nickname-review-enabled').checked = nickname.reviewEnabled !== false;
+  const replyReview = settings.replyReview || {};
+  $('reply-review-enabled').checked = replyReview.enabled !== false;
+  setField('reply-review-timeout', replyReview.timeoutMinutes);
   const la = life.appointments || {};
   setField('life-appointments-max-pending', la.maxPending);
   setField('life-appointments-min-interval', la.minIntervalMinutes);
@@ -1511,6 +1605,44 @@ function renderState(data, { sync = false, saved = false, poll = false, chat = f
   renderMessages(data.messages);
   renderWrite(data);
   renderUsage(data.budget);
+  const expressionBox = $('expression-status');
+  if (expressionBox) {
+    const parts = [];
+    parts.push('隨筆 ' + ((data.notes || []).length) + ' 則');
+    if (data.dream && data.dream.text) {
+      parts.push('最近做夢摘要（' + (data.dream.sourceDates || []).join('、') + '）：' + data.dream.text);
+    }
+    expressionBox.textContent = parts.join('｜');
+  }
+  const stickerList = $('sticker-list');
+  if (stickerList) {
+    stickerList.replaceChildren();
+    for (const sticker of (data.stickers || [])) {
+      const span = document.createElement('span');
+      span.textContent = '[' + sticker.emotionLabel + '] ' + sticker.name + ' ';
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'secondary';
+      del.textContent = '刪除';
+      del.dataset.stickerId = sticker.id;
+      span.append(del);
+      stickerList.append(span, document.createElement('br'));
+    }
+    if ((data.stickers || []).length === 0) stickerList.textContent = '尚無貼圖（把圖片放進本機貼圖目錄或從上方加入）。';
+  }
+  const profileSelect = $('profile-select');
+  if (profileSelect) {
+    const profiles = data.profiles || [];
+    profileSelect.replaceChildren();
+    for (const profile of profiles) {
+      const option = document.createElement('option');
+      option.value = profile.id;
+      option.textContent = profile.name + '（' + profile.id + '）' + (profile.active ? ' · 使用中' : '');
+      profileSelect.append(option);
+    }
+    const active = profiles.find((profile) => profile.active);
+    if (active) profileSelect.value = active.id;
+  }
   const lastPush = data.lastPush;
   $('last-push').textContent = lastPush
     ? '上次通知：' + (lastPush.summary || '') + '（' + (lastPush.channel === 'browser-notification' ? '瀏覽器通知' : '本機網頁') + '）'
@@ -1657,12 +1789,116 @@ $('draft-list').addEventListener('click', async (event) => {
   if (!target || !target.dataset || !target.dataset.action) return;
   const id = target.dataset.id;
   try {
-    const path = target.dataset.action === 'confirm' ? '/api/drafts/confirm' : '/api/drafts/discard';
-    const data = await api(path, { method: 'POST', body: JSON.stringify({ id }) });
+    const action = target.dataset.action;
+    const routes = {
+      confirm: '/api/drafts/confirm', discard: '/api/drafts/discard',
+      preview: '/api/drafts/preview', edit: '/api/drafts/edit',
+      approve: '/api/drafts/approve', reject: '/api/drafts/reject',
+    };
+    const body = { id };
+    if (action === 'edit') {
+      const nextText = window.prompt('修改草稿文字（只影響這則待審草稿）');
+      if (nextText === null) return;
+      body.text = nextText;
+    }
+    const data = await api(routes[action] || '/api/drafts/discard', { method: 'POST', body: JSON.stringify(body) });
     $('settings-message').textContent = data.message || '已處理。';
-    renderState(data.state, { sync: false });
+    if (action === 'preview') {
+      $('expression-status').textContent = '草稿預覽：' + ((data.preview && data.preview.estimate) ? '格式與費用檢查完成' : '已讀取')
+        + (data.draft && data.draft.expired ? '；已逾時，仍不會自動送出。' : '。');
+    }
+    renderState(data.state || data, { sync: false });
   } catch (error) {
     $('settings-message').textContent = safeErrorText(error, '草稿處理失敗');
+  }
+});
+
+$('add-note').addEventListener('click', async () => {
+  const text = $('note-text').value.trim();
+  if (!text) return;
+  try {
+    const data = await api('/api/notes', { method: 'POST', body: JSON.stringify({ text }) });
+    $('note-text').value = '';
+    $('expression-status').textContent = data.message || '已記下。';
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '隨筆未記下');
+  }
+});
+$('add-sticker').addEventListener('click', async () => {
+  const sourcePath = $('sticker-source').value.trim();
+  if (!sourcePath) return;
+  try {
+    const data = await api('/api/stickers/add', {
+      method: 'POST',
+      body: JSON.stringify({ sourcePath, emotion: $('sticker-emotion').value || null }),
+    });
+    $('sticker-source').value = '';
+    $('expression-status').textContent = data.message || '已加入。';
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '貼圖未加入');
+  }
+});
+$('sticker-list').addEventListener('click', async (event) => {
+  const id = event.target && event.target.dataset ? event.target.dataset.stickerId : null;
+  if (!id) return;
+  try {
+    const data = await api('/api/stickers/delete', { method: 'POST', body: JSON.stringify({ id }) });
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '貼圖未刪除');
+  }
+});
+$('create-profile').addEventListener('click', async () => {
+  const id = $('profile-new-id').value.trim();
+  if (!id) return;
+  try {
+    const data = await api('/api/profiles/create', { method: 'POST', body: JSON.stringify({ id }) });
+    $('profile-new-id').value = '';
+    $('expression-status').textContent = data.message || '已建立。';
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '實例未建立');
+  }
+});
+$('switch-profile').addEventListener('click', async () => {
+  const id = $('profile-select').value;
+  if (!id) return;
+  try {
+    const data = await api('/api/profiles/switch', { method: 'POST', body: JSON.stringify({ id }) });
+    $('expression-status').textContent = data.message || '已切換。';
+    renderState(data.state, { sync: true });
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '實例未切換');
+  }
+});
+const exportMemory = async (format) => {
+  try {
+    const data = await api('/api/memory/export?format=' + format);
+    const blob = new Blob([data.content || ''], { type: format === 'json' ? 'application/json' : 'text/markdown' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'memory.' + (format === 'json' ? 'json' : 'md');
+    link.click();
+    URL.revokeObjectURL(link.href);
+    $('expression-status').textContent = '已匯出記憶（' + format + '）。';
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '匯出失敗');
+  }
+};
+$('export-memory-json').addEventListener('click', () => exportMemory('json'));
+$('export-memory-md').addEventListener('click', () => exportMemory('markdown'));
+$('import-memory').addEventListener('click', async () => {
+  const content = $('memory-import-text').value.trim();
+  if (!content) return;
+  try {
+    const data = await api('/api/memory/import', { method: 'POST', body: JSON.stringify({ content }) });
+    $('memory-import-text').value = '';
+    $('expression-status').textContent = data.message || '已匯入。';
+    renderState(data.state, { sync: false });
+  } catch (error) {
+    $('expression-status').textContent = safeErrorText(error, '匯入失敗');
   }
 });
 
@@ -1770,6 +2006,9 @@ $('save-settings').addEventListener('click', async () => {
         longTermMaxRecall: requiredNumber('life-memory-long-recall'),
         diaryRetentionDays: requiredNumber('life-memory-diary-retention'),
         diaryMaxRecall: requiredNumber('life-memory-diary-recall'),
+        decayHalfLifeDays: requiredNumber('life-memory-decay-half-life'),
+        decayMinWeight: requiredNumber('life-memory-decay-min-weight'),
+        pinWeight: requiredNumber('life-memory-pin-weight'),
       },
       appointments: {
         maxPending: requiredNumber('life-appointments-max-pending'),
@@ -1831,6 +2070,15 @@ $('save-settings').addEventListener('click', async () => {
       wellbeing: {
         region: $('wellbeing-region').value,
         identityReminder: $('identity-reminder-enabled').checked,
+      },
+      nickname: {
+        value: $('nickname-value').value.trim() || null,
+        reviewEnabled: $('nickname-review-enabled').checked,
+        reviewIntervalDays: requiredNumber('nickname-interval-days'),
+      },
+      replyReview: {
+        enabled: $('reply-review-enabled').checked,
+        timeoutMinutes: requiredNumber('reply-review-timeout'),
       },
       budget: budgetPayload,
       platforms: {

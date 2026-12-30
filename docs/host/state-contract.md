@@ -329,7 +329,11 @@ own data under `stateDir` in two separate subdirectories:
   `monthlyTokens` default `4000000`, each an integer 1000–1000000000 or
   `null`; `dailyUsd` and `monthlyUsd`, each 0.01–100000 or `null`, default
   `null`; at least one limit is required while enabled; `confirmRisk` is
-  accepted only in settings updates and is never stored)),
+  accepted only in settings updates and is never stored), `nickname` (`value`
+  string or `null`, up to 20 characters; `reviewEnabled` default `true`;
+  `lastReviewAt` ISO time or `null`; `reviewIntervalDays` default `30`,
+  integer 1–365), `replyReview` (`enabled` default `true`; `timeoutMinutes`
+  default `1440`, integer 1–43200)),
   `identityReminder` (`firstLaunchShown`, `active`, `reason`,
   `lastShownAt`, `chatsSinceShown`, `dismissedAt`), `messages` (last 200: `id`, `role`
   `user`/`companion`/`system`, `text`, `kind`, `at`), `diary` (last 300:
@@ -350,7 +354,8 @@ own data under `stateDir` in two separate subdirectories:
   `topicSharedAt`, `postCounts`, and `sleeping`), `lastShare` (last local
   share `platform`/`id`/`title`/`url`/`at` or `null`, used for chat
   feedback), `lastPush` (last push summary or `null`), `pendingMeta`
-  (host-only map of pending Meta publish context), `stats` (`chats`,
+  (host-only map of pending Meta publish context, cleared once a draft is
+  sent; sent records keep `stickerId` in the write journal), `stats` (`chats`,
   `modelFailures`, `sleeps`, `wakes`, `wakesLife`), `pendingQuietHours`
   (`{ start, end, askedAt }` in memory only for a quiet-hours candidate from
   chat; valid only for the immediately following message, cleared by any other
@@ -361,7 +366,9 @@ own data under `stateDir` in two separate subdirectories:
   `free` with local `calls`, `estimate` (calls/input/output/total),
   `actual` (calls/input/output/total), and `models` keyed by model with
   the same estimate/actual split; only the latest 62 local days are kept),
-  and `nextMessageId`.
+  `notes` (local notes, newest kept up to 300), `dream` (`at`, `text`,
+  `sourceDates`, `sourceCount`, `localOnly` or `null`), and
+  `nextMessageId`.
 - **Model token budget and usage ledger:** `settings.budget` is validated
   on update; only changing from enabled to disabled requires
   `confirmRisk: true` and states the risk text, while saving other settings
@@ -389,6 +396,60 @@ own data under `stateDir` in two separate subdirectories:
   「我餓到無法動了，去睡覺囉」, and resumes with a wake probe once usage
   falls below 100%. Accounting failures are fail-open and write one safe
   four-column error record on surface `chatRecord`. See `docs/budget.md`.
+- **Expression enrichment state:** `settings.nickname` and
+  `settings.replyReview` are validated on load and update. Memory decay
+  uses `settings.life.memory.decayHalfLifeDays` (default `30`, greater than
+  0 and up to 3650), `decayMinWeight` (default `0.05`, greater than 0 and up
+  to 1), and `pinWeight` (default `1`, greater than 0 and up to 1, with
+  `decayMinWeight` not above `pinWeight`); settings and import validation
+  only require decay values greater than 0, so very small values make old
+  memories decay to `decayMinWeight` almost immediately. On load, invalid
+  life settings are salvaged per field or section instead of resetting all
+  of `settings.life`: invalid fields keep their defaults, `decayMinWeight`
+  above `pinWeight` is clamped to `pinWeight`, other settings are kept, and
+  one safe four-column error record on surface 設定 is written. Entries whose
+  text is classified as `crisis` are dropped one by one on load with one safe
+  error record (no original wording) instead of rejecting the whole life
+  state; import still rejects crisis wording. Notes live in the host state (up
+  to 300; entries older than `diaryRetentionDays`, default 90, or later than
+  the current time are pruned on add/list, and `snapshot()` exposes the
+  latest 50); a sleep-time dream summary is built locally from recent diary
+  entries and notes without a model call and is stored in `dream`;
+  `snapshot()` exposes `dream`, `notes`, `stickers`, `profiles`, and
+  `settings.life.memoryEntries`. Stickers are scanned from
+  `stateDir/stickers` (subdirectories included; both scanning and adding
+  enforce 2 MB per file and at most 100 images, accepted extensions in
+  `docs/expression.md`) and are checked by SafetyGate before every platform
+  send path, including automatic `post`, direct `reply`/`comment` with
+  review disabled, and pending approval/confirm; missing, deleted, or
+  unsafe stickers are rejected before a send record is created. Stickers
+  are not attached to platform payloads. HTTP `dataBase64` sticker uploads
+  are bounded by the 64 KB request-body cap, while local `sourcePath` can
+  add files up to 2 MB. Drafts submitted through `POST /api/drafts/platform`
+  for `reply`/`comment` stay pending while review is enabled; preview,
+  edit, approve, and reject use `POST /api/drafts/preview`, `/edit`,
+  `/approve`, `/reject`, and expiry (host time) never auto-sends. Memory
+  pin/export/import use `POST /api/memory/pin` (strict boolean `pinned`),
+  `GET /api/memory/export?format=json|markdown`, and
+  `POST /api/memory/import`; import validates `decayPolicy` (plain object
+  with exactly `halfLifeDays`, `minWeight`, and `pinWeight`, finite numbers,
+  `halfLifeDays` > 0 and <= 3650, weights > 0 and <= 1,
+  `minWeight` <= `pinWeight`), rejects invalid policies, crisis wording, and
+  malformed entries before restore without overwriting state, applies a
+  valid policy and syncs `settings.life.memory`, and keeps the current
+  policy when absent; normal state loading drops crisis memory entries one
+  by one without rejecting the remaining state; notes use `GET`/`POST /api/notes`; stickers use
+  `GET /api/stickers` and `POST /api/stickers/add|delete|check`; profiles
+  use `GET /api/profiles` and `POST /api/profiles/create|switch`. The
+  default profile keeps `stateDir/host/state.json` and
+  `stateDir/core/state.json`; any other profile uses
+  `stateDir/profiles/<id>/host/state.json` and
+  `stateDir/profiles/<id>/core/state.json`, with stickers in
+  `stateDir/stickers` (default) or `stateDir/profiles/<id>/stickers`, so
+  memory, diary, budget, drafts, stickers, and usage stay isolated per
+  profile. Profile IDs are normalized to safe characters and path
+  traversal is rejected. The persona file (`persona.local.json` or
+  `personaPath`) is shared by all profiles. See `docs/expression.md`.
 - **Quiet hours and time zone:** `settings.life.proactive.quietStart` /
   `quietEnd` (defaults `22:30` / `07:30`, may cross midnight) are the same
   shared setting changed by the installer Q&A, chat, and the settings page
@@ -661,7 +722,7 @@ own data under `stateDir` in two separate subdirectories:
   聊天訊息（最多保留 200 則）、本地日記（最多 300 則）、睡眠／喚醒狀態、
   兩場景撒嬌紀錄、主動留言時間、寫入控制狀態（`writeControl`）、生活閉環
   快照（`lifeLoop`，含 `wakePlans`）、上次分享（`lastShare`）、最後推送
-  （`lastPush`）、待處理 Meta 發文上下文（`pendingMeta`）、記憶體中的安靜時段候選（`pendingQuietHours`；只對緊接下一句有效，
+  （`lastPush`）、待處理 Meta 發文上下文（`pendingMeta`；草稿送出後清除，送出的紀錄與 write journal 保留 `stickerId`）、記憶體中的安靜時段候選（`pendingQuietHours`；只對緊接下一句有效，
   其他回覆、重開或主動訊息即清除，不寫入狀態檔）、統計
   （含 `wakesLife`）、模型預算設定（`settings.budget`：`enabled` 預設
   `true`、`dailyTokens` 預設 `200000`、`monthlyTokens` 預設 `4000000`、
@@ -673,7 +734,12 @@ own data under `stateDir` in two separate subdirectories:
   `estimate` 與 `actual` 各自含 calls/input/output/total，`models` 依
   模型分開同樣的估計與實際統計）；只保留最近 62 天；本機模型不計入
   煞車，`counted` 有服務商實際 usage 時用實際值否則用估算）與下一個
-  訊息編號；信封同樣是 `companion-state`、
+  訊息編號；另有 `settings.nickname`（`value` 最多 20 字、`reviewEnabled`
+  預設 `true`、`lastReviewAt`、`reviewIntervalDays` 預設 `30`，整數
+  1–365）、`settings.replyReview`（`enabled` 預設 `true`、`timeoutMinutes`
+  預設 `1440`，整數 1–43200）、隨筆 `notes`（最多 300 筆）與做夢摘要
+  `dream`（`at`、`text`、`sourceDates`、`sourceCount`、`localOnly`）；
+  信封同樣是 `companion-state`、
   `schemaVersion: 1`，內層 `schema: 1`。
 - `stateDir/core/state.json`（以及需要時的 `quota.json`／`quota.lock`）：
   陪伴核心狀態，規則同本文件前述核心狀態契約。
@@ -696,6 +762,51 @@ own data under `stateDir` in two separate subdirectories:
   預設、門檻、精簡旗標、`brakeApplies` 與說明；本機模型回報
   `brakeApplies: false`、等級 `normal`）。記帳失敗採 fail-open，只在畫面
   「聊天紀錄」寫入一筆四欄安全錯誤紀錄。詳見 `docs/budget.md`。
+
+- **表達豐富化狀態：** 設定更新與載入時驗證 `settings.nickname` 與
+  `settings.replyReview`。記憶衰減使用 `settings.life.memory` 的
+  `decayHalfLifeDays`（預設 `30`，大於 0 且不超過 3650）、
+  `decayMinWeight`（預設 `0.05`，大於 0 且不超過 1）與 `pinWeight`
+  （預設 `1`，大於 0 且不超過 1，且 `decayMinWeight` 不得高於
+  `pinWeight`）；設定與匯入驗證只要求衰減數值大於 0，因此極小值會讓
+  舊記憶幾乎立刻衰減到 `decayMinWeight`。載入時若生活設定不合法，會逐欄
+  或逐區段 salvage 而不是把整個 `settings.life` 換回預設：不合法欄位保留
+  預設值、`decayMinWeight` 高於 `pinWeight` 時夾為 `pinWeight`、其他設定
+  照常保留，並在畫面「設定」記一筆四欄安全錯誤紀錄。記憶文字經本地危機
+  規則判定為 `crisis` 的條目在載入時逐筆丟棄並記一筆不含原句的安全錯誤
+  紀錄，其餘生活狀態照常保留；匯入仍拒絕危機句。隨筆存在宿主狀態（最多 300 筆；新增與列出時刪除超過
+  `diaryRetentionDays`（預設 90 天）或晚於目前時間的項目，`snapshot()`
+  只輸出最近 50 筆）；睡眠時本地以近日日記與隨筆整理做夢摘要，不呼叫
+  模型，存於 `dream`；`snapshot()` 回傳 `dream`、`notes`、`stickers`、
+  `profiles` 與 `settings.life.memoryEntries`。貼圖從
+  `stateDir/stickers`（含子目錄）掃描，掃描與新增都套用單檔 2 MB 與
+  最多 100 張上限，允許副檔名見 `docs/expression.md`；所有送往平台路徑
+  （`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending
+  核准與舊確認）在送出前都經 SafetyGate 檢查，不存在、已刪除或未通過者
+  在建立送出紀錄前拒絕。貼圖不隨平台 payload 附帶。HTTP `dataBase64`
+  上傳受 64 KB 請求內文上限限制，本機 `sourcePath` 可新增至 2 MB。
+  二級審核開啟時，經 `POST /api/drafts/platform` 送出的 `reply`／
+  `comment` 草稿維持 pending；預覽、修改、核准、駁回分別使用
+  `POST /api/drafts/preview`、`/edit`、`/approve`、`/reject`，逾時以
+  宿主時間計算且不自動送出。記憶釘選／匯出／匯入使用
+  `POST /api/memory/pin`（`pinned` 只接受 boolean）、
+  `GET /api/memory/export?format=json|markdown` 與
+  `POST /api/memory/import`；匯入在還原前驗證 `decayPolicy`（只含
+  `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object、有限
+  數字，`halfLifeDays` 大於 0 且不超過 3650、權重大於 0 且不超過 1、
+  `minWeight` 不得高於 `pinWeight`），拒絕不合法政策、危機句與格式錯誤
+  且不覆蓋狀態；合法政策會套用並同步 `settings.life.memory`，缺少時
+  沿用目前政策；一般狀態載入時危機記憶條目逐筆丟棄，不會因此拒絕其餘
+  狀態。隨筆使用 `GET`／`POST /api/notes`；貼圖使用
+  `GET /api/stickers` 與 `POST /api/stickers/add|delete|check`；實例使用
+  `GET /api/profiles` 與 `POST /api/profiles/create|switch`。預設實例
+  沿用 `stateDir/host/state.json` 與 `stateDir/core/state.json`，其他實例
+  使用 `stateDir/profiles/<id>/host/state.json` 與
+  `stateDir/profiles/<id>/core/state.json`，貼圖分別在
+  `stateDir/stickers` 與 `stateDir/profiles/<id>/stickers`；記憶、日記、
+  預算、草稿、貼圖與用量各自隔離；實例 ID 會正規化為安全字元並拒絕
+  路徑穿越。人設檔（`persona.local.json` 或 `personaPath`）目前所有
+  實例共用。詳見 `docs/expression.md`。
 
 預設狀態目錄依序為 `UCP_STATE_DIR`、Windows 的 `%APPDATA%\UniversalCompanion`、
 macOS 的 `~/Library/Application Support/UniversalCompanion`、Linux 的

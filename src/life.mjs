@@ -1,5 +1,6 @@
 import { MoodState, SafetyGate, Schedule, ShareDesire, validateSourceUrl } from './core.mjs';
 import { ERROR_LABELS, ERROR_SURFACES, createErrorRecord, normalizeErrorCategoryLabel } from './safe-errors.mjs';
+import { assessUserWellbeing } from './wellbeing.mjs';
 import {
   addLocalDays, getZonedParts, isMinuteInRange, localDateKey as zonedLocalDateKey,
   minuteOfDay, requireTimeZone, zonedTimeToDate,
@@ -109,6 +110,9 @@ export const MEMORY_POLICY = Object.freeze({
     longTerm: Object.freeze({ retentionDays: null, maxEntries: 200, maxRecall: 8 }),
     diary: Object.freeze({ retentionDays: 90, maxRecall: 3 }),
   }),
+  // Recall weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays)).
+  // Pinned entries always weigh pinWeight and are never pruned or evicted.
+  decay: Object.freeze({ halfLifeDays: 30, minWeight: 0.05, pinWeight: 1 }),
   recallEnabledByDefault: Object.freeze({ shortTerm: true, longTerm: true, diary: true }),
 });
 
@@ -754,6 +758,9 @@ function normalizeMemoryPolicy(input = null) {
   for (const key of Object.keys(inputTypes)) {
     if (!MEMORY_TYPES.includes(key)) throw new TypeError(`unknown memory policy type: ${key}`);
   }
+  for (const key of Object.keys(input)) {
+    if (!['types', 'decay'].includes(key)) throw new TypeError(`unknown memory policy key: ${key}`);
+  }
   const types = {};
   for (const type of MEMORY_TYPES) {
     const base = MEMORY_POLICY.types[type];
@@ -779,10 +786,59 @@ function normalizeMemoryPolicy(input = null) {
     }
     types[type] = Object.freeze(next);
   }
+  if (input.decay !== undefined && !isPlainObject(input.decay)) {
+    throw new TypeError('memory decay must be an object');
+  }
+  const inputDecay = isPlainObject(input.decay) ? input.decay : {};
+  for (const key of Object.keys(inputDecay)) {
+    if (!['halfLifeDays', 'minWeight', 'pinWeight'].includes(key)) {
+      throw new TypeError(`unknown memory decay key: ${key}`);
+    }
+  }
+  const halfLifeDays = inputDecay.halfLifeDays ?? MEMORY_POLICY.decay.halfLifeDays;
+  if (!Number.isFinite(halfLifeDays) || halfLifeDays <= 0 || halfLifeDays > 3650) {
+    throw new TypeError('memory decay halfLifeDays must be a positive number up to 3650');
+  }
+  const minWeight = inputDecay.minWeight ?? MEMORY_POLICY.decay.minWeight;
+  if (!Number.isFinite(minWeight) || minWeight <= 0 || minWeight > 1) {
+    throw new TypeError('memory decay minWeight must be greater than 0 and at most 1');
+  }
+  const pinWeight = inputDecay.pinWeight ?? MEMORY_POLICY.decay.pinWeight;
+  if (!Number.isFinite(pinWeight) || pinWeight <= 0 || pinWeight > 1) {
+    throw new TypeError('memory decay pinWeight must be greater than 0 and at most 1');
+  }
+  if (minWeight > pinWeight) {
+    throw new TypeError('memory decay minWeight must not exceed pinWeight');
+  }
   return Object.freeze({
     types: Object.freeze(types),
+    decay: Object.freeze({ halfLifeDays, minWeight, pinWeight }),
     recallEnabledByDefault: MEMORY_POLICY.recallEnabledByDefault,
   });
+}
+function normalizeImportedDecayPolicy(input) {
+  if (!isPlainObject(input)) throw new TypeError('memory decayPolicy must be an object');
+  const keys = Object.keys(input);
+  const required = ['halfLifeDays', 'minWeight', 'pinWeight'];
+  if (keys.length !== required.length || required.some((key) => !keys.includes(key))) {
+    throw new TypeError('memory decayPolicy must contain exactly halfLifeDays, minWeight and pinWeight');
+  }
+  const halfLifeDays = requireFiniteNumber(input.halfLifeDays, 'decayPolicy halfLifeDays');
+  if (halfLifeDays <= 0 || halfLifeDays > 3650) {
+    throw new TypeError('memory decay halfLifeDays must be a positive number up to 3650');
+  }
+  const minWeight = requireFiniteNumber(input.minWeight, 'decayPolicy minWeight');
+  if (minWeight <= 0 || minWeight > 1) {
+    throw new TypeError('memory decay minWeight must be greater than 0 and at most 1');
+  }
+  const pinWeight = requireFiniteNumber(input.pinWeight, 'decayPolicy pinWeight');
+  if (pinWeight <= 0 || pinWeight > 1) {
+    throw new TypeError('memory decay pinWeight must be greater than 0 and at most 1');
+  }
+  if (minWeight > pinWeight) {
+    throw new TypeError('memory decay minWeight must not exceed pinWeight');
+  }
+  return Object.freeze({ halfLifeDays, minWeight, pinWeight });
 }
 
 /**
@@ -831,7 +887,9 @@ export class LifeMemory {
     let removed = 0;
     for (const type of MEMORY_TYPES) {
       const kept = this.#entries[type].filter((entry) =>
-        entry.expiresAt === null || new Date(entry.expiresAt).getTime() > now.getTime());
+        entry.pinned === true
+        || entry.expiresAt === null
+        || new Date(entry.expiresAt).getTime() > now.getTime());
       removed += this.#entries[type].length - kept.length;
       this.#entries[type] = kept;
     }
@@ -860,14 +918,54 @@ export class LifeMemory {
       source: normalizedSource,
       createdAt: now.toISOString(),
       expiresAt,
+      pinned: false,
     });
     this.#nextId += 1;
     this.#entries[type].push(entry);
-    if (policy.maxEntries !== undefined && this.#entries[type].length > policy.maxEntries) {
-      this.#entries[type] = this.#entries[type].slice(-policy.maxEntries);
-    }
+    this.#trimType(type, policy);
     this.#onChange?.();
     return entry;
+  }
+
+  #trimType(type, policy = this.#policy.types[type]) {
+    if (policy.maxEntries === undefined) return;
+    while (this.#entries[type].length > policy.maxEntries) {
+      const index = this.#entries[type].findIndex((entry) => entry.pinned !== true);
+      if (index === -1) break;
+      this.#entries[type].splice(index, 1);
+    }
+  }
+
+  #findById(type, id) {
+    this.#requireType(type);
+    if (typeof id !== 'string' || id === '') throw new TypeError('memory id must be a non-empty string');
+    const index = this.#entries[type].findIndex((entry) => entry.id === id);
+    if (index === -1) throw new TypeError(`unknown memory id: ${id}`);
+    return index;
+  }
+
+  setPinned(type, id, pinned = true) {
+    if (typeof pinned !== 'boolean') throw new TypeError('pinned must be a boolean');
+    const index = this.#findById(type, id);
+    const current = this.#entries[type][index];
+    const next = Object.freeze({ ...current, pinned });
+    this.#entries[type][index] = next;
+    this.#onChange?.();
+    return Object.freeze({ ...next, source: { ...next.source } });
+  }
+
+  pin(type, id) { return this.setPinned(type, id, true); }
+
+  unpin(type, id) { return this.setPinned(type, id, false); }
+
+  decayWeight(entry, at = null) {
+    if (!entry || typeof entry !== 'object') throw new TypeError('memory entry is required');
+    const now = this.#checkedNow(at);
+    if (entry.pinned === true) return this.#policy.decay.pinWeight;
+    const created = requireValidDate(entry.createdAt, 'memory createdAt');
+    const ageDays = Math.max(0, (now.getTime() - created.getTime()) / DAY_MS);
+    const decayed = 0.5 ** (ageDays / this.#policy.decay.halfLifeDays);
+    return Math.max(this.#policy.decay.minWeight, decayed);
   }
 
   setRecallEnabled(type, enabled) {
@@ -913,7 +1011,8 @@ export class LifeMemory {
   /**
    * Recall only the requested types (or every enabled type when omitted),
    * capped per type: short-term 5, long-term 8, diary 3. Switched-off
-   * types return an empty list. Most recent entries come first.
+   * types return an empty list. Entries are ordered by decay weight, then
+   * newest first; pinned entries keep full weight.
    */
   recall({ types = null, at = null } = {}) {
     const now = this.#checkedNow(at);
@@ -932,8 +1031,14 @@ export class LifeMemory {
         continue;
       }
       const limit = this.#policy.types[type].maxRecall;
-      result[type] = Object.freeze(this.#entries[type].slice(-limit).reverse()
-        .map((entry) => Object.freeze({ ...entry, source: { ...entry.source } })));
+      const ranked = this.#entries[type]
+        .map((entry, index) => ({ entry, index, weight: this.decayWeight(entry, now) }))
+        .sort((a, b) => b.weight - a.weight
+          || b.entry.createdAt.localeCompare(a.entry.createdAt)
+          || b.index - a.index)
+        .slice(0, limit)
+        .map(({ entry }) => Object.freeze({ ...entry, source: { ...entry.source } }));
+      result[type] = Object.freeze(ranked);
     }
     return Object.freeze(result);
   }
@@ -951,7 +1056,93 @@ export class LifeMemory {
     };
   }
 
-  restore(state) {
+  exportData(at = null) {
+    const now = this.#checkedNow(at);
+    this.#pruneAt(now);
+    return {
+      format: 'universal-companion-memory',
+      version: 1,
+      exportedAt: now.toISOString(),
+      decayPolicy: { ...this.#policy.decay },
+      nextId: this.#nextId,
+      recallEnabled: { ...this.#recallEnabled },
+      entries: {
+        shortTerm: this.#entries.shortTerm.map((entry) => ({ ...entry, source: { ...entry.source } })),
+        longTerm: this.#entries.longTerm.map((entry) => ({ ...entry, source: { ...entry.source } })),
+        diary: this.#entries.diary.map((entry) => ({ ...entry, source: { ...entry.source } })),
+      },
+    };
+  }
+
+  exportMemory({ format = 'json', at = null } = {}) {
+    const data = this.exportData(at);
+    if (format === 'json') return JSON.stringify(data, null, 2);
+    if (format !== 'markdown') throw new TypeError("format must be 'json' or 'markdown'");
+    const labels = { shortTerm: '短期記憶', longTerm: '長期記憶', diary: '日記' };
+    const lines = [
+      '# 記憶匯出',
+      '',
+      `匯出時間：${data.exportedAt}`,
+      `衰減設定：半衰期 ${data.decayPolicy.halfLifeDays} 天、最低權重 ${data.decayPolicy.minWeight}、釘選權重 ${data.decayPolicy.pinWeight}`,
+      '',
+    ];
+    for (const type of MEMORY_TYPES) {
+      const entries = data.entries[type];
+      lines.push(`## ${labels[type]}（${entries.length} 筆）`, '');
+      if (entries.length === 0) lines.push('（目前沒有紀錄）', '');
+      for (const entry of entries) {
+        const pin = entry.pinned ? '（已釘選）' : '';
+        const expiry = entry.expiresAt ? `，到期 ${entry.expiresAt}` : '';
+        lines.push(`- ${entry.createdAt}${pin}${expiry}：${entry.text}`);
+      }
+      if (entries.length > 0) lines.push('');
+    }
+    lines.push('## 可還原資料（匯入時使用）', '', '```json', JSON.stringify(data, null, 2), '```', '');
+    return lines.join('\n');
+  }
+
+  importMemory(input, at = null) {
+    let data = input;
+    if (typeof input === 'string') {
+      const fence = /```json\s*([\s\S]*?)```/u.exec(input);
+      const raw = fence ? fence[1] : input;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new TypeError('memory import must be valid JSON or Markdown containing a JSON block');
+      }
+    }
+    if (!isPlainObject(data)) throw new TypeError('memory import must be an object');
+    if (data.format !== undefined || data.version !== undefined) {
+      if (data.format !== 'universal-companion-memory') throw new TypeError('unsupported memory export format');
+      if (data.version !== 1) throw new TypeError('unsupported memory export version');
+    }
+    const allowed = ['format', 'version', 'exportedAt', 'decayPolicy', 'nextId', 'recallEnabled', 'entries'];
+    for (const key of Object.keys(data)) {
+      if (!allowed.includes(key)) throw new TypeError(`unknown memory export key: ${key}`);
+    }
+    const decay = data.decayPolicy === undefined
+      ? this.#policy.decay
+      : normalizeImportedDecayPolicy(data.decayPolicy);
+    const temp = new LifeMemory({
+      safetyGate: this.#gate,
+      now: this.#now,
+      policy: { types: this.#policy.types, decay },
+    });
+    temp.restore(
+      { nextId: data.nextId, recallEnabled: data.recallEnabled, entries: data.entries },
+      { rejectCrisis: true },
+    );
+    this.restore(temp.snapshot());
+    this.#policy = temp.policy;
+    if (at !== null) this.#pruneAt(this.#checkedNow(at));
+    this.#onChange?.();
+    const total = MEMORY_TYPES.reduce((sum, type) => sum + this.#entries[type].length, 0);
+    return Object.freeze({ imported: total, snapshot: this.snapshot() });
+  }
+
+  restore(state, { rejectCrisis = false } = {}) {
+    if (typeof rejectCrisis !== 'boolean') throw new TypeError('rejectCrisis must be a boolean');
     if (!isPlainObject(state) || !isPlainObject(state.entries)) {
       throw new TypeError('life memory state must be an object with entries');
     }
@@ -968,17 +1159,22 @@ export class LifeMemory {
       }
     }
     const restored = { shortTerm: [], longTerm: [], diary: [] };
+    for (const key of Object.keys(state.entries)) {
+      if (!MEMORY_TYPES.includes(key)) throw new TypeError(`unknown memory type: ${key}`);
+    }
     const seenIds = new Set();
     let maxId = 0;
     let total = 0;
+    let droppedCrisis = 0;
     for (const type of MEMORY_TYPES) {
       const list = state.entries[type];
       if (!Array.isArray(list)) throw new TypeError(`life memory entries.${type} must be an array`);
       total += list.length;
       if (total > 100_000) throw new TypeError('life memory state has too many entries');
-      restored[type] = list.map((raw) => {
+      restored[type] = [];
+      for (const raw of list) {
         if (!isPlainObject(raw)) throw new TypeError('life memory entry must be an object');
-        const entryKeys = ['id', 'type', 'text', 'source', 'createdAt', 'expiresAt'];
+        const entryKeys = ['id', 'type', 'text', 'source', 'createdAt', 'expiresAt', 'pinned'];
         for (const key of Object.keys(raw)) {
           if (!entryKeys.includes(key)) throw new TypeError(`unknown life memory entry key: ${key}`);
         }
@@ -991,6 +1187,9 @@ export class LifeMemory {
         const source = normalizeLifeSource(raw.source, this.#gate, createdAt);
         const text = this.#gate.assertSafeText(requireText(raw.text, 'text'));
         const policy = this.#policy.types[type];
+        if (raw.pinned !== undefined && typeof raw.pinned !== 'boolean') {
+          throw new TypeError('life memory entry pinned must be a boolean');
+        }
         let expiresAt = null;
         if (policy.retentionDays === null) {
           if (raw.expiresAt !== null && raw.expiresAt !== undefined) {
@@ -999,10 +1198,17 @@ export class LifeMemory {
         } else {
           expiresAt = requireValidDate(raw.expiresAt, 'life memory expiresAt').toISOString();
         }
-        return Object.freeze({
+        const entry = Object.freeze({
           id: raw.id, type, text, source, createdAt: createdAt.toISOString(), expiresAt,
+          pinned: raw.pinned === true,
         });
-      });
+        if (assessUserWellbeing(text).level === 'crisis') {
+          if (rejectCrisis) throw new TypeError('life memory text must not contain crisis wording');
+          droppedCrisis += 1;
+          continue;
+        }
+        restored[type].push(entry);
+      }
     }
     const nextId = state.nextId;
     if (!Number.isInteger(nextId) || nextId <= maxId) {
@@ -1014,6 +1220,7 @@ export class LifeMemory {
       ...MEMORY_POLICY.recallEnabledByDefault,
       ...recallEnabled,
     };
+    return Object.freeze({ droppedCrisis });
   }
 }
 
@@ -3221,6 +3428,19 @@ export class LifeLoop {
   setRecallEnabled(type, enabled) {
     return this.#memory.setRecallEnabled(type, enabled);
   }
+  pinMemory(type, id, pinned = true) {
+    const entry = this.#memory.setPinned(type, id, pinned);
+    this.#notify();
+    return entry;
+  }
+  exportMemory({ format = 'json', at = null } = {}) {
+    return this.#memory.exportMemory({ format, at });
+  }
+  importMemory(input, at = null) {
+    const result = this.#memory.importMemory(input, at);
+    this.#notify();
+    return result;
+  }
 
   /**
    * Rule-based long-term preference memory (no model call). Text is stored
@@ -3511,12 +3731,36 @@ export class LifeLoop {
         || (state.sleeping.quotaExhausted && !state.sleeping.sleeping)) {
       throw new TypeError('sleeping state must carry boolean sleeping and quotaExhausted');
     }
-    this.#mood.restore(state.mood);
-    this.#shareDesire.restore(state.shareDesire);
-    this.#taste.restore(state.taste);
-    this.#memory.restore(state.memory);
-    this.#windowsill.restore(state.windowsill);
-    this.#proactive.restore(state.proactive);
+    const dropped = { count: 0 };
+    const failed = [];
+    const restoreWithCount = (name, component, part) => {
+      let before;
+      try {
+        before = component.snapshot();
+      } catch {
+        failed.push(name);
+        return;
+      }
+      try {
+        const result = component.restore(part);
+        if (name === 'memory' && result && Number.isInteger(result.droppedCrisis)) {
+          dropped.count += result.droppedCrisis;
+        }
+      } catch {
+        failed.push(name);
+        try {
+          component.restore(before);
+        } catch {
+          // Keep the component's fresh defaults if its previous snapshot is unusable.
+        }
+      }
+    };
+    restoreWithCount('mood', this.#mood, state.mood);
+    restoreWithCount('shareDesire', this.#shareDesire, state.shareDesire);
+    restoreWithCount('taste', this.#taste, state.taste);
+    restoreWithCount('memory', this.#memory, state.memory);
+    restoreWithCount('windowsill', this.#windowsill, state.windowsill);
+    restoreWithCount('proactive', this.#proactive, state.proactive);
     this.#pushSettings = pushSettings;
     this.#setWriteMode(state.writeMode);
     this.#wakeLog = wakeLog;
@@ -3529,5 +3773,9 @@ export class LifeLoop {
     this.#sleeping = { ...state.sleeping };
     this.#pruneWakeHistory(this.#checkedNow(null), { notify: false });
     this.#notify();
+    return Object.freeze({
+      droppedCrisis: dropped.count,
+      failed: Object.freeze(failed),
+    });
   }
 }

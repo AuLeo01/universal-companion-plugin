@@ -22,6 +22,7 @@
 - 有宿主（host，負責實際跑起來的那一層程式）狀態目錄時，狀態檔與額度檔會以**原子寫入（atomic write，要嘛整份寫好、要嘛維持原樣，不會寫到一半壞掉）** 方式儲存，目錄權限 `0700`、檔案權限 `0600`（白話說：只有你自己的帳號能看，其他人看不到），並附 SHA-256 校驗碼（checksum，像檔案的指紋，內容被改過就對不起來）。
 - 檔案損壞時會直接拒絕使用，**絕不默默覆寫**；要復原必須明確執行隔離（quarantine，把壞檔隔開保存），也就是 `StateStore.quarantine()` / `FileQuotaStore.quarantine()`。
 - 額度帳本只存憑據的 SHA-256 指紋，不存憑據本身。細節見 `docs/host/state-contract.md`。
+- 完整性清單 `SHA256SUMS` 對文字檔只做換行正規化（`.bat`／`.ps1` 轉 CRLF、其餘轉 LF）後計算 SHA-256，不補尾換行；對二進位圖片（`.webp`／`.png`／`.jpg`／`.jpeg`／`.gif`／`.ico`）使用原始位元組 SHA-256。每一筆清單值都可直接以 `sha256sum -c` 驗證且與 checkout 位元組相符；二進位檔在 `.gitattributes` 標記為 `binary`，避免換行轉換，任何一個位元組變動都會使雜湊不符。
 
 ## 4. SafetyGate（安全閘門）：是後盾，不是保證
 
@@ -148,8 +149,13 @@
 - **估計與實際分開（保守計）。** 估算 Token／金額與服務商回傳的 `usage`／`usageMetadata` 分開保存；實際總量採 `max(回報 total, input+output)`，不重複加總，只有 total 時仍算實際，超出 input+output 的 Token 以 output 單價保守計；Anthropic 的 cache read／cache creation Token 併入 input。有實際 usage 的那次以實際值計入煞車，否則以估算值計入，儀表板白話標示；金額以微美元整數比較，價格表為估算參考而非帳單。本機模型的 estimate 與 actual 也分開保存並依模型統計，仍不計入煞車。記帳失敗採 fail-open，不影響回覆，只在日記寫入一筆四欄安全錯誤紀錄（畫面「聊天紀錄」），不輸出原始錯誤。用量帳本保留 62 天，不含憑據或訊息原文。
 - **無充值誘導。** 預算功能與相關文字不附任何付費、訂閱、充值或外部連結；關閉風險與本機免費文字通過既有請求台詞過濾規則，撒嬌兩場景的 0.001 機率、7 天冷卻與台詞分池不變。精簡模式聊天後仍可能出現的 0.001 每日請求屬聊天互動，不是主動聯繫。所有可調數值與位置見 `docs/budget.md`。
 
+## 18. 表達豐富化的安全邊界
+- **稱呼與做夢摘要。** 稱呼只接受四種固定句型與 1–20 字名稱，拒絕控制字元；聊天更改稱呼即時回覆、不呼叫模型，回顧提醒每 30 天最多一次且可關閉。做夢摘要在睡眠期間由本地日記與隨筆整理，不呼叫模型、不發網路請求，明確標示是本地摘要而非真實經歷，並排除帶 `errorCategory` 的錯誤紀錄。
+- **貼圖。** 貼圖只從本機 `stickers/` 目錄掃描，限 `.png`／`.jpg`／`.jpeg`／`.gif`／`.webp`／`.svg`；掃描與新增都套用單檔 2 MB 與最多 100 張上限，超過者略過或拒絕；刪除與新增都限制在該目錄內並拒絕路徑穿越。新增可用本機 `sourcePath`（上限 2 MB，會複製進目錄）或 HTTP `dataBase64`，後者受 64 KB 請求內文上限限制；API 只綁 `127.0.0.1` 並檢查 token 與 Origin。所有送往平台的路徑（`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending 核准與舊確認路徑）在送出前只要草稿帶 `stickerId`，都會無條件檢查貼圖仍存在且名稱、情緒與中文標籤通過 SafetyGate；不存在、已刪除或未通過者一律拒絕，不建立送出紀錄也不呼叫平台。貼圖目前只在本機目錄與送出前檢查，不會自動上傳，也不會隨平台貼文附帶圖片（平台 payload 不帶貼圖）。
+- **二級回覆審核。** 平台 `reply`／`comment` 草稿預設保持 pending，須經預覽、修改、核准或駁回；修改仍走 SafetyGate 與文字長度限制。審核逾時（預設 1440 分鐘，以宿主時間計算）只標示逾時，不自動送出；核准時附帶的貼圖會重新檢查存在與 SafetyGate。`post` 流程不變，關閉審核後回覆與留言才可直接送出，但附帶貼圖仍先通過 SafetyGate。
+- **記憶匯出／匯入與多實例。** 匯出提供 JSON 與白話 Markdown；匯入先在暫存記憶體驗證格式與政策欄位，`decayPolicy` 只能是含 `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object、有限數字，`halfLifeDays` 大於 0 且不超過 3650、`minWeight` 與 `pinWeight` 大於 0 且不超過 1 且 `minWeight` 不得高於 `pinWeight`；不合法政策、危機句、未過 SafetyGate、未知類型或欄位等一律在還原前拒絕，失敗時不覆蓋現有記憶也不寫入原句。合法政策會套用到記憶並同步 `settings.life.memory`，缺少 `decayPolicy` 則沿用目前政策。一般載入狀態時，危機句記憶會逐筆丟棄並記一筆不含原句的安全錯誤紀錄（其餘記憶與生活設定保留），匯入路徑仍拒絕危機句；載入時不合法或衝突的衰減設定只 salvage 衰減欄位並記安全錯誤紀錄，不重置其他生活設定。多實例以設定檔目錄隔離，實例 ID 限英數字、底線與連字號並拒絕路徑穿越；切換只改變使用中的狀態檔，不複製或合併資料，匯出匯入只影響單一實例；人設檔（`persona.local.json` 或 `personaPath`）目前所有實例共用，切換不取消已在進行中的非同步 tick。
+- **安全行為不變。** 表達豐富化不新增付費、訂閱、充值或外部連結；P0 危機干預（不呼叫模型、不存原句、清除撒嬌與待處理安靜時段候選）、elevated 本地支持、AI 身分提醒、錯誤分類、三處拆分與憲章逐字皆維持不變。所有可調數值與位置見 `docs/expression.md`。
 ---
-
 謝謝你讀完！如果只記三件事，請記這三件：憑據不要提交、錯誤原文不要外傳、unknown 不要重發。其他的，交給上面這些檢查慢慢守著就好。
 
 ---
@@ -172,6 +178,13 @@
   refused, never silently overwritten; recovery is explicit quarantine
   (`StateStore.quarantine()` / `FileQuotaStore.quarantine()`). Quota ledgers store only SHA-256
   credential fingerprints. See `docs/host/state-contract.md`.
+- The integrity manifest `SHA256SUMS` hashes text files after newline
+  normalization only (`.bat`/`.ps1` to CRLF, everything else to LF) without
+  adding a trailing newline, and hashes binary images (`.webp`/`.png`/
+  `.jpg`/`.jpeg`/`.gif`/`.ico`) as raw bytes, so every entry can be verified
+  with `sha256sum -c` against the checked-out bytes. Binary formats are
+  marked `binary` in `.gitattributes` to prevent line-ending conversion;
+  changing any single byte changes the hash.
 - X owned-read pricing and likes trust only the API-verified token identity.
 - The safety gate's secret detection is heuristic: it blocks common
   credential formats and assignments, but cannot guarantee catching every
@@ -726,6 +739,59 @@
   daily request that can follow a compact chat is a chat interaction, not
   proactive contact. Every adjustable value and its location are listed in
   `docs/budget.md`.
+- **Expression enrichment boundaries.** Nicknames accept only four fixed
+  chat sentences and 1–20 characters, rejecting control characters; chat
+  changes reply immediately without a model call, and the review reminder
+  appears at most once every 30 days and can be disabled. Sleep-time dream
+  summaries are built locally from diary entries and notes with no model
+  call and no network request, state plainly that they are local summaries
+  rather than experienced dreams, and exclude entries carrying
+  `errorCategory`. Stickers are scanned only from the local `stickers/`
+  directory (`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.svg`); both scanning and
+  adding enforce 2 MB per file and at most 100 images, skipping or rejecting
+  excess entries, and add/delete stays inside that directory and rejects
+  path traversal. Adding accepts a local `sourcePath` (up to 2 MB, copied
+  into the directory) or HTTP `dataBase64`, the latter bounded by the 64 KB
+  request-body limit; these APIs bind only to `127.0.0.1` and check the
+  token and Origin. On every platform send path (automatic `post`, direct
+  `reply`/`comment` with review disabled, pending approval, and the legacy
+  confirm path), a draft carrying `stickerId` unconditionally checks that
+  the sticker still exists and that its name, emotion, and label pass
+  SafetyGate; missing, deleted, or unsafe stickers are rejected without
+  creating a send record or calling the platform. Stickers currently live
+  only in the local directory and the pre-send check; nothing uploads
+  automatically, and platform posts do not carry sticker images. Platform
+  `reply`/`comment` drafts stay pending by default for preview, edit,
+  approve, or reject; edits still pass SafetyGate and length limits,
+  timeout (default 1440 minutes, measured with host time) marks the draft
+  expired without auto-sending, and approval re-checks any attached sticker.
+  `post` is unchanged, and only disabling review allows direct reply/comment
+  sends, though any attached sticker still passes SafetyGate first. Memory
+  export offers JSON and plain-language Markdown; import validates format
+  and policy fields in temporary memory, requires any `decayPolicy` to be a
+  plain object with exactly `halfLifeDays`, `minWeight`, and `pinWeight` as
+  finite numbers (`halfLifeDays` > 0 and <= 3650, `minWeight` and
+  `pinWeight` > 0 and <= 1, `minWeight` <= `pinWeight`), rejects invalid
+  policies, crisis wording, SafetyGate failures, unknown types or fields
+  before restore, never overwrites existing memory or writes the original
+  text on failure, applies a valid policy and syncs `settings.life.memory`,
+  and keeps the current policy when `decayPolicy` is absent. Normal state
+  loading drops crisis memory entries one by one with one safe error record
+  without the original wording while keeping other memory and life
+  settings; import still rejects crisis wording. Invalid or conflicting
+  decay settings on load are salvaged per field with a safe error record
+  instead of resetting other life settings. Profiles
+  isolate state by directory, restrict profile IDs to letters, digits,
+  underscore, and hyphen, and reject path traversal; switching changes only
+  the active state file without copying or merging data, and export/import
+  affects one profile only. The persona file (`persona.local.json` or
+  `personaPath`) is currently shared by all profiles, and switching does
+  not cancel an in-flight async tick. Expression enrichment adds no paid, subscription, top-up,
+  or external links; P0 crisis handling (no model call, no original text
+  stored, affection and pending quiet-hours candidates cleared), elevated
+  local support, the AI identity reminder, error classification, the
+  three-part split, and verbatim charter text are unchanged. Every
+  adjustable value and its location are listed in `docs/expression.md`.
 - **Risk circuit breakers** back off per platform on repeated
   429/403/5xx: reads are refused and auto writes held as pending during
   cooldown, then a single half-open probe decides recovery. Breaker
