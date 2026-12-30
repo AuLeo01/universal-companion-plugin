@@ -359,7 +359,7 @@ export function renderReleaseNotes({
   - \`${zipName}\`：${zipSize} bytes，\`${zipSha256}\`
   - \`${tarName}\`：${tarSize} bytes，\`${tarSha256}\`
 - 壓縮包裡附有 \`SHA256SUMS\`。解壓後在資料夾內執行 \`sha256sum -c SHA256SUMS\`，就能一次核對所有檔案的指紋（Windows 可用 PowerShell 的 \`Get-FileHash\`，或先略過這一步）。
-- 小提醒：解壓後的 \`INSTALL-ME-FIRST_zh-TW.md\`／\`INSTALL-ME-FIRST_en.md\` 目前仍以舊的「從倉庫下載啟動檔」流程描述，尚未同步成這頁的 Release 壓縮包流程；如果兩邊寫的不一樣，請以本頁步驟為準。
+- 小提醒：解壓後的 \`INSTALL-ME-FIRST_zh-TW.md\`／\`INSTALL-ME-FIRST_en.md\` 假設你已經拿到並解壓了安裝套件，寫的是直接在那個資料夾裡雙擊啟動檔，沒有說明要先從本頁下載哪個壓縮包；如果兩邊寫的不一樣，請以本頁步驟為準。
 
 ### 第一次見面：三個平台怎麼開始
 
@@ -384,10 +384,11 @@ export function renderReleaseNotes({
 4. 如果沒有「以程式執行」這個選項，先到檔案內容的「權限」勾選「允許以程式執行」，再雙擊一次。
 5. 看到文字視窗後，照下面的「第一次啟動會看到什麼」走。
 
-**第一次啟動會看到什麼（三個平台都一樣）**
+**第一次啟動會看到什麼（三個平台大致相同）**
+三個平台大致相同；Windows 與 macOS 在無法確認 Node.js 簽章時，可能會多問一次要不要繼續使用（Y/N），Linux 沒有這一關。
 1. 啟動器會先檢查 Node.js 22.13.0 或更新版本。若沒有或版本太舊，它會自動打開官方下載頁（https://nodejs.org/en/download）：Windows 選 Windows Installer（.msi）、macOS 選 macOS Installer（.pkg）、Linux 下載 Linux Binary（.tar.xz）到 Downloads。Linux 不用自己解壓縮，啟動器會核對官方 SHA-256 後自動解壓到你的本機使用者資料夾（需要系統有 \`curl\`、\`sha256sum\`、\`tar\`；若沒有，請改用系統的圖形軟體管理器安裝 Node.js）。安裝完成後回到文字視窗按 Enter，啟動器會重新檢查。
-2. 檢查通過後，它會先跑本機檢查、下載官方檔案到你的「文件」資料夾，再跑一次官方檢查；通常大約需要 5–10 分鐘（依電腦速度與網路而定，慢一點請讓它繼續跑）。文字視窗會一行一行顯示進度，請不要關閉視窗；不用自己打指令，也不用 \`npm install\`。
-3. 跑完後會看到一連串設定問題（平台金鑰、安靜時段、時區、人設）。想先試試看，全部都可以直接按 Enter 略過或使用預設值，之後在設定頁慢慢補；時區按 Enter 會使用自動抓到的系統時區。
+2. 檢查通過後，它會先跑本機檢查、下載官方檔案到你的「文件」資料夾，再跑一次官方檢查；通常大約需要 5–10 分鐘（依電腦速度與網路而定）。文字視窗會一行一行顯示進度，請不要關閉視窗；不用自己打指令，也不用 \`npm install\`。如果其中一次檢查花超過約 3 分鐘而停下來，文字視窗會顯示「安裝或檢查未完成」的訊息並提示再試；重新雙擊啟動檔再跑一次即可。
+3. 跑完後會看到一連串設定問題（平台金鑰、安靜時段、時區、人設）。想先試試看，全部都可以直接按 Enter 略過或使用預設值，之後在設定頁慢慢補；時區若抓到系統時區，按 Enter 會直接使用，抓不到時按 Enter 會先略過，之後可在設定頁選。
 4. 最後一題問「要現在開啟本地宿主看看嗎？（y/N）：」時，輸入 \`y\` 再按 Enter。
 5. 成功時，文字視窗會顯示「本機網頁：http://127.0.0.1:...」和「按 Ctrl+C 或關閉此視窗即可結束」，瀏覽器通常會自動打開這個只有你這台電腦連得到的本機網頁。若瀏覽器沒有自動打開，把文字視窗顯示的網址貼到瀏覽器即可。
 6. 文字視窗也會顯示安裝位置（在你的「文件」資料夾）；以後要再開，打開那個資料夾，雙擊同一個 \`START_HERE_*\` 啟動檔即可。
@@ -458,7 +459,7 @@ Go to this project's GitHub Release page and choose the file for your computer:
   - \`${zipName}\`: ${zipSize} bytes, \`${zipSha256}\`
   - \`${tarName}\`: ${tarSize} bytes, \`${tarSha256}\`
 - The archive includes \`SHA256SUMS\`; after extracting, run \`sha256sum -c SHA256SUMS\` in the folder to check every file's fingerprint at once (on Windows you can use PowerShell's \`Get-FileHash\` or skip this step for now).
-- A small note: the \`INSTALL-ME-FIRST_zh-TW.md\` / \`INSTALL-ME-FIRST_en.md\` guides inside the archive still describe the older flow of downloading launcher files from the repository and have not yet been updated to this page's Release archive flow; if the two differ, follow the steps on this page.
+- A small note: the \`INSTALL-ME-FIRST_zh-TW.md\` / \`INSTALL-ME-FIRST_en.md\` guides inside the archive assume you already have the extracted installer package and tell you to double-click the launcher inside that folder; they do not explain which archive to download from this page first. If the two differ, follow the steps on this page.
 
 ### First meeting: how to start on each platform
 
@@ -483,10 +484,11 @@ Go to this project's GitHub Release page and choose the file for your computer:
 4. If that option is missing, open the file's Properties, tick "Allow executing file as program" under Permissions, and double-click again.
 5. When the text window appears, follow "What happens on first launch" below.
 
-**What happens on first launch (the same on all three platforms)**
+**What happens on first launch (mostly the same on all three platforms)**
+The three platforms are mostly the same; on Windows and macOS, if the launcher cannot verify the Node.js signature, it may ask once whether to continue (Y/N); Linux does not have this step.
 1. The launcher first checks for Node.js 22.13.0 or newer. If it is missing or too old, the launcher opens the official download page (https://nodejs.org/en/download): choose the Windows Installer (.msi) on Windows, the macOS Installer (.pkg) on macOS, or download the Linux Binary (.tar.xz) to Downloads on Linux. On Linux you do not need to extract it yourself: the launcher verifies the official SHA-256 and extracts it into your local user folder (this needs \`curl\`, \`sha256sum\`, and \`tar\`; if they are missing, install Node.js with your system's graphical package manager). After installing, return to the text window and press Enter to check again.
-2. Once Node.js is ready, the launcher runs a local check, downloads the official files to your Documents folder, and runs another official check; this usually takes about 5–10 minutes (depending on your computer and connection, so let it keep running if it is slower). The window shows progress line by line; please leave it open. You do not need to type commands or run \`npm install\`.
-3. After that you will see a series of setup questions (platform keys, quiet hours, time zone, and persona). To try things first, you can press Enter to skip or accept the defaults for all of them and fill them in later on the settings page; pressing Enter for the time zone uses the system time zone detected automatically.
+2. Once Node.js is ready, the launcher runs a local check, downloads the official files to your Documents folder, and runs another official check; this usually takes about 5–10 minutes (depending on your computer and connection). The window shows progress line by line; please leave it open. You do not need to type commands or run \`npm install\`. If one of the checks takes longer than about 3 minutes and stops, the text window shows an “安裝或檢查未完成” (Installation or check did not finish) message and asks you to try again; double-click the launcher again to retry.
+3. After that you will see a series of setup questions (platform keys, quiet hours, time zone, and persona). To try things first, you can press Enter to skip or accept the defaults for all of them and fill them in later on the settings page; for the time zone, pressing Enter uses the detected system time zone when one is found, and skips it for now when none is detected so you can choose it later on the settings page.
 4. At the final question, "要現在開啟本地宿主看看嗎？（y/N）：" (Do you want to open the local host now?), type \`y\` and press Enter.
 5. When it succeeds, the text window shows "本機網頁：http://127.0.0.1:..." (Local page: ...) and "按 Ctrl+C 或關閉此視窗即可結束" (Press Ctrl+C or close this window to finish), and your browser usually opens the local page automatically; only this computer can reach it. If the browser does not open by itself, paste the address shown in the text window into your browser.
 6. The text window also shows the installation location (in your Documents folder); to open the app again later, open that folder and double-click the same \`START_HERE_*\` launcher.
