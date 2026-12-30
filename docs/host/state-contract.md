@@ -424,8 +424,8 @@ own data under `stateDir` in two separate subdirectories:
   review disabled, and pending approval/confirm; missing, deleted, or
   unsafe stickers are rejected before a send record is created. Stickers
   are not attached to platform payloads. HTTP `dataBase64` sticker uploads
-  are bounded by the 64 KB request-body cap, while local `sourcePath` can
-  add files up to 2 MB. Drafts submitted through `POST /api/drafts/platform`
+  and memory import allow an 8 MB request body (other routes keep 64 KB),
+  so a full 2 MB sticker can be uploaded. Drafts submitted through `POST /api/drafts/platform`
   for `reply`/`comment` stay pending while review is enabled; preview,
   edit, approve, and reject use `POST /api/drafts/preview`, `/edit`,
   `/approve`, `/reject`, and expiry (host time) never auto-sends. Memory
@@ -784,7 +784,7 @@ own data under `stateDir` in two separate subdirectories:
   （`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending
   核准與舊確認）在送出前都經 SafetyGate 檢查，不存在、已刪除或未通過者
   在建立送出紀錄前拒絕。貼圖不隨平台 payload 附帶。HTTP `dataBase64`
-  上傳受 64 KB 請求內文上限限制，本機 `sourcePath` 可新增至 2 MB。
+  上傳與記憶匯入的請求內文上限為 8 MB（其他路由維持 64 KB），可上傳完整 2 MB 貼圖。
   二級審核開啟時，經 `POST /api/drafts/platform` 送出的 `reply`／
   `comment` 草稿維持 pending；預覽、修改、核准、駁回分別使用
   `POST /api/drafts/preview`、`/edit`、`/approve`、`/reject`，逾時以

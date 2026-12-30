@@ -42,7 +42,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
   - `稱呼我為○○`
 - 名稱長度 1–20 字，不接受控制字元；引號會自動去除。
 - 若開啟回顧提醒，每 `reviewIntervalDays` 天（預設 30 天）最多提醒一次，詢問是否仍使用這個稱呼；提醒可獨立關閉，關閉後不再出現。
-- 透過設定頁或 API 儲存 `nickname.value` 時，`lastReviewAt` 會重設為當下時間，下一次回顧提醒從該時刻重新計算間隔。
+- 透過設定頁或 API 把 `nickname.value` 改成不同稱呼時，`lastReviewAt` 才重設為當下時間；儲存相同稱呼不重置回顧計時。
 - 稱呼設定只影響角色對使用者的稱呼，不改變系統提示中的安全規則。
 
 ## 4. 表情包（貼圖）
@@ -50,7 +50,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 - 宿主掃描本機狀態目錄下的 `stickers/` 目錄（含子目錄），只接受 `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg`；掃描與新增都套用單檔上限 2 MB，最多 `maxStickers` 張（預設 100，依 id 排序後取前 100 張），超過大小或上限的檔案會略過。
 - 情緒由檔名或目錄名稱對應：`<情緒>_<名稱>.<副檔名>`、`<情緒>-<名稱>.<副檔名>`，或放在以情緒命名的子目錄中。認不得的前綴會歸為 `neutral`。
 - 情緒標籤：`happy`（開心／快樂／高興／笑）、`sad`（難過／傷心／哭）、`angry`（生氣／怒／氣）、`surprised`（驚訝／吃驚／嚇到）、`love`（喜歡／愛心／撒嬌）、`tired`（累了／想睡／疲倦）、`neutral`（平常／一般／中性，預設）。
-- 使用者可在設定頁或 API 新增、刪除貼圖，也可單張檢查是否可送往平台。新增可用 `sourcePath` 指定本機圖片（上限 2 MB，會複製進 `stickers/`）或 `dataBase64`；HTTP `dataBase64` 受宿主請求內文上限 64 KB 限制（實際可上傳的圖更小），本機 `sourcePath` 可到 2 MB。這些 API 只綁 `127.0.0.1` 並有 token 與 Origin 檢查。
+- 使用者可在設定頁或 API 新增、刪除貼圖，也可單張檢查是否可送往平台。新增可用 `sourcePath` 指定本機圖片（上限 2 MB，會複製進 `stickers/`）或 `dataBase64`；HTTP `dataBase64` 與記憶匯入的請求內文上限為 8 MB（`MAX_IMPORT_BODY_BYTES`），可上傳完整 2 MB 貼圖；其他路由維持 64 KB。這些 API 只綁 `127.0.0.1` 並有 token 與 Origin 檢查。
 - 所有送往平台的路徑在送出前只要草稿帶 `stickerId`，都會無條件檢查該貼圖仍存在且名稱、情緒與中文標籤通過 SafetyGate；`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending 草稿的核准與舊確認路徑都一樣。不存在、已刪除或未通過者一律拒絕，不建立送出紀錄也不呼叫平台；送出的紀錄與底層 write journal 都會保留 `stickerId`，已送出草稿的 `pendingMeta` 會清除，不會累積。
 - 貼圖目前只存在本機狀態目錄與送出前的 SafetyGate 檢查，不會自動上傳到任何平台，也不會隨平台貼文附帶圖片（平台 payload 不帶貼圖）。
 
@@ -67,7 +67,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 
 - 狀態以設定檔 ID 隔離：預設實例使用原本的狀態目錄，其他實例使用 `<狀態目錄>/profiles/<id>`。各實例的記憶、日記、預算、草稿、貼圖、設定與用量帳本各自獨立。
 - 切換實例只切換目前使用的狀態檔，不複製或合併彼此的資料；切換後畫面與 API 只讀寫該實例的狀態。
-- 人設檔（`persona.local.json` 或 `personaPath`）目前不依實例分開，所有實例共用同一份人設；切換實例不會取消已在進行中的非同步 tick，切換後的新操作使用新實例。
+- 人設檔（`persona.local.json` 或 `personaPath`）目前不依實例分開，所有實例共用同一份人設；生活閉環 tick 進行中會拒絕切換實例（請稍後再試），避免進行中的工作寫入另一個實例。
 - 建立與切換可從設定頁或 API 操作；預設實例永遠存在，不可刪除。實例 ID 會正規化並限制在安全字元內，避免路徑穿越。
 - 匯出與匯入以單一實例為單位，還原後不會影響其他實例。
 
@@ -84,14 +84,14 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 | `STICKER_POLICY.maxStickers` | 100 | 固定上限 | `src/expression.mjs` | 本機貼圖張數上限 |
 | `STICKER_POLICY.maxNameLength` | 40 | 40 字截斷 | `src/expression.mjs` | 貼圖顯示名稱長度上限 |
 | `STICKER_POLICY.extensions` | `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg` | 固定清單 | `src/expression.mjs` | 允許的貼圖副檔名 |
-| 貼圖單檔大小 | 2 MB | 固定上限 | `src/local-host.mjs` | 掃描與新增貼圖的檔案大小上限；HTTP base64 上傳另受 64 KB body 限制 |
+| 貼圖單檔大小 | 2 MB | 固定上限 | `src/local-host.mjs` | 掃描與新增貼圖的檔案大小上限；HTTP base64 上傳 body 上限 8 MB |
 | `DREAM_POLICY.retentionDays` | 90（沿用日記保留天數） | 1–3650（日記設定） | `src/expression.mjs`、`src/local-host.mjs`（`settings.life.memory.diaryRetentionDays`） | 做夢摘要取用資料的天數 |
 | `DREAM_POLICY.maxSourceEntries` | 8 | 固定上限 | `src/expression.mjs` | 做夢摘要最多取用的日記／隨筆筆數 |
 | `DREAM_POLICY.maxSnippetChars` | 120 | 固定上限 | `src/expression.mjs` | 每筆摘要擷取字數 |
 | `MAX_NOTES` | 300 | 固定上限 | `src/local-host.mjs` | 隨筆保留筆數 |
 | `REPLY_REVIEW_POLICY.defaultEnabled` | true | true／false | `src/expression.mjs`、`src/local-host.mjs`（`settings.replyReview.enabled`） | 二級回覆審核預設開關 |
 | `REPLY_REVIEW_POLICY.defaultTimeoutMinutes` | 1440 | 1–43200（設定驗證） | `src/expression.mjs`、`src/local-host.mjs`（`settings.replyReview.timeoutMinutes`） | 草稿審核逾時（分鐘），逾時不自動送出 |
-| `MAX_BODY_BYTES` | 64 KB | 固定上限 | `src/local-host.mjs` | 本地宿主 HTTP 請求內文大小上限（base64 貼圖上傳受此限制） |
+| `MAX_BODY_BYTES` | 64 KB | 固定上限 | `src/local-host.mjs` | 本地宿主一般 HTTP 請求內文上限；記憶匯入與貼圖上傳例外 8 MB |
 
 以上數值若未在設定頁提供欄位，仍可透過設定檔或 API 的對應欄位調整；調整後的行為以本表與各模組常數為準。
 
@@ -141,7 +141,7 @@ Normal loading (for example, the host reading `state.json` after a restart) neve
   - `稱呼我為○○`
 - Names are 1–20 characters; control characters are rejected and surrounding quotes are removed.
 - When review reminders are enabled, at most one reminder appears every `reviewIntervalDays` days (default 30) asking whether to keep the nickname. Reminders can be disabled separately.
-- Saving `nickname.value` through the settings page or API resets `lastReviewAt` to the current time, so the next review reminder is counted from that moment.
+- Changing `nickname.value` to a different nickname through the settings page or API resets `lastReviewAt`; saving the same nickname does not reset the review timer.
 - The nickname only changes how the character addresses the user; it does not alter safety rules in the system prompt.
 
 ## 4. Stickers
@@ -149,7 +149,7 @@ Normal loading (for example, the host reading `state.json` after a restart) neve
 - The host scans `stickers/` under the local state directory (including subdirectories). Accepted extensions are `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`; both scanning and adding enforce a 2 MB per-file limit and `maxStickers` (default 100, sorted by ID and cut at 100), skipping files that exceed either limit.
 - Emotion comes from the file name (`<emotion>_<name>.<ext>`, `<emotion>-<name>.<ext>`) or an emotion-named subdirectory. Unknown prefixes fall back to `neutral`.
 - Emotion tags: `happy` (開心／快樂／高興／笑), `sad` (難過／傷心／哭), `angry` (生氣／怒／氣), `surprised` (驚訝／吃驚／嚇到), `love` (喜歡／愛心／撒嬌), `tired` (累了／想睡／疲倦), `neutral` (平常／一般／中性, default).
-- Users can add, delete, and check stickers in settings or via API. Adding accepts `sourcePath` for a local image (up to 2 MB, copied into `stickers/`) or `dataBase64`; HTTP `dataBase64` is limited by the host's 64 KB request-body cap (so the usable image is smaller), while local `sourcePath` can reach 2 MB. These APIs bind only to `127.0.0.1` and check the token and Origin.
+- Users can add, delete, and check stickers in settings or via API. Adding accepts `sourcePath` for a local image (up to 2 MB, copied into `stickers/`) or `dataBase64`; HTTP `dataBase64` and memory import allow an 8 MB request body (`MAX_IMPORT_BODY_BYTES`), enough for a full 2 MB sticker; other routes keep the 64 KB cap. These APIs bind only to `127.0.0.1` and check the token and Origin.
 - On every platform send path, a draft carrying `stickerId` unconditionally checks that the sticker still exists and that its name, emotion, and label pass SafetyGate: automatic `post` sends, direct `reply`/`comment` sends with review disabled, pending approval, and the legacy confirm path all behave the same. Missing, deleted, or unsafe stickers are rejected without creating a send record or calling the platform; sent records and the underlying write journal retain `stickerId`, and `pendingMeta` is cleared once a draft is sent so it does not accumulate.
 - Stickers currently live only in the local state directory and the pre-send SafetyGate check; they are never uploaded automatically and are not attached to platform posts (the platform payload carries no sticker).
 
@@ -166,7 +166,7 @@ Normal loading (for example, the host reading `state.json` after a restart) neve
 
 - State is isolated by profile ID: the default profile uses the existing state directory, and other profiles use `<state dir>/profiles/<id>`. Each profile has its own memory, diary, budget, drafts, stickers, settings, and usage ledger.
 - Switching profiles only changes which state file is active; data is never copied or merged between profiles, and the UI and API read and write only the active profile.
-- The persona file (`persona.local.json` or `personaPath`) is currently shared by all profiles rather than isolated per profile; switching profiles does not cancel an in-flight async tick, and new operations after the switch use the new profile.
+- The persona file (`persona.local.json` or `personaPath`) is currently shared by all profiles rather than isolated per profile; switching profiles is refused while a life-loop tick is in flight (retry shortly), so in-flight work cannot write into another profile.
 - Profiles can be created and switched in settings or via API. The default profile always exists and cannot be deleted. Profile IDs are normalized and restricted to safe characters to prevent path traversal.
 - Export and import operate on one profile and never affect others.
 
@@ -183,13 +183,13 @@ Normal loading (for example, the host reading `state.json` after a restart) neve
 | `STICKER_POLICY.maxStickers` | 100 | fixed cap | `src/expression.mjs` | Maximum local stickers |
 | `STICKER_POLICY.maxNameLength` | 40 | truncated at 40 | `src/expression.mjs` | Sticker display-name length |
 | `STICKER_POLICY.extensions` | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg` | fixed list | `src/expression.mjs` | Allowed sticker extensions |
-| Sticker file size | 2 MB | fixed cap | `src/local-host.mjs` | Maximum size for scanning and adding stickers; HTTP base64 uploads are separately capped by the 64 KB body limit |
+| Sticker file size | 2 MB | fixed cap | `src/local-host.mjs` | Maximum size for scanning and adding stickers; HTTP base64 uploads have an 8 MB body cap |
 | `DREAM_POLICY.retentionDays` | 90 (diary retention) | 1–3650 (diary setting) | `src/expression.mjs`, `src/local-host.mjs` (`settings.life.memory.diaryRetentionDays`) | Days of diary/notes used for dream summaries |
 | `DREAM_POLICY.maxSourceEntries` | 8 | fixed cap | `src/expression.mjs` | Maximum source entries per dream summary |
 | `DREAM_POLICY.maxSnippetChars` | 120 | fixed cap | `src/expression.mjs` | Characters kept per entry |
 | `MAX_NOTES` | 300 | fixed cap | `src/local-host.mjs` | Number of notes retained |
 | `REPLY_REVIEW_POLICY.defaultEnabled` | true | true/false | `src/expression.mjs`, `src/local-host.mjs` (`settings.replyReview.enabled`) | Reply-review default |
 | `REPLY_REVIEW_POLICY.defaultTimeoutMinutes` | 1440 | 1–43200 (settings validation) | `src/expression.mjs`, `src/local-host.mjs` (`settings.replyReview.timeoutMinutes`) | Review timeout in minutes; expiry never auto-sends |
-| `MAX_BODY_BYTES` | 64 KB | fixed cap | `src/local-host.mjs` | Local host HTTP request-body limit (base64 sticker uploads are bounded by it) |
+| `MAX_BODY_BYTES` | 64 KB | fixed cap | `src/local-host.mjs` | Default local host HTTP request-body limit; memory import and sticker upload allow 8 MB |
 
 Values without a settings-page field can still be adjusted through the settings file or API; behavior follows this table and the module constants.

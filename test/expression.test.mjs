@@ -1091,3 +1091,81 @@ test('profiles isolate diary, pending drafts, and usage ledger across switches',
   assert.equal(snapshot.write.pendingDrafts.some((draft) => draft.id === defaultDraft.record.id), false);
   assert.equal(snapshot.budget.free.today.calls, daughterUsage);
 });
+
+test('nickname review timer only resets when the nickname actually changes', async (t) => {
+  const start = new Date('2026-01-01T12:00:00.000Z');
+  let current = start;
+  const { host } = makeHost(t, { now: () => current });
+  await host.chat('你可以叫我小葵', { now: current });
+  const first = host.snapshot().settings.nickname.lastReviewAt;
+  current = new Date(start.getTime() + 10 * DAY_MS);
+  await host.updateSettings({ nickname: { value: '小葵' } }, { now: current });
+  assert.equal(host.snapshot().settings.nickname.lastReviewAt, first);
+  await host.chat('你可以叫我小葵', { now: current });
+  assert.equal(host.snapshot().settings.nickname.lastReviewAt, first);
+  await host.updateSettings({ nickname: { value: '阿葵' } }, { now: current });
+  assert.equal(host.snapshot().settings.nickname.lastReviewAt, current.toISOString());
+});
+
+test('switching profiles is refused while a life tick is in flight', async (t) => {
+  const { host } = makeHost(t);
+  host.createProfile('daughter', { name: '朵兒' });
+  const tick = host.tickLife();
+  assert.throws(() => host.switchProfile('daughter'), /生活閉環正在處理中/);
+  await tick;
+  assert.equal(host.switchProfile('daughter').profileId, 'daughter');
+});
+
+test('memory import over HTTP accepts bodies larger than the default 64KB cap', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-import-http-'));
+  let server;
+  t.after(async () => {
+    try { await server?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  server = await startLocalHost({
+    root: dir, stateDir: join(dir, 'state'), envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('我在這裡。'),
+    now: () => now, random: () => 0.5, timezone: 'UTC',
+    proactiveIntervalMs: 0, requestChance: 0,
+  });
+  await server.host.chat('我喜歡竹子', { now });
+  const exported = JSON.parse(server.host.exportMemory('json').content);
+  const baseEntry = exported.entries.shortTerm[0];
+  exported.entries.shortTerm = Array.from({ length: 400 }, (_, index) => ({
+    ...baseEntry, id: `life-mem-${index + 100}`, text: `大量記憶 ${index} ${'竹'.repeat(80)}`,
+  }));
+  exported.nextId = 1000;
+  const padded = exported;
+  const res = await fetch(`http://127.0.0.1:${server.port}/api/memory/import`, {
+    method: 'POST',
+    headers: { 'x-ucp-token': server.host.token, 'content-type': 'application/json' },
+    body: JSON.stringify({ content: padded }),
+  });
+  assert.equal(res.status, 200);
+});
+
+test('sticker upload over HTTP accepts base64 bodies larger than 64KB', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ucp-sticker-http-'));
+  let server;
+  t.after(async () => {
+    try { await server?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  server = await startLocalHost({
+    root: dir, stateDir: join(dir, 'state'), envPath: join(dir, '.env'),
+    personaPath: join(dir, 'missing-persona.json'),
+    examplePersonaPath: join(dir, 'missing-example.json'),
+    fetchImpl: async () => localOk('我在這裡。'),
+    now: () => new Date('2026-01-01T12:00:00.000Z'), random: () => 0.5,
+    timezone: 'UTC', proactiveIntervalMs: 0, requestChance: 0,
+  });
+  const dataBase64 = Buffer.alloc(100 * 1024, 7).toString('base64');
+  const res = await fetch(`http://127.0.0.1:${server.port}/api/stickers/add`, {
+    method: 'POST',
+    headers: { 'x-ucp-token': server.host.token, 'content-type': 'application/json' },
+    body: JSON.stringify({ dataBase64, fileName: 'happy_big.png', emotion: 'happy' }),
+  });
+  assert.equal(res.status, 200);
+});

@@ -72,6 +72,9 @@ const MAX_DIARY = 300;
 const MAX_NOTES = 300;
 const MAX_WELLBEING_EVENTS = 50;
 const MAX_BODY_BYTES = 64 * 1024;
+// Memory import/export round-trips and base64 sticker uploads (2 MB file)
+// legitimately exceed the default body cap; only those routes get more room.
+const MAX_IMPORT_BODY_BYTES = 8 * 1024 * 1024;
 const PROVIDERS = Object.freeze(['local', 'openai', 'anthropic', 'gemini']);
 const DEFAULT_MODELS = Object.freeze({
   local: 'llama3.2',
@@ -2218,7 +2221,7 @@ export class LocalCompanionHost {
     if (parsed) {
       const previous = nickname.value;
       nickname.value = parsed.value;
-      nickname.lastReviewAt = at.toISOString();
+      if (previous !== parsed.value) nickname.lastReviewAt = at.toISOString();
       const line = previous === parsed.value
         ? `好，我還是叫你「${parsed.value}」。`
         : `好，之後我就叫你「${parsed.value}」。`;
@@ -3552,6 +3555,9 @@ export class LocalCompanionHost {
   }
 
   switchProfile(id) {
+    if (this.#lifeInFlight) {
+      throw new Error('生活閉環正在處理中，請稍後再切換實例，避免進行中的工作寫入另一個實例。');
+    }
     const normalized = normalizeProfileId(id);
     if (normalized === this.#profileId) {
       return { message: '已經是這個實例。', profileId: normalized, state: this.snapshot() };
@@ -3751,8 +3757,10 @@ export class LocalCompanionHost {
         } else {
           const value = normalizeNickname(payload.nickname.value);
           if (value === null) throw new TypeError(`稱呼必須是 1 到 ${NICKNAME_POLICY.maxLength} 個字`);
+          if (settings.nickname.value !== value) {
+            settings.nickname.lastReviewAt = toDate(now, 'now').toISOString();
+          }
           settings.nickname.value = value;
-          settings.nickname.lastReviewAt = toDate(now, 'now').toISOString();
         }
       }
       if (payload.nickname.reviewEnabled !== undefined) {
@@ -4197,12 +4205,12 @@ function json(res, status, body) {
   res.end(text);
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > MAX_BODY_BYTES) {
+    if (total > maxBytes) {
       const error = new Error('request body is too large');
       error.statusCode = 413;
       throw error;
@@ -4372,7 +4380,7 @@ export async function startLocalHost(options = {}) {
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/memory/import') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, MAX_IMPORT_BODY_BYTES);
         json(res, 200, host.importMemory(body.content ?? body));
         return;
       }
@@ -4390,7 +4398,7 @@ export async function startLocalHost(options = {}) {
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/stickers/add') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, MAX_IMPORT_BODY_BYTES);
         json(res, 200, host.addSticker({
           sourcePath: body.sourcePath ?? null,
           dataBase64: body.dataBase64 ?? null,
