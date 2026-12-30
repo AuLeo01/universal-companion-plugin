@@ -406,20 +406,111 @@ test('launcher local and official checks have no fixed wall-clock timeout and st
 
   assert.throws(
     () => runLocalCheck('/tmp/ucp-local-root', { spawn: () => ({ error: new Error('ENOENT') }) }),
-    /無法啟動安裝套件自我檢查/,
+    /找不到或無法執行 Node\.js/,
   );
   assert.throws(
     () => runLocalCheck('/tmp/ucp-local-root', { spawn: () => ({ status: 1 }) }),
-    /安裝套件本機完整性或回歸測試未通過/,
+    /本機檢查沒有通過/,
   );
   assert.throws(
     () => runOfficialCheck('/tmp/ucp-official-root', { spawn: () => ({ error: new Error('ENOENT') }) }),
-    /無法執行官方檢查/,
+    /找不到或無法執行 Node\.js/,
   );
   assert.throws(
     () => runOfficialCheck('/tmp/ucp-official-root', { spawn: () => ({ status: 1 }) }),
-    /官方檢查未通過（結束狀態 1）/,
+    /官方檢查沒有通過/,
   );
+});
+
+test('launcher check failures tell the user what happened without blaming Node.js for test failures', async () => {
+  const { runLocalCheck, runOfficialCheck } = await import('../scripts/first-run.mjs');
+  const errorWithCode = (code) => Object.assign(new Error(`stub failure ${code}`), { code });
+  const cases = [
+    {
+      name: 'ENOENT',
+      branch: 'node',
+      result: { error: errorWithCode('ENOENT'), status: null, signal: null },
+      expected: /找不到或無法執行 Node\.js/,
+      forbidden: /沒有通過|測試失敗/,
+    },
+    {
+      name: 'EACCES',
+      branch: 'node',
+      result: { error: errorWithCode('EACCES'), status: null, signal: null },
+      expected: /找不到或無法執行 Node\.js/,
+      forbidden: /沒有通過|測試失敗/,
+    },
+    {
+      name: 'ENOBUFS',
+      branch: 'buffer',
+      result: { error: errorWithCode('ENOBUFS'), status: null, signal: 'SIGTERM' },
+      expected: /輸出太多.*截斷.*不是測試失敗/,
+      forbidden: /找不到或無法執行 Node\.js/,
+    },
+    {
+      name: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      branch: 'buffer',
+      result: { error: errorWithCode('ERR_CHILD_PROCESS_STDIO_MAXBUFFER'), status: null, signal: 'SIGTERM' },
+      expected: /輸出太多.*截斷.*不是測試失敗/,
+      forbidden: /找不到或無法執行 Node\.js/,
+    },
+    {
+      name: 'ETIMEDOUT',
+      branch: 'timeout',
+      result: { error: errorWithCode('ETIMEDOUT'), status: null, signal: 'SIGTERM' },
+      expected: /時間上限中止.*不是 Node\.js 的問題/,
+      forbidden: /找不到或無法執行 Node\.js/,
+    },
+    {
+      name: 'SIGINT',
+      branch: 'interrupted',
+      result: { status: null, signal: 'SIGINT' },
+      expected: /被中斷.*重新雙擊啟動檔/,
+      forbidden: /找不到或無法執行 Node\.js|沒有通過/,
+    },
+    {
+      name: 'status1',
+      branch: 'failed',
+      result: { status: 1, signal: null },
+      expected: /沒有通過.*紅色叉叉.*第一個失敗的測試名稱/,
+      forbidden: /請確認 Node\.js 可執行|找不到或無法執行 Node\.js/,
+    },
+  ];
+  const runners = [
+    { label: 'local', run: (result) => runLocalCheck('/tmp/ucp-local-root', { spawn: () => result }) },
+    {
+      label: 'official',
+      run: (result) => runOfficialCheck('/tmp/ucp-official-root', {
+        spawn: () => ({ stdout: '', stderr: '', ...result }),
+      }),
+    },
+  ];
+  for (const { label, run } of runners) {
+    const messagesByBranch = new Map();
+    for (const { name, branch, result, expected, forbidden } of cases) {
+      let caught;
+      try {
+        run(result);
+      } catch (error) {
+        caught = error;
+      }
+      assert.ok(caught, `${label} ${name} should fail`);
+      assert.equal(caught.name, 'InstallerFailure', `${label} ${name}`);
+      assert.match(caught.message, expected, `${label} ${name}`);
+      assert.doesNotMatch(caught.message, forbidden, `${label} ${name}`);
+      assert.doesNotMatch(caught.message, /stub failure|\/tmp\/ucp-/, `${label} ${name}`);
+      if (branch === 'buffer' && label === 'official') {
+        assert.match(caught.message, /20 MB/, `${label} ${name}`);
+      }
+      if (messagesByBranch.has(branch)) {
+        assert.equal(caught.message, messagesByBranch.get(branch), `${label} ${branch} should share one message`);
+      } else {
+        messagesByBranch.set(branch, caught.message);
+      }
+    }
+    assert.equal(messagesByBranch.size, 5, `${label} should cover five distinct failure branches`);
+    assert.equal(new Set(messagesByBranch.values()).size, 5, `${label} branches should not share messages`);
+  }
 });
 
 test('an unlisted test file is rejected before the test runner executes it', async () => {

@@ -431,6 +431,8 @@ export function renderReleaseNotes({
 ### 遇到問題怎麼辦？
 - 先看啟動器視窗的訊息；它會用白話告訴你下一步，不會顯示原始錯誤。
 - 如果 Node.js 版本太舊，照啟動器打開的官方下載頁安裝新版本，再回視窗按 Enter。
+- 如果畫面說檢查被中斷（例如按到 Ctrl+C），直接重新雙擊啟動檔再跑一次即可。
+- 如果畫面說檢查沒有通過，往上看紅色叉叉那幾行，記下第一個失敗的項目；重新執行仍失敗再回報。不要因為畫面提到 Node.js 就去重裝 Node.js。
 - 如果防毒或系統提示擋住啟動檔，只有在你確認檔案來自本專案 Release 頁面時才選擇繼續；不確定就先停下，不要關閉防毒。
 - 詳細設定與行為可以看解壓後的 \`README.md\` 與 \`docs/\` 資料夾；需要技術細節時再讀即可。
 
@@ -531,6 +533,8 @@ The three platforms are mostly the same; on Windows and macOS, if the launcher c
 ### If something goes wrong
 - Check the launcher window first; it explains the next step in plain language and never shows raw errors.
 - If Node.js is too old, install the newer version from the official download page the launcher opens, then return to the window and press Enter.
+- If the window says the check was interrupted (for example, you pressed Ctrl+C), just double-click the launcher again to run it once more.
+- If it says a check did not pass, look up at the red X lines and note the first failed item; report it if it still fails after rerunning. Do not reinstall Node.js just because the message mentions Node.js.
 - If antivirus or the system blocks the launcher, continue only if you are sure the file came from this project's Release page; if unsure, stop and do not disable antivirus.
 - For detailed settings and behavior, read \`README.md\` and the \`docs/\` folder after extracting; there is no need to read them until you want the technical details.
 

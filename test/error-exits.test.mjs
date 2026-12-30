@@ -652,9 +652,9 @@ test('B4 round 4 baseline rejects duplicate approved fingerprints and unapproved
   const originalFirstRun = readFileSync(firstRun, 'utf8');
   const originalBaseline = JSON.parse(readFileSync(baselineFile, 'utf8'));
 
-  const removedLine = "    console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');";
+  const removedLine = "console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');";
   assert.ok(originalFirstRun.includes(removedLine));
-  writeFileSync(firstRun, originalFirstRun.replace(removedLine, "    console.log('ok');"));
+  writeFileSync(firstRun, originalFirstRun.replace(removedLine, "console.log('ok');"));
   const duplicateLine = lastLineNumberAfterAppend(localHost, "console.error('本地宿主無法啟動：請確認 Node.js 可執行後再試。');\n");
 
   const duplicate = {
@@ -709,7 +709,7 @@ test('B4 round 4 baseline allows legal shrink relative to parent and rejects tim
   const baselineFile = join(dir, 'scripts', 'error-exits-baseline.json');
   const originalFirstRun = readFileSync(firstRun, 'utf8');
   const originalBaseline = JSON.parse(readFileSync(baselineFile, 'utf8'));
-  const removedLine = "    console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');";
+  const removedLine = "console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');";
   assert.ok(originalFirstRun.includes(removedLine));
   const git = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
   assert.equal(git(['init']).status, 0);
@@ -719,7 +719,7 @@ test('B4 round 4 baseline allows legal shrink relative to parent and rejects tim
   assert.equal(git(['commit', '-m', 'base']).status, 0);
   const baseCommit = git(['rev-parse', 'HEAD']).stdout.trim();
 
-  writeFileSync(firstRun, originalFirstRun.replace(removedLine, "    console.log('ok');"));
+  writeFileSync(firstRun, originalFirstRun.replace(removedLine, "console.log('ok');"));
   const shrunkWrite = runScript(dir, ['--write-baseline']);
   assert.equal(shrunkWrite.status, 0, `${shrunkWrite.stdout}\n${shrunkWrite.stderr}`);
   const afterShrink = JSON.parse(readFileSync(baselineFile, 'utf8'));

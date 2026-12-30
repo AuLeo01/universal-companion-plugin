@@ -1,23 +1,23 @@
 {
   "version": 1,
   "maxEntries": 13,
-  "digest": "bf95d7146940e1df14c359a5c094156115e7ce292b89214a80a44fe6697072fc",
+  "digest": "6edbe48480248908d6d102970a21a978dff822d1d88374cef25cbe8a11b82005",
   "entries": [
     {
       "file": "scripts/first-run.mjs",
-      "line": 585,
+      "line": 611,
       "rule": "naked-stderr",
       "snippet": "if (result.stderr) process.stderr.write(result.stderr);"
     },
     {
       "file": "scripts/first-run.mjs",
-      "line": 975,
+      "line": 1010,
       "rule": "naked-console-error",
       "snippet": "console.error(`\\n安裝或檢查未完成：${safeText}`);"
     },
     {
       "file": "scripts/first-run.mjs",
-      "line": 976,
+      "line": 1012,
       "rule": "naked-console-error",
       "snippet": "console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');"
     },

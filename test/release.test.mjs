@@ -225,6 +225,7 @@ test('release notes are bilingual, include archive hashes and required facts, an
       '大約', '分鐘', '成功時', '瀏覽器', 'Ctrl+C', '關閉啟動器視窗', '鑰匙',
       'INSTALL-ME-FIRST', '以本頁',
       '沒有固定時間上限', '較慢的電腦', '大致相同', '簽章', '抓不到',
+      '檢查被中斷', '紅色叉叉', '重裝 Node.js',
     ];
     for (const text of zhRequired) assert.ok(notes.includes(text), `release notes missing Chinese fact: ${text}`);
 
@@ -240,6 +241,7 @@ test('release notes are bilingual, include archive hashes and required facts, an
       'about', 'minutes', 'succeeds', 'browser', 'Ctrl+C', 'launcher window', 'keys',
       'INSTALL-ME-FIRST', 'this page',
       'no fixed time limit', 'slower computers', 'mostly the same', 'signature', 'none is detected',
+      'check was interrupted', 'red X', 'reinstall Node.js',
     ];
     for (const text of enRequired) assert.ok(notes.includes(text), `release notes missing English fact: ${text}`);
     assert.match(notes, /(?:自己電腦[^。]{0,40}鑰匙|鑰匙[^。]{0,40}自己電腦)/);

@@ -571,6 +571,32 @@ export function testEnvironment() {
   return env;
 }
 
+function failForSpawnResult(result, {
+  stage,
+  statusMessage,
+  bufferLimitNote = '',
+}) {
+  if (result.error) {
+    const code = result.error.code;
+    if (code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      fail(`${stage}的輸出太多，超過可保留的上限而被截斷，這不是測試失敗。${bufferLimitNote}請重新執行啟動檔；若再次發生，請記下這個情況回報。`);
+    }
+    if (code === 'ETIMEDOUT') {
+      fail(`${stage}被時間上限中止，不是 Node.js 的問題；請重新執行啟動檔再試。`);
+    }
+    fail('啟動器找不到或無法執行 Node.js，請確認 Node.js 22.13.0 以上已安裝，或重新執行啟動檔。');
+  }
+  if (result.signal) {
+    fail(`${stage}被中斷（例如按到 Ctrl+C 或關閉視窗），沒有判定成功或失敗；請重新雙擊啟動檔再跑一次。`);
+  }
+  if (result.status === null || result.status === undefined) {
+    fail(`${stage}沒有正常結束，也沒有判定成功或失敗；請重新執行啟動檔。`);
+  }
+  if (result.status !== 0) {
+    fail(statusMessage);
+  }
+}
+
 export function runOfficialCheck(installationRoot, { spawn = spawnSync } = {}) {
   console.log('\n正在執行剛從官方來源取得的 node scripts/check.mjs（Node.js 語法檢查與自動測試）。');
   console.log('測試使用模擬資料，不會使用你的 API 金鑰或發送平台貼文。\n');
@@ -583,8 +609,11 @@ export function runOfficialCheck(installationRoot, { spawn = spawnSync } = {}) {
   });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
-  if (result.error) fail('無法執行官方檢查：請確認 Node.js 可執行後再試。');
-  if (result.status !== 0) fail(`官方檢查未通過（結束狀態 ${result.status}）。`);
+  failForSpawnResult(result, {
+    stage: '官方檢查',
+    bufferLimitNote: '官方檢查最多保留約 20 MB 的輸出。',
+    statusMessage: '官方檢查沒有通過：請往上看紅色叉叉那幾行，記下第一個失敗的測試名稱；重新執行仍失敗就回報。',
+  });
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const testCount = output.match(/ℹ tests\s+(\d+)/)?.[1] ?? '請看上方測試摘要';
   return testCount;
@@ -597,8 +626,10 @@ export function runLocalCheck(root, { spawn = spawnSync } = {}) {
     env: testEnvironment(),
     windowsHide: true,
   });
-  if (result.error) fail('無法啟動安裝套件自我檢查：請確認 Node.js 可執行後再試。');
-  if (result.status !== 0) fail('安裝套件本機完整性或回歸測試未通過；未開始下載官方檔案。');
+  failForSpawnResult(result, {
+    stage: '本機檢查',
+    statusMessage: '本機檢查沒有通過：請往上看紅色叉叉那幾行，記下第一個失敗的測試名稱；重新執行仍失敗就回報。未開始下載官方檔案。',
+  });
   console.log('\n安裝套件本機自我檢查通過。這項 manifest 只驗本機完整性，不證明程式來源。');
 }
 function runLocalHost(cwd, { smoke = false } = {}) {
@@ -612,8 +643,10 @@ function runLocalHost(cwd, { smoke = false } = {}) {
     env: { ...testEnvironment(), ...(smoke ? { UCP_LOCAL_HOST_SMOKE: '1' } : {}) },
     windowsHide: true,
   });
-  if (result.error) fail('無法開啟本地宿主：請確認 Node.js 可執行後再試。');
-  if (result.status !== 0) fail(`本地宿主未完成（結束狀態 ${result.status}）。`);
+  failForSpawnResult(result, {
+    stage: '本地宿主',
+    statusMessage: '本地宿主沒有正常結束；請看上方訊息，處理後重新執行啟動檔。',
+  });
 }
 
 function askLine(question) {
@@ -889,8 +922,10 @@ export async function main({
       env: testEnvironment(),
       windowsHide: true,
     });
-    if (integrity.error) fail('無法執行本機完整性檢查：請確認 Node.js 可執行後再試。');
-    if (integrity.status !== 0) fail('安裝資料夾本機完整性檢查未通過；未開啟本地宿主。');
+    failForSpawnResult(integrity, {
+      stage: '本機完整性檢查',
+      statusMessage: '本機完整性檢查沒有通過；未開啟本地宿主。請確認安裝資料夾檔案完整，或重新下載安裝包。',
+    });
     const smoke = process.env.UCP_LOCAL_HOST_SMOKE === '1'
       || process.env.CI === '1'
       || process.env.UCP_SETUP_NONINTERACTIVE === '1';
@@ -973,7 +1008,9 @@ if (invokedDirectly) {
       ? error.safeText
       : '發生未預期的錯誤，請重新執行安裝器再試。';
     console.error(`\n安裝或檢查未完成：${safeText}`);
-    console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');
+    if (!(error instanceof InstallerFailure)) {
+      console.error('請記下上方第一個錯誤；若是網路／API 限制，確認連線後再雙擊啟動檔。');
+    }
     process.exitCode = 1;
   });
 }
