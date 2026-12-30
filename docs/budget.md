@@ -13,7 +13,7 @@ This document describes the all-model token budget brake, 80% compact mode, 100%
 - **100% 睡眠**：停止所有模型呼叫，角色去睡覺，固定台詞「我餓到無法動了，去睡覺囉」，不發文、不假裝回覆；恢復後醒來報平安。
 - **用量儀表板**：顯示今日／本月用量、預算比例與模型別統計，白話標示，估計與實際分開。
 - **無充值誘導**：不附任何付費或充值連結，也不新增誘導文字；撒嬌的睡眠請求與每日請求維持既有兩場景、各 0.001 機率、7 天冷卻與台詞分池。
-- **安全不弱化**：P0 危機干預（crisis 不呼叫模型、不存原句）、錯誤訊息分類、AI 身分提醒、2235 文明憲章逐字內容與三處拆分邊界全部維持不變。
+- **安全不弱化**：P0 危機干預（crisis 不呼叫模型；危機事件紀錄只保存分級與時間、不保存原句，你輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡）、錯誤訊息分類、AI 身分提醒、2235 文明憲章逐字內容與三處拆分邊界全部維持不變。
 
 ### 預算設定
 
@@ -160,7 +160,7 @@ The budget brake counts usage for every cloud model call (OpenAI, Anthropic, Gem
 - **100% sleep**: stops all model calls, puts the companion to sleep with the fixed line 「我餓到無法動了，去睡覺囉」, posts nothing, and never fakes a reply; when usage recovers, the companion wakes and checks in.
 - **Usage dashboard**: shows today and month usage, budget percentages, and per-model statistics in plain language, with estimates and actual usage kept separate.
 - **No top-up prompts**: the budget feature adds no paid, subscription, top-up, or external links; the two affection-request scenes keep their existing 0.001 probability, 7-day cooldown, and separate line pools.
-- **No safety regression**: P0 crisis intervention (crisis never calls the model and never stores the original wording), error classification, the AI identity reminder, the verbatim 2235 Civilization Charter, and the three-way split boundaries remain unchanged.
+- **No safety regression**: P0 crisis intervention (crisis never calls the model; the crisis event record stores only the level and time, not the original wording, while the words you typed may still remain in the windowsill diary, draft copies, or existing platform records), error classification, the AI identity reminder, the verbatim 2235 Civilization Charter, and the three-way split boundaries remain unchanged.
 
 ### Budget settings
 

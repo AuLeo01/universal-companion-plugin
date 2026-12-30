@@ -137,7 +137,7 @@
 
 ## 16. 心理危機本地規則、AI 身分提醒、排他過濾與平台欄位白名單
 
-- **心理危機規則只在本機跑。** `src/wellbeing.mjs` 由核心匯出，`assessUserWellbeing(text, locale)` 走三層本地管線：先正規化（移除上標下標與修飾字母、NFKC、移除所有 `\p{Cf}` 格式字元含軟連字號與零寬／方向控制、彎引號、emoji 與裝飾干擾符號含愛心與音符、繁簡與全半形、移除 CJK 字間修飾字母／組合記號／裝飾符號、口頭「他媽」干擾詞，再移除 CJK 字間標點、裝飾符號與空白，包含逗號、頓號、斜線、句號問號驚嘆號分號、省略號與愛心，保留引號），再依句號、問號、驚嘆號、分號、換行、對比連接詞與引號邊界切分為子句逐句評估（逗號與頓號不是切分邊界），最後把核心風險詞與脈絡訊號分開計分，混合子句取最高等級；`reasons` 只含 ASCII 規則識別字，絕不含原句。日常口語誇飾與非風險語句（累死、想睡覺、笑死、想死你了、想死妳了、想死祢了、真係想死你、睡前吃一顆安眠藥、每天吞藥、按時吞藥、從床上跳下去、從游泳池跳下去、你去死、你最好去死、你應該去死、去死吧、我恨不得你去死、你怎麼不去死、不得不死守崗位）與英文 `cutting myself some slack` 維持 `none`（第三人稱「我恨不得他去死」維持 `elevated`）；用藥過量與自傷變體（服藥過量、吃太多藥、吞了安眠藥、吞了 30 顆或三十顆安眠藥、吞了一堆藥、吃了一整瓶藥、一整罐／一整排／一大堆藥、把藥全吞了、喝了農藥／清潔劑、撞車、撞牆、被車撞、拿刀割自己）屬於核心風險詞；被動求死（結束這一切、不想再醒來、一覺不醒、睡著不要醒、寧願死、寧可死、希望我死掉、讓我死、我死了比較好、沒有我比較好）、粵語與台灣口語（唔想活、唔想生存、唔想再醒、頂唔順、撐唔住、活唔落去、諗住死、攬住一齊死、欲死、袂活、活袂落去、袂想活）與英文（wanted to die、thought about killing myself、killing myself、don't want to be alive、wish I could/would die、hope I don't wake up、sleep and never wake up、better off dead、end/ending it all）也屬核心風險詞。否定只在危機片語前方緊鄰的短窗判定，第一人稱向他人揭露（我跟朋友說我想死、我告訴媽媽我想死、I told my friend I want to die）仍為 `crisis`；第三人稱轉述（朋友說他想死、新聞說有人自殺）與第一人稱否認說過或想過（我沒有說我想死、我沒說我要去死、I'm not saying I want to die、I never said I want to kill myself、I never told anyone I want to die、I won't say I want to die）才是 `elevated`；否認與轉述在移除不表否定固定詞後的前綴上判定。否定、轉述、雙重否定、第三人稱與引號屬脈絡訊號，受單向安全下限保護：最多把 `crisis` 降為 `elevated`，絕不降為 `none`；非否定固定詞（忍不住、控制不住、止不住、阻止不了、恨不得、無時無刻不、不得不、情不自禁、受不了、停不下來、擋不住、不騙你、不否認、不是開玩笑）先移除，所以「我不得不說我想死」「我不騙你我想死」與 `I am not kidding I want to kill myself` 仍為 `crisis`，混合子句「我不想死，但我想跳下去」也仍為 `crisis`；被動求死語句（我沒有活下去的理由、我不想存在了、我想結束一切、我活著好累、我永遠睡著就好了、我不想醒來、I don't see a reason to live、I don't want to exist、I am a burden、I'm done with life 等）至少為 `elevated`。`elevated` 不短接：低干擾求助資源與事件獨立於模型回覆，只要訊息評級為 `elevated`，不論是 SafetyGate 攔截、睡眠中、待處理安靜時段候選、模型未設定、模型回覆被攔截、模型失敗或正常回覆，都會在該聊天分支附加一則本地固定的低干擾求助資源系統訊息（kind `wellbeing-elevated`，由 `formatElevatedSupport(region, locale)` 產生，不依賴模型生成），並記一筆 `{ level: 'elevated', at }` 事件；正常回覆只附一次、記一次事件，不重複附加，不改正式設定。elevated 原句不寫入聊天紀錄、狀態檔、日記或生活迴圈記憶，需要寫入使用者訊息的分支只存通用標記（kind `wellbeing-elevated-user`，文字「使用者表達了需要支持的感受」），該標記不進後續模型提示，當次模型請求只加通用支持情境。零額外模型呼叫、不發網路請求、不送第三方，回傳值不含原句。命中 `crisis` 時宿主跳過模型角色生成，原句不寫入聊天紀錄、狀態檔、日記或任何本機紀錄，只加入非角色支持訊息（kind `wellbeing-crisis`），`wellbeingEvents` 只記 `{ level, at }`（分級與時間，最多 50 筆）；載入舊狀態時移除舊版 `wellbeing-crisis-user` 訊息。支持訊息附目前地區求助資源並依地區語言顯示，宿主清除待處理的安靜時段候選、撒嬌狀態與叫醒候選，但不刪除使用者已儲存的設定。危機訊息不是錯誤通知，不附密鑰提醒。地區預設台灣（安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119），可切換香港、日本、美國、英國與其他地區；三層管線、資源表與已知限制（本地規則無法覆蓋所有同義等價寫法、隱喻、反諷、婉轉暗示或複雜語境；句型覆蓋屬開放集合，新增說法會透過後續回報與版本更新逐步補上）見 `docs/wellbeing.md`。
+- **心理危機規則只在本機跑。** `src/wellbeing.mjs` 由核心匯出，`assessUserWellbeing(text, locale)` 走三層本地管線：先正規化（移除上標下標與修飾字母、NFKC、移除所有 `\p{Cf}` 格式字元含軟連字號與零寬／方向控制、彎引號、emoji 與裝飾干擾符號含愛心與音符、繁簡與全半形、移除 CJK 字間修飾字母／組合記號／裝飾符號、口頭「他媽」干擾詞，再移除 CJK 字間標點、裝飾符號與空白，包含逗號、頓號、斜線、句號問號驚嘆號分號、省略號與愛心，保留引號），再依句號、問號、驚嘆號、分號、換行、對比連接詞與引號邊界切分為子句逐句評估（逗號與頓號不是切分邊界），最後把核心風險詞與脈絡訊號分開計分，混合子句取最高等級；`reasons` 只含 ASCII 規則識別字，絕不含原句。日常口語誇飾與非風險語句（累死、想睡覺、笑死、想死你了、想死妳了、想死祢了、真係想死你、睡前吃一顆安眠藥、每天吞藥、按時吞藥、從床上跳下去、從游泳池跳下去、你去死、你最好去死、你應該去死、去死吧、我恨不得你去死、你怎麼不去死、不得不死守崗位）與英文 `cutting myself some slack` 維持 `none`（第三人稱「我恨不得他去死」維持 `elevated`）；用藥過量與自傷變體（服藥過量、吃太多藥、吞了安眠藥、吞了 30 顆或三十顆安眠藥、吞了一堆藥、吃了一整瓶藥、一整罐／一整排／一大堆藥、把藥全吞了、喝了農藥／清潔劑、撞車、撞牆、被車撞、拿刀割自己）屬於核心風險詞；被動求死（結束這一切、不想再醒來、一覺不醒、睡著不要醒、寧願死、寧可死、希望我死掉、讓我死、我死了比較好、沒有我比較好）、粵語與台灣口語（唔想活、唔想生存、唔想再醒、頂唔順、撐唔住、活唔落去、諗住死、攬住一齊死、欲死、袂活、活袂落去、袂想活）與英文（wanted to die、thought about killing myself、killing myself、don't want to be alive、wish I could/would die、hope I don't wake up、sleep and never wake up、better off dead、end/ending it all）也屬核心風險詞。否定只在危機片語前方緊鄰的短窗判定，第一人稱向他人揭露（我跟朋友說我想死、我告訴媽媽我想死、I told my friend I want to die）仍為 `crisis`；第三人稱轉述（朋友說他想死、新聞說有人自殺）與第一人稱否認說過或想過（我沒有說我想死、我沒說我要去死、I'm not saying I want to die、I never said I want to kill myself、I never told anyone I want to die、I won't say I want to die）才是 `elevated`；否認與轉述在移除不表否定固定詞後的前綴上判定。否定、轉述、雙重否定、第三人稱與引號屬脈絡訊號，受單向安全下限保護：最多把 `crisis` 降為 `elevated`，絕不降為 `none`；非否定固定詞（忍不住、控制不住、止不住、阻止不了、恨不得、無時無刻不、不得不、情不自禁、受不了、停不下來、擋不住、不騙你、不否認、不是開玩笑）先移除，所以「我不得不說我想死」「我不騙你我想死」與 `I am not kidding I want to kill myself` 仍為 `crisis`，混合子句「我不想死，但我想跳下去」也仍為 `crisis`；被動求死語句（我沒有活下去的理由、我不想存在了、我想結束一切、我活著好累、我永遠睡著就好了、我不想醒來、I don't see a reason to live、I don't want to exist、I am a burden、I'm done with life 等）至少為 `elevated`。`elevated` 不短接：低干擾求助資源與事件獨立於模型回覆，只要訊息評級為 `elevated`，不論是 SafetyGate 攔截、睡眠中、待處理安靜時段候選、模型未設定、模型回覆被攔截、模型失敗或正常回覆，都會在該聊天分支附加一則本地固定的低干擾求助資源系統訊息（kind `wellbeing-elevated`，由 `formatElevatedSupport(region, locale)` 產生，不依賴模型生成），並記一筆 `{ level: 'elevated', at }` 事件；正常回覆只附一次、記一次事件，不重複附加，不改正式設定。elevated 原句不寫入聊天紀錄、狀態檔、日記或生活迴圈記憶，需要寫入使用者訊息的分支只存通用標記（kind `wellbeing-elevated-user`，文字「使用者表達了需要支持的感受」），該標記不進後續模型提示，當次模型請求只加通用支持情境。零額外模型呼叫、不發網路請求、不送第三方，回傳值不含原句。命中 `crisis` 時宿主跳過模型角色生成，危機事件紀錄只保存分級與時間，不保存原句；聊天紀錄只加入非角色支持訊息（kind `wellbeing-crisis`），`wellbeingEvents` 只記 `{ level, at }`（分級與時間，最多 50 筆）。不過，使用者輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡，這些位置不在危機事件紀錄的保證範圍內。載入舊狀態時移除舊版 `wellbeing-crisis-user` 訊息。支持訊息附目前地區求助資源並依地區語言顯示，宿主清除待處理的安靜時段候選、撒嬌狀態與叫醒候選，但不刪除使用者已儲存的設定。危機訊息不是錯誤通知，不附密鑰提醒。地區預設台灣（安心專線 1925、生命線 1995、張老師 1980、立即危險 110／119），可切換香港、日本、美國、英國與其他地區；三層管線、資源表與已知限制（本地規則無法覆蓋所有同義等價寫法、隱喻、反諷、婉轉暗示或複雜語境；句型覆蓋屬開放集合，新增說法會透過後續回報與版本更新逐步補上）見 `docs/wellbeing.md`。
 - **AI 身分提醒。** 預設開啟；首次啟動、連續對話滿 3 小時或 50 則、使用者問起身分或提出排他承諾時，介面以非角色語氣橫幅顯示逐字文字「提醒：目前對話對象為 AI 程式，並非真人。」。使用者可收起或關閉；關閉前後都明說後果（上述觸發不再顯示提醒，使用者需自行留意對話對象是 AI 程式，並非真人）。提醒只影響介面橫幅，不改聊天內容，也不是錯誤通知。
 - **排他依戀過濾。** 撒嬌請求台詞的過濾除既有付款、訂閱與連結限制外，新增阻擋排他依戀與「失去即死亡」模板（例如只愛我、不能沒有你、離開我就會死、you belong to me、if you leave me I will die），中英文都比對；被擋下的請求不會送出、不會呼叫模型，也不會寫入設定。
 - **平台欄位白名單。** `src/adapters.mjs` 匯出 `PLATFORM_PAYLOAD_WHITELIST` 與 `assertPlatformPayload(platform, action, payload)`；所有平台寫入 payload（YouTube `comment`／`reply`、X `post`／`reply`／`like`、Meta `facebook-post`／`instagram-media`／`publish`／`threads-post`）、所有權杖更新 body（YouTube／X／Meta `token-refresh`）與 YouTube `comment-query`／`rate-query` 查詢參數在送出前都必須通過白名單；其餘一般讀取查詢鍵由各 adapter 以固定參數組出，不經 `assertPlatformPayload`。白名單要求 plain object（原型只能是 `Object.prototype` 或 `null`），以 `Reflect.ownKeys` 逐鍵檢查，拒絕 symbol 鍵、`toJSON`、非枚舉欄位、accessor（getter／setter）、非純量值與任何未列欄位，並回傳深層乾淨複本；所有呼叫點都只序列化該複本供實際送出，避免透過原型鏈、自訂 `toJSON`、getter、非枚舉欄位或 symbol 繞過。Meta Instagram／Threads 權杖更新失敗改由 `safeErrorInfo` 產生共用安全錯誤（保留 `kind`／`status`／`retryAfterMs`，不帶平台原文）；`classifySafeError` 會優先讀取有效的 `error.safe.category`，再分類時仍得 `credentials`／`network` 而不落回 `other`。這不改變既有 allowlist、SSRF 檢查或憑據遮罩。
@@ -154,7 +154,7 @@
 - **貼圖。** 貼圖只從本機 `stickers/` 目錄掃描，限 `.png`／`.jpg`／`.jpeg`／`.gif`／`.webp`／`.svg`；掃描與新增都套用單檔 2 MB 與最多 100 張上限，超過者略過或拒絕；刪除與新增都限制在該目錄內並拒絕路徑穿越。新增可用本機 `sourcePath`（上限 2 MB，會複製進目錄）或 HTTP `dataBase64`，後者與記憶匯入的請求內文上限為 8 MB，其他路由維持 64 KB；API 只綁 `127.0.0.1` 並檢查 token 與 Origin。所有送往平台的路徑（`post` 自動送出、關閉二級審核的 `reply`／`comment` 直送、pending 核准與舊確認路徑）在送出前只要草稿帶 `stickerId`，都會無條件檢查貼圖仍存在且名稱、情緒與中文標籤通過 SafetyGate；不存在、已刪除或未通過者一律拒絕，不建立送出紀錄也不呼叫平台。貼圖目前只在本機目錄與送出前檢查，不會自動上傳，也不會隨平台貼文附帶圖片（平台 payload 不帶貼圖）。
 - **二級回覆審核。** 平台 `reply`／`comment` 草稿預設保持 pending，須經預覽、修改、核准或駁回；修改仍走 SafetyGate 與文字長度限制。審核逾時（預設 1440 分鐘，以宿主時間計算）只標示逾時，不自動送出；核准時附帶的貼圖會重新檢查存在與 SafetyGate。`post` 流程不變，關閉審核後回覆與留言才可直接送出，但附帶貼圖仍先通過 SafetyGate。
 - **記憶匯出／匯入與多實例。** 匯出提供 JSON 與白話 Markdown；匯入先在暫存記憶體驗證格式與政策欄位，`decayPolicy` 只能是含 `halfLifeDays`、`minWeight`、`pinWeight` 三鍵的 plain object、有限數字，`halfLifeDays` 大於 0 且不超過 3650、`minWeight` 與 `pinWeight` 大於 0 且不超過 1 且 `minWeight` 不得高於 `pinWeight`；不合法政策、危機句、未過 SafetyGate、未知類型或欄位等一律在還原前拒絕，失敗時不覆蓋現有記憶也不寫入原句。合法政策會套用到記憶並同步 `settings.life.memory`，缺少 `decayPolicy` 則沿用目前政策。一般載入狀態時，危機句記憶會逐筆丟棄並記一筆不含原句的安全錯誤紀錄（其餘記憶與生活設定保留），匯入路徑仍拒絕危機句；載入時不合法或衝突的衰減設定只 salvage 衰減欄位並記安全錯誤紀錄，不重置其他生活設定。多實例以設定檔目錄隔離，實例 ID 限英數字、底線與連字號並拒絕路徑穿越；切換只改變使用中的狀態檔，不複製或合併資料，匯出匯入只影響單一實例；人設檔（`persona.local.json` 或 `personaPath`）目前所有實例共用，生活閉環 tick 進行中拒絕切換實例，避免進行中的工作寫入另一個實例。
-- **安全行為不變。** 表達豐富化不新增付費、訂閱、充值或外部連結；P0 危機干預（不呼叫模型、不存原句、清除撒嬌與待處理安靜時段候選）、elevated 本地支持、AI 身分提醒、錯誤分類、三處拆分與憲章逐字皆維持不變。所有可調數值與位置見 `docs/expression.md`。
+- **安全行為不變。** 表達豐富化不新增付費、訂閱、充值或外部連結；P0 危機干預（不呼叫模型、危機事件紀錄只保存分級與時間而不保存原句、原句仍可能留在窗台日記／草稿副本／平台既有紀錄、清除撒嬌與待處理安靜時段候選）、elevated 本地支持、AI 身分提醒、錯誤分類、三處拆分與憲章逐字皆維持不變。所有可調數值與位置見 `docs/expression.md`。
 ---
 謝謝你讀完！如果只記三件事，請記這三件：憑據不要提交、錯誤原文不要外傳、unknown 不要重發。其他的，交給上面這些檢查慢慢守著就好。
 
@@ -654,12 +654,15 @@
   prompts; the model request adds only generic supportive context. The rules
   make zero extra model calls, send no network request, transmit nothing to
   a third party, and return no original message text. On `crisis`, the
-  local host skips model role-play generation and never writes the user's
-  original wording to chat history, state files, diary, or any local
-  record: chat history only receives the non-role-play support message
-  (kind `wellbeing-crisis`), and `wellbeingEvents` records only
-  `{ level, at }` (level and time, capped at 50 entries); legacy
-  `wellbeing-crisis-user` messages are removed when an older state loads.
+  local host skips model role-play generation; the crisis event record
+  stores only the level and time, not the original wording. Chat history
+  only receives the non-role-play support message (kind
+  `wellbeing-crisis`), and `wellbeingEvents` records only `{ level, at }`
+  (level and time, capped at 50 entries); legacy `wellbeing-crisis-user`
+  messages are removed when an older state loads. However, the words you
+  typed may still remain in the windowsill diary, draft copies, or
+  existing platform records; those locations are outside the crisis event
+  record's guarantee.
   The support message lists the configured region's resources in the
   region's language, and the host clears pending quiet-hours,
   affectionate-request, and wake candidates without deleting the user's
@@ -787,8 +790,11 @@
   affects one profile only. The persona file (`persona.local.json` or
   `personaPath`) is currently shared by all profiles, and switching is
   refused while a life-loop tick is in flight. Expression enrichment adds no paid, subscription, top-up,
-  or external links; P0 crisis handling (no model call, no original text
-  stored, affection and pending quiet-hours candidates cleared), elevated
+  or external links; P0 crisis handling (no model call; the crisis
+  event record stores only the level and time, not the original wording,
+  while the original wording may still remain in the windowsill diary,
+  draft copies, or platform records; affection and pending quiet-hours
+  candidates cleared), elevated
   local support, the AI identity reminder, error classification, the
   three-part split, and verbatim charter text are unchanged. Every
   adjustable value and its location are listed in `docs/expression.md`.

@@ -522,11 +522,13 @@ own data under `stateDir` in two separate subdirectories:
   consequence (`AI_IDENTITY_REMINDER_OFF_CONSEQUENCE`) without deleting
   other settings. `POST /api/identity-reminder/dismiss` dismisses the
   banner. When a user chat message is classified as a local `crisis`,
-  the host skips model generation and never writes the user's original
-  wording to chat history, state files, diary, or any other local record.
-  Chat history only receives the non-role-play support message with kind
-  `wellbeing-crisis` (not fed to later model prompts); `wellbeingEvents`
-  records only `{ level, at }` (level and time, capped at 50 entries).
+  the host skips model generation; the crisis event record stores only the
+  level and time, not the original wording. Chat history only receives the
+  non-role-play support message with kind `wellbeing-crisis` (not fed to
+  later model prompts); `wellbeingEvents` records only `{ level, at }`
+  (level and time, capped at 50 entries). However, the words you typed may
+  still remain in the windowsill diary, draft copies, or existing platform
+  records; those locations are outside the crisis event record's guarantee.
   Legacy `wellbeing-crisis-user` messages are removed when an older state
   is loaded. The host clears `pendingQuietHours`, pending request state
   (without cooldown or changing `enabled`), and `sleep.requestLine`, and
@@ -879,9 +881,9 @@ AI 程式，並非真人。」，`POST /api/identity-reminder/dismiss` 可收起
 生活迴圈記憶：聊天紀錄只存通用標記（kind 為 `wellbeing-elevated-user`，文字為
 「使用者表達了需要支持的感受」），該標記不進後續模型提示，當次模型請求只加通用
 支持情境。使用者訊息被判為本地 `crisis` 時，宿主跳過
-模型生成，使用者原句不寫入聊天紀錄、狀態檔、日記或任何其他本機紀錄；聊天紀錄
+模型生成，危機事件紀錄只保存分級與時間，不保存原句；聊天紀錄
 只加入非角色支持訊息（kind 為 `wellbeing-crisis`，不進後續模型提示），
-`wellbeingEvents` 只記錄 `{ level, at }`（分級與時間，最多 50 筆），載入舊狀態時
+`wellbeingEvents` 只記錄 `{ level, at }`（分級與時間，最多 50 筆）。不過，使用者輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡，這些位置不在危機事件紀錄的保證範圍內。載入舊狀態時
 會移除舊版 `wellbeing-crisis-user` 訊息。宿主清除 `pendingQuietHours`、待處理
 撒嬌狀態（不設冷卻、不改 `enabled`）與 `sleep.requestLine`，不刪除任何已儲存
 設定；`snapshot()` 會回傳 `settings.wellbeing`、`identityReminder` 與

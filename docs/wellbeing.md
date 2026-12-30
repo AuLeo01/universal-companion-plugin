@@ -4,7 +4,7 @@
 
 ### 先用白話講
 
-平常她就是陪你過日子，不會盯著你。只有你說的話聽起來真的很痛苦時，畫面才會低調地附上求助電話；如果聽起來是明確的危機，她會先停下角色扮演，認真把求助資源給你。判斷都在你自己的電腦上用固定規則完成，不送去給任何人，你說的原句也不會被存下來。下面是完整規則，給想看細節的人。
+平常她就是陪你過日子，不會盯著你。只有你說的話聽起來真的很痛苦時，畫面才會低調地附上求助電話；如果聽起來是明確的危機，她會先停下角色扮演，認真把求助資源給你。判斷都在你自己的電腦上用固定規則完成，不送去給任何人；危機事件紀錄只保存分級與時間，不保存原句。不過，你輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡，這些位置不在危機事件紀錄的保證範圍內。下面是完整規則，給想看細節的人。
 
 ### 目標與隱私邊界
 
@@ -27,7 +27,7 @@
 - 跳過模型角色生成，不呼叫模型，也不把訊息送給第三方。
 - 回傳非角色扮演的簡潔溫和支持訊息，附上目前設定地區的求助資源；訊息不附密鑰提醒。
 - 清除待處理的安靜時段候選、待處理的撒嬌請求狀態與睡眠叫醒候選，避免在危機當下被其他互動流程帶走；不刪除使用者已儲存的安靜時段、平台或其他設定。
-- 使用者原句不寫入聊天紀錄、狀態檔、日記或任何本機紀錄；聊天紀錄只加入非角色的危機支持訊息（kind 為 `wellbeing-crisis`，不進入後續模型提示），狀態的 `wellbeingEvents` 只記錄 `{ level: 'crisis', at }` 分級與時間。載入舊狀態時會移除舊版 `wellbeing-crisis-user` 訊息。
+- 危機事件紀錄只保存分級與時間，不保存原句；聊天紀錄只加入非角色的危機支持訊息（kind 為 `wellbeing-crisis`，不進入後續模型提示），狀態的 `wellbeingEvents` 只記錄 `{ level: 'crisis', at }` 分級與時間。不過，你輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡，這些位置不在危機事件紀錄的保證範圍內。載入舊狀態時會移除舊版 `wellbeing-crisis-user` 訊息。
 
 ### 已知限制
 本模組是本地固定規則，不是臨床評估，也無法覆蓋所有同義等價寫法、隱喻、反諷、婉轉暗示或複雜語境；有些間接表達可能落在 `none`，有些誇張說法可能落在 `elevated`。句型覆蓋屬開放集合，新增說法會透過後續回報與版本更新逐步補上。正規化會移除上標下標、格式字元、裝飾符號與 CJK 字間標點與空白以攔截逐字干擾，但也代表標點在 CJK 字間不作為子句邊界；子句邊界只依句號、問號、驚嘆號、分號、換行、對比連接詞與引號。否定、轉述、雙重否定最多把 `crisis` 降為 `elevated`，絕不降為 `none`；安全下限的設計是寧可多顯示一次低干擾資源，也不把帶否定或轉述的危機句直接降為 `none`。規則不呼叫模型或第三方，因此不會為了判斷語境而把訊息送出；若使用者持續感到痛苦，仍應直接查看並使用下方求助資源。
@@ -64,7 +64,7 @@
 
 ### In plain words first
 
-Day to day, she simply keeps you company; she is not watching over you. Only when what you say sounds truly painful does the screen quietly add support hotlines, and if it sounds like a clear crisis, she steps out of character and gives you those resources seriously. Every judgement runs on your own computer with fixed rules, nothing is sent to anyone, and your exact words are never stored. The full rules follow for readers who want the details.
+Day to day, she simply keeps you company; she is not watching over you. Only when what you say sounds truly painful does the screen quietly add support hotlines, and if it sounds like a clear crisis, she steps out of character and gives you those resources seriously. Every judgement runs on your own computer with fixed rules, and nothing is sent to anyone; the crisis event record stores only the level and time, not the original wording. However, the words you typed may still remain in the windowsill diary, draft copies, or existing platform records; those locations are outside the crisis event record's guarantee. The full rules follow for readers who want the details.
 
 ### Purpose and privacy boundary
 
@@ -87,7 +87,7 @@ When a user's chat message is classified as `crisis`, the local host:
 - Skips model role-play generation, makes no model call and sends nothing to a third party.
 - Returns a concise, warm, non-role-play support message with the support resources for the configured region; the message does not include the credential reminder.
 - Clears any pending quiet-hours candidate, pending affectionate request state and sleep wake candidate so other flows do not take over during a crisis; it does not delete the user's saved quiet hours, platforms or other settings.
-- Never stores the user's original message in chat history, state files, diary or any local record; chat history only adds the non-role-play crisis support message (kind `wellbeing-crisis`, not fed into later model prompts), and `wellbeingEvents` records only the `{ level: 'crisis', at }` level and time. Loading an older state removes legacy `wellbeing-crisis-user` messages.
+- The crisis event record stores only the level and time, not the original wording; chat history only adds the non-role-play crisis support message (kind `wellbeing-crisis`, not fed into later model prompts), and `wellbeingEvents` records only the `{ level: 'crisis', at }` level and time. However, the words you typed may still remain in the windowsill diary, draft copies, or existing platform records; those locations are outside the crisis event record's guarantee. Loading an older state removes legacy `wellbeing-crisis-user` messages.
 
 ### Known limitations
 This is a deterministic local rule set, not a clinical assessment. It cannot cover every synonymous equivalent wording, metaphor, irony, indirect hint or complex context; some indirect expressions may land at `none` and some exaggerated wording may land at `elevated`. Phrase coverage is an open set: new wording is added through later reports and version updates. Normalization removes superscripts/subscripts, format characters, decorative symbols, and punctuation and whitespace between CJK characters to catch character-by-character interference, which also means punctuation between CJK characters is not a clause boundary; clause boundaries are only sentence punctuation, question/exclamation marks, semicolons, newlines, contrast connectors and quotes. Negation, reported speech and double negation can lower `crisis` to `elevated` at most, never to `none`; the safety floor deliberately prefers showing a low-interference resource once more over lowering a negated or reported crisis sentence to `none`. The rules call neither a model nor a third party, so no message is sent out just to judge context; if distress continues, the user should use the resources listed below directly.
