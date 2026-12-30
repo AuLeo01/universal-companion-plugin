@@ -359,12 +359,38 @@ export function renderReleaseNotes({
   - \`${zipName}\`：${zipSize} bytes，\`${zipSha256}\`
   - \`${tarName}\`：${tarSize} bytes，\`${tarSha256}\`
 - 壓縮包裡附有 \`SHA256SUMS\`。解壓後在資料夾內執行 \`sha256sum -c SHA256SUMS\`，就能一次核對所有檔案的指紋（Windows 可用 PowerShell 的 \`Get-FileHash\`，或先略過這一步）。
+- 小提醒：解壓後的 \`INSTALL-ME-FIRST_zh-TW.md\`／\`INSTALL-ME-FIRST_en.md\` 目前仍以舊的「從倉庫下載啟動檔」流程描述，尚未同步成這頁的 Release 壓縮包流程；如果兩邊寫的不一樣，請以本頁步驟為準。
 
 ### 第一次見面：三個平台怎麼開始
-- **Windows：**解壓縮 zip，打開 \`universal-companion-plugin-${version}\` 資料夾，雙擊 \`START_HERE_WINDOWS.bat\`。如果跳出藍色的 SmartScreen 警告（Windows 對較新、較少人下載的程式常會先提醒），按「更多資訊」→「仍要執行」。只有你確認檔案來自本專案 Release 頁面才按；如果公司或學校電腦原則不允許，請停在這裡。
-- **macOS：**解壓縮 tar.gz，打開資料夾，雙擊 \`START_HERE_MAC.command\`。第一次若 Gatekeeper（macOS 的安全檢查）說無法打開，請在 Finder 對檔案按右鍵（或按住 Control 再按一下）→「打開」→再按「打開」；也可以到「系統設定」→「隱私權與安全性」按「仍要打開」。只有你確認檔案來自本專案 Release 頁面才這樣做。
-- **Linux：**解壓縮 tar.gz，在檔案管理器對 \`START_HERE_LINUX.sh\` 按右鍵選「以程式執行」；如果沒有這個選項，先到檔案內容的「權限」勾選「允許以程式執行」，再雙擊一次。
-- 啟動後照畫面問答走就好，不需要 GitHub 帳號，也不需要自己打指令。
+
+**Windows**
+1. 對下載的 \`${zipName}\` 按右鍵，選「解壓縮全部」。
+2. 打開解壓後的 \`universal-companion-plugin-${version}\` 資料夾。
+3. 雙擊 \`START_HERE_WINDOWS.bat\`。
+4. 如果跳出藍色的 SmartScreen 警告（Windows 對較新、較少人下載的程式常會先提醒），按「更多資訊」→「仍要執行」。只有你確認檔案來自本專案 Release 頁面才按；如果公司或學校電腦原則不允許，請停在這裡。
+5. 看到文字視窗後，照下面的「第一次啟動會看到什麼」走。
+
+**macOS**
+1. 雙擊下載的 \`${tarName}\` 解壓縮。
+2. 打開 \`universal-companion-plugin-${version}\` 資料夾。
+3. 雙擊 \`START_HERE_MAC.command\`。
+4. 第一次若 Gatekeeper（macOS 的安全檢查）說無法打開，請在 Finder 對檔案按右鍵（或按住 Control 再按一下）→「打開」→再按「打開」；也可以到「系統設定」→「隱私權與安全性」按「仍要打開」。只有你確認檔案來自本專案 Release 頁面才這樣做。
+5. 看到文字視窗後，照下面的「第一次啟動會看到什麼」走。
+
+**Linux**
+1. 用檔案管理器解壓縮下載的 \`${tarName}\`。
+2. 打開 \`universal-companion-plugin-${version}\` 資料夾。
+3. 對 \`START_HERE_LINUX.sh\` 按右鍵，選「以程式執行」。
+4. 如果沒有「以程式執行」這個選項，先到檔案內容的「權限」勾選「允許以程式執行」，再雙擊一次。
+5. 看到文字視窗後，照下面的「第一次啟動會看到什麼」走。
+
+**第一次啟動會看到什麼（三個平台都一樣）**
+1. 啟動器會先檢查 Node.js 22.13.0 或更新版本。若沒有或版本太舊，它會自動打開官方下載頁（https://nodejs.org/en/download）：Windows 選 Windows Installer（.msi）、macOS 選 macOS Installer（.pkg）、Linux 下載 Linux Binary（.tar.xz）到 Downloads。Linux 不用自己解壓縮，啟動器會核對官方 SHA-256 後自動解壓到你的本機使用者資料夾（需要系統有 \`curl\`、\`sha256sum\`、\`tar\`；若沒有，請改用系統的圖形軟體管理器安裝 Node.js）。安裝完成後回到文字視窗按 Enter，啟動器會重新檢查。
+2. 檢查通過後，它會先跑本機檢查、下載官方檔案到你的「文件」資料夾，再跑一次官方檢查；通常大約需要 5–10 分鐘（依電腦速度與網路而定，慢一點請讓它繼續跑）。文字視窗會一行一行顯示進度，請不要關閉視窗；不用自己打指令，也不用 \`npm install\`。
+3. 跑完後會看到一連串設定問題（平台金鑰、安靜時段、時區、人設）。想先試試看，全部都可以直接按 Enter 略過或使用預設值，之後在設定頁慢慢補；時區按 Enter 會使用自動抓到的系統時區。
+4. 最後一題問「要現在開啟本地宿主看看嗎？（y/N）：」時，輸入 \`y\` 再按 Enter。
+5. 成功時，文字視窗會顯示「本機網頁：http://127.0.0.1:...」和「按 Ctrl+C 或關閉此視窗即可結束」，瀏覽器通常會自動打開這個只有你這台電腦連得到的本機網頁。若瀏覽器沒有自動打開，把文字視窗顯示的網址貼到瀏覽器即可。
+6. 文字視窗也會顯示安裝位置（在你的「文件」資料夾）；以後要再開，打開那個資料夾，雙擊同一個 \`START_HERE_*\` 啟動檔即可。
 
 ### 第一次打開會填什麼？
 - 畫面會問你要用哪一種模型、要不要填平台金鑰、要不要設定人設與安靜時段。這些都可以先略過，之後在設定頁慢慢補。
@@ -377,11 +403,12 @@ export function renderReleaseNotes({
 - 用到 100% 時會進入睡眠：停止呼叫模型、不發文，也不會假裝還在陪你，固定只會說「我餓到無法動了，去睡覺囉」。醒來後會報平安。
 - 用量儀表板會用白話顯示今日與本月用量、預算比例、各模型用了多少，並把「估計」和「實際回報」分開列；沒有實際回報時會直接標示。
 - 程式不附任何付費、儲值或充值連結；需要付費的服務都由你自己在原服務商設定。X（Twitter）預設關閉，要自己設定每日預算才會啟用；Meta 個人帳號目前不支援。
+- 想停下來時，隨時按 Ctrl+C 或關閉啟動器視窗即可停止程式；停止後不會再呼叫模型或發文。
 
 ### 安全與隱私：鑰匙和資料放在哪裡？
-- **平台寫入預設開啟**：第一次啟動與設定頁都會明說，預設會把平台貼文、回覆與留言先存成「待你確認的草稿」，你按了才會送出；回覆與留言預設還要再過一層人工審核。設定頁有一鍵關閉，關閉後重新開啟程式仍然有效。沒有填平台金鑰就不會讀寫平台。
+- **平台寫入預設開啟**：第一次啟動與設定頁都會明說，預設會把平台貼文、回覆與留言先存成「待你確認的草稿」，你按了才會送出；回覆與留言預設還要再過一層人工審核。設定頁有一鍵關閉，關閉後重新開啟程式仍然有效。沒有填平台金鑰就不會讀寫平台。想讓程式完全停下來時，隨時按 Ctrl+C 或關閉啟動器視窗即可停止；關閉瀏覽器分頁不會停止程式。
 - 所有平台貼文、回覆與留言送出前都會先過本機安全檢查（SafetyGate），避免把不該送出的內容或金鑰帶出去。
-- **金鑰只留在你自己的電腦**：API 金鑰與 token 只寫入本機 \`.env\` 或設定檔，不會上傳到任何伺服器。金鑰就像密碼，請不要外流或截圖分享；程式送出前會檢查文字有沒有夾帶金鑰，發生錯誤時也只顯示白話說明，不會顯示平台或模型的原始錯誤。
+- **金鑰只留在你自己的電腦**：API 金鑰與 token 只寫入本機 \`.env\` 或設定檔，不會上傳到任何伺服器。金鑰就像只放在自己電腦裡的鑰匙，請不要外流或截圖分享；程式送出前會檢查文字有沒有夾帶金鑰，發生錯誤時也只顯示白話說明，不會顯示平台或模型的原始錯誤。
 - 心理危機支援在本機用固定規則判斷，不呼叫模型，也不把訊息送給第三方；危機事件紀錄只保存分級與時間，不保存原句。不過，你輸入的原句仍可能留在窗台日記、草稿副本或平台既有的紀錄裡，這些位置不在危機事件紀錄的保證範圍內。
 - 另外有 AI 身分提醒、可設定的安靜時段，以及統一的錯誤出口（不顯示原始錯誤）。
 
@@ -431,12 +458,38 @@ Go to this project's GitHub Release page and choose the file for your computer:
   - \`${zipName}\`: ${zipSize} bytes, \`${zipSha256}\`
   - \`${tarName}\`: ${tarSize} bytes, \`${tarSha256}\`
 - The archive includes \`SHA256SUMS\`; after extracting, run \`sha256sum -c SHA256SUMS\` in the folder to check every file's fingerprint at once (on Windows you can use PowerShell's \`Get-FileHash\` or skip this step for now).
+- A small note: the \`INSTALL-ME-FIRST_zh-TW.md\` / \`INSTALL-ME-FIRST_en.md\` guides inside the archive still describe the older flow of downloading launcher files from the repository and have not yet been updated to this page's Release archive flow; if the two differ, follow the steps on this page.
 
 ### First meeting: how to start on each platform
-- **Windows:** extract the zip, open the \`universal-companion-plugin-${version}\` folder, and double-click \`START_HERE_WINDOWS.bat\`. If the blue SmartScreen warning appears (Windows often shows this first for newer programs fewer people have downloaded), click "More info" → "Run anyway". Only do this if you are sure the file came from this project's Release page; stop if your company or school policy does not allow it.
-- **macOS:** extract the tar.gz, open the folder, and double-click \`START_HERE_MAC.command\`. If Gatekeeper (macOS's built-in security check) says it cannot be opened the first time, right-click the file in Finder (or hold Control and click) → "Open" → "Open" again; or go to "System Settings" → "Privacy & Security" and click "Open Anyway". Only do this if you are sure the file came from this project's Release page.
-- **Linux:** extract the tar.gz and right-click \`START_HERE_LINUX.sh\` in your file manager, choosing "Run as a Program"; if that option is missing, open the file's Properties, tick "Allow executing file as program" under Permissions, and double-click again.
-- Follow the on-screen questions after launch; no GitHub account or command-line work is required.
+
+**Windows**
+1. Right-click the downloaded \`${zipName}\` and choose "Extract All".
+2. Open the extracted \`universal-companion-plugin-${version}\` folder.
+3. Double-click \`START_HERE_WINDOWS.bat\`.
+4. If the blue SmartScreen warning appears (Windows often shows this first for newer programs fewer people have downloaded), click "More info" → "Run anyway". Only do this if you are sure the file came from this project's Release page; stop if your company or school policy does not allow it.
+5. When the text window appears, follow "What happens on first launch" below.
+
+**macOS**
+1. Double-click the downloaded \`${tarName}\` to extract it.
+2. Open the \`universal-companion-plugin-${version}\` folder.
+3. Double-click \`START_HERE_MAC.command\`.
+4. If Gatekeeper (macOS's built-in security check) says it cannot be opened the first time, right-click the file in Finder (or hold Control and click) → "Open" → "Open" again; or go to "System Settings" → "Privacy & Security" and click "Open Anyway". Only do this if you are sure the file came from this project's Release page.
+5. When the text window appears, follow "What happens on first launch" below.
+
+**Linux**
+1. Extract the downloaded \`${tarName}\` with your file manager.
+2. Open the \`universal-companion-plugin-${version}\` folder.
+3. Right-click \`START_HERE_LINUX.sh\` and choose "Run as a Program".
+4. If that option is missing, open the file's Properties, tick "Allow executing file as program" under Permissions, and double-click again.
+5. When the text window appears, follow "What happens on first launch" below.
+
+**What happens on first launch (the same on all three platforms)**
+1. The launcher first checks for Node.js 22.13.0 or newer. If it is missing or too old, the launcher opens the official download page (https://nodejs.org/en/download): choose the Windows Installer (.msi) on Windows, the macOS Installer (.pkg) on macOS, or download the Linux Binary (.tar.xz) to Downloads on Linux. On Linux you do not need to extract it yourself: the launcher verifies the official SHA-256 and extracts it into your local user folder (this needs \`curl\`, \`sha256sum\`, and \`tar\`; if they are missing, install Node.js with your system's graphical package manager). After installing, return to the text window and press Enter to check again.
+2. Once Node.js is ready, the launcher runs a local check, downloads the official files to your Documents folder, and runs another official check; this usually takes about 5–10 minutes (depending on your computer and connection, so let it keep running if it is slower). The window shows progress line by line; please leave it open. You do not need to type commands or run \`npm install\`.
+3. After that you will see a series of setup questions (platform keys, quiet hours, time zone, and persona). To try things first, you can press Enter to skip or accept the defaults for all of them and fill them in later on the settings page; pressing Enter for the time zone uses the system time zone detected automatically.
+4. At the final question, "要現在開啟本地宿主看看嗎？（y/N）：" (Do you want to open the local host now?), type \`y\` and press Enter.
+5. When it succeeds, the text window shows "本機網頁：http://127.0.0.1:..." (Local page: ...) and "按 Ctrl+C 或關閉此視窗即可結束" (Press Ctrl+C or close this window to finish), and your browser usually opens the local page automatically; only this computer can reach it. If the browser does not open by itself, paste the address shown in the text window into your browser.
+6. The text window also shows the installation location (in your Documents folder); to open the app again later, open that folder and double-click the same \`START_HERE_*\` launcher.
 
 ### What will it ask on first launch?
 - It will ask which kind of model to use, whether to enter platform keys, and whether to set a persona and quiet hours. You can skip all of these and fill them in later on the settings page.
@@ -449,11 +502,12 @@ Go to this project's GitHub Release page and choose the file for your computer:
 - At 100%, she goes to sleep: model calls stop, nothing is posted, and she does not pretend to be awake; her fixed line is 「我餓到無法動了，去睡覺囉」 ("I'm too hungry to move — going to sleep"). After recovering, she wakes up and lets you know she is back.
 - The usage dashboard shows today's and this month's usage, budget ratio, and usage by model in plain language, with estimates and actual reports listed separately; when there is no actual report yet, it says so directly.
 - The program includes no paid, top-up, or recharge links; paid services are set up by you with each provider. X (Twitter) is off by default and only enables after you set a daily budget; personal Meta accounts are not supported.
+- You can stop the program at any time by pressing Ctrl+C or closing the launcher window; once stopped, it will not call models or post anything.
 
 ### Safety and privacy: where are keys and data?
-- **Platform writing is on by default**: first run and the settings page both say so plainly. By default, platform posts, replies, and comments become drafts waiting for your confirmation and are sent only after you approve; replies and comments also have a second review layer by default. The settings page has a one-click off switch that persists across restarts. With no platform keys, nothing is read from or written to platforms.
+- **Platform writing is on by default**: first run and the settings page both say so plainly. By default, platform posts, replies, and comments become drafts waiting for your confirmation and are sent only after you approve; replies and comments also have a second review layer by default. The settings page has a one-click off switch that persists across restarts. With no platform keys, nothing is read from or written to platforms. To stop the program completely, press Ctrl+C or close the launcher window at any time; closing the browser tab does not stop it.
 - Every platform post, reply, and comment passes a local safety check (SafetyGate) before sending, so content or keys that should not leave stay in.
-- **Credentials stay on your own computer**: API keys and tokens are written only to your local \`.env\` or settings file and are never uploaded to any server. Treat keys like passwords — do not share them or post screenshots; outgoing text is checked for leaked keys, and error screens show only plain-language explanations, never raw platform or model errors.
+- **Credentials stay on your own computer**: API keys and tokens are written only to your local \`.env\` or settings file and are never uploaded to any server. Treat API keys and tokens like keys you keep only on your own computer — do not share them or post screenshots; outgoing text is checked for leaked keys, and error screens show only plain-language explanations, never raw platform or model errors.
 - Psychological crisis support uses fixed local rules, does not call a model, and does not send messages to third parties; the crisis event record stores only the level and time, not the original wording. However, the words you typed may still remain in the windowsill diary, draft copies, or existing platform records; those locations are outside the crisis event record's guarantee.
 - There is also an AI identity reminder, configurable quiet hours, and one unified plain-language error exit (never raw errors).
 

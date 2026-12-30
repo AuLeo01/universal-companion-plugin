@@ -222,6 +222,8 @@ test('release notes are bilingual, include archive hashes and required facts, an
       '不保存原句', '窗台日記', '草稿副本', '平台既有', '真實憑據尚未實測', 'mock',
       'Windows／macOS', '真機', 'X 發文成本', 'YouTube quota units',
       'MIT', 'CC BY 4.0', 'assets/host-character-8bit.webp', 'SHA-256', 'SHA256SUMS', '指紋',
+      '大約', '分鐘', '成功時', '瀏覽器', 'Ctrl+C', '關閉啟動器視窗', '鑰匙',
+      'INSTALL-ME-FIRST', '以本頁',
     ];
     for (const text of zhRequired) assert.ok(notes.includes(text), `release notes missing Chinese fact: ${text}`);
 
@@ -234,8 +236,12 @@ test('release notes are bilingual, include archive hashes and required facts, an
       'Real credentials have not been tested', 'mocks', 'Windows/macOS', 'real hardware',
       'X posting costs', 'YouTube quota units', 'MIT', 'CC BY 4.0',
       'assets/host-character-8bit.webp', 'SHA-256', 'SHA256SUMS', 'fingerprint',
+      'about', 'minutes', 'succeeds', 'browser', 'Ctrl+C', 'launcher window', 'keys',
+      'INSTALL-ME-FIRST', 'this page',
     ];
     for (const text of enRequired) assert.ok(notes.includes(text), `release notes missing English fact: ${text}`);
+    assert.match(notes, /(?:自己電腦[^。]{0,40}鑰匙|鑰匙[^。]{0,40}自己電腦)/);
+    assert.match(notes, /keys?[^.]{0,120}own computer/i);
 
     assert.ok(notes.includes(result.zipName));
     assert.ok(notes.includes(result.tarName));
