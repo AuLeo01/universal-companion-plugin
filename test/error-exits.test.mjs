@@ -26,6 +26,10 @@ function runCheck(cwd) {
   return runScript(cwd, ['--check']);
 }
 
+function gitIsAvailable() {
+  const probe = spawnSync('git', ['--version'], { encoding: 'utf8' });
+  return !probe.error && probe.status === 0;
+}
 function makeCopy(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ucp-error-exits-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -452,6 +456,10 @@ test('B4 round 3 static scan blocks indirect console, dynamic code, helper sinks
 });
 
 test('B4 round 3 baseline snippet changes, digest recomputation, and base comparison fail closed', (t) => {
+  if (!gitIsAvailable()) {
+    t.skip('Git is not installed or not on PATH; the baseline comparison fixtures need git init and commits');
+    return;
+  }
   const dir = makeCopy(t);
   const firstRun = join(dir, 'scripts', 'first-run.mjs');
   const originalFirstRun = readFileSync(firstRun, 'utf8');
@@ -703,6 +711,10 @@ test('B4 round 4 baseline rejects duplicate approved fingerprints and unapproved
 });
 
 test('B4 round 4 baseline allows legal shrink relative to parent and rejects time-series restoration or reorder', (t) => {
+  if (!gitIsAvailable()) {
+    t.skip('Git is not installed or not on PATH; the baseline comparison fixtures need git init and commits');
+    return;
+  }
   const dir = makeCopy(t);
   const firstRun = join(dir, 'scripts', 'first-run.mjs');
   const localHost = join(dir, 'scripts', 'local-host.mjs');
@@ -804,6 +816,10 @@ function makeCheckStubCopy(t) {
 }
 
 test('B4 round 5 check.mjs passes parent baseline locally and fails closed in CI without one', (t) => {
+  if (!gitIsAvailable()) {
+    t.skip('Git is not installed or not on PATH; the baseline comparison fixtures need git init and commits');
+    return;
+  }
   const dir = makeCheckStubCopy(t);
   const run = (env = {}) => spawnSync(process.execPath, ['scripts/check.mjs'], {
     cwd: dir,
@@ -849,6 +865,10 @@ test('B4 check.mjs resolves main-reachable baseline base in a fresh clone withou
     t.skip('fresh-clone fixture requires the repository Git history');
     return;
   }
+  if (!gitIsAvailable()) {
+    t.skip('Git is not installed or not on PATH; the fresh-clone fixture needs git fetch and commits');
+    return;
+  }
   const dir = mkdtempSync(join(tmpdir(), 'ucp-check-fresh-clone-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -881,6 +901,10 @@ test('B4 check.mjs resolves main-reachable baseline base in a fresh clone withou
 });
 
 test('B4 check.mjs fails closed in CI when the baseline base commit is missing', (t) => {
+  if (!gitIsAvailable()) {
+    t.skip('Git is not installed or not on PATH; the baseline comparison fixtures need git init and commits');
+    return;
+  }
   const dir = makeCheckStubCopy(t);
   const git = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
   assert.equal(git(['init']).status, 0);
