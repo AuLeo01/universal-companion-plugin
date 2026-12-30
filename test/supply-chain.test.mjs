@@ -1059,3 +1059,21 @@ test('CHANGELOG describes changes without CI runs, test counts, or push status',
     assert.doesNotMatch(changelog, pattern, `CHANGELOG contains forbidden wording: ${pattern}`);
   }
 });
+test('0.9.1 notes in CHANGELOG and STATUS describe the Git-dependent test skip without test counts', async () => {
+  const changelog = await readFile(join(projectRoot, 'CHANGELOG.md'), 'utf8');
+  const section = changelog.split(/^## /m).find((part) => part.startsWith('0.9.1')) ?? '';
+  assert.ok(section.length > 0, 'CHANGELOG should have a 0.9.1 section');
+  assert.match(section, /baseline|基線/i, 'CHANGELOG 0.9.1 should mention the baseline comparison tests');
+  assert.match(section, /fresh-clone/i, 'CHANGELOG 0.9.1 should mention the fresh-clone fixture');
+  assert.match(section, /Git/, 'CHANGELOG 0.9.1 should mention Git');
+  assert.match(section, /略過|skip/i, 'CHANGELOG 0.9.1 should say those tests are skipped without Git');
+  assert.doesNotMatch(section, /\d+\s*(?:個|項)?\s*(?:測試|tests?)/i, 'CHANGELOG 0.9.1 should not state a test count');
+  const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
+  const statusHead = status.split(/^## /m).find((part) => part.startsWith('目前版本現況')) ?? '';
+  assert.ok(statusHead.length > 0, 'STATUS should have a current release section');
+  assert.match(statusHead, /baseline|基線/i);
+  assert.match(statusHead, /fresh-clone/i);
+  assert.match(statusHead, /Git/);
+  assert.match(statusHead, /略過|skip/i);
+  assert.doesNotMatch(statusHead, /\d+\s*(?:個|項)\s*測試/, 'STATUS should not state how many tests are skipped');
+});
