@@ -1169,3 +1169,22 @@ test('sticker upload over HTTP accepts base64 bodies larger than 64KB', async (t
   });
   assert.equal(res.status, 200);
 });
+
+test('profile switch refused during delayed chat, approval dispatch, and held HTTP work', async (t) => {
+  let releaseFetch;
+  const gate = new Promise((resolve) => { releaseFetch = resolve; });
+  const { host } = makeHost(t, {
+    fetchImpl: async () => { await gate; return localOk('延遲回覆。'); },
+  });
+  host.createProfile('daughter', { name: '朵兒' });
+  const chat = host.chat('你好');
+  assert.throws(() => host.switchProfile('daughter'), /進行中的工作尚未完成/);
+  releaseFetch();
+  await chat;
+  assert.equal(host.switchProfile('daughter').profileId, 'daughter');
+  host.switchProfile('default');
+  const release = host.beginProfileWork();
+  assert.throws(() => host.switchProfile('daughter'), /進行中的工作尚未完成/);
+  release();
+  assert.equal(host.switchProfile('daughter').profileId, 'daughter');
+});

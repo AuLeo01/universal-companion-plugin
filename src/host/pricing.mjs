@@ -151,10 +151,10 @@ function tokens(v){return Number.isSafeInteger(v)&&v>=0?BigInt(v):0n;}
 export function computeUsageEvent({
   eventId,provider,model,at=new Date(),inputTokens=0,outputTokens=0,
   cacheReadTokens=0,cacheWriteTokens=0,inputIncludesCache=false,
-  catalog=DEFAULT_MODEL_PRICES,fxRates=[],displayCurrency='USD',
+  catalog=DEFAULT_MODEL_PRICES,fxRates=[],displayCurrency='USD',budgetCurrency=null,
   costBufferBps=DEFAULT_COST_BUFFER_BPS,usageReported=false,apiRegion=null,serviceTier=null,
 }={}){
-  currencyExponent(displayCurrency);
+  currencyExponent(displayCurrency);currencyExponent(budgetCurrency??displayCurrency);
   const occurred=at instanceof Date?at:new Date(at);
   const price=resolveModelPrice(catalog,{provider,model,apiRegion,serviceTier,at:occurred});
   const base={
@@ -163,7 +163,7 @@ export function computeUsageEvent({
     cache_read_tokens:Number(tokens(cacheReadTokens)),cache_write_tokens:Number(tokens(cacheWriteTokens)),
     usage_reported:usageReported===true,usage_schema_version:1,
     price_id:price?.price_id??null,fx_rate_ids:[],source_cost_nano:null,
-    display_currency:displayCurrency,display_cost_minor:null,
+    display_currency:displayCurrency,display_cost_minor:null,budget_currency:budgetCurrency??displayCurrency,budget_cost_minor:null,source_currency:price?.currency??null,price_snapshot:price?{price_id:price.price_id,currency:price.currency,input_nano_per_1m:price.input_nano_per_1m,output_nano_per_1m:price.output_nano_per_1m,status:price.status}:null,fx_snapshot:[],
     pricing_status:'missing_price',usage_source:usageReported?'provider_reported':'estimated',
     estimated_cost:null,estimated_cost_currency:displayCurrency,
   };
@@ -181,20 +181,27 @@ export function computeUsageEvent({
   else if(price.cache_null_means==='included')sourceNano+=per1m(cacheRead,price.input_nano_per_1m);
   if(price.cache_write_nano_per_1m!==null)sourceNano+=per1m(cacheWrite,price.cache_write_nano_per_1m);
   else if(price.cache_null_means==='included')sourceNano+=per1m(cacheWrite,price.input_nano_per_1m);
+  const budgetCur=budgetCurrency??displayCurrency;
   const fx=resolveFx(fxRates,price.currency,displayCurrency);
-  if(!fx)return{...base,source_cost_nano:sourceNano.toString(),pricing_status:'missing_price',fx_status:'unavailable'};
+  const fxBudget=resolveFx(fxRates,price.currency,budgetCur);
+  if(!fx&&!fxBudget)return{...base,source_cost_nano:sourceNano.toString(),pricing_status:'missing_price',fx_status:'unavailable'};
   const bufferBps=Number.isSafeInteger(costBufferBps)&&costBufferBps>=0?BigInt(costBufferBps):0n;
   const buffered=ceilDiv(sourceNano*(10000n+bufferBps),10000n);
-  const exp=BigInt(currencyExponent(displayCurrency));
-  // display minor = buffered nano-source * fx * 10^exp / 1e9, ceiling.
-  const minor=ceilDiv(buffered*fx.numerator*(10n**exp),fx.denominator*NANO);
-  const staleFx=(fx.rates??[]).some((r)=>fxFreshness(r,occurred)==='stale');
+  const convert=(f,cur)=>f?ceilDiv(buffered*f.numerator*(10n**BigInt(currencyExponent(cur))),f.denominator*NANO):null;
+  const minor=convert(fx,displayCurrency);
+  const budgetMinor=convert(fxBudget,budgetCur);
+  const allRates=[...(fx?.rates??[]),...(fxBudget?.rates??[])];
+  const uniqRates=[...new Map(allRates.map((r)=>[r.fx_rate_id,r])).values()];
+  const staleFx=uniqRates.some((r)=>fxFreshness(r,occurred)==='stale');
   return{
-    ...base,fx_rate_ids:fx.fx_rate_ids,source_cost_nano:sourceNano.toString(),
-    display_cost_minor:minor.toString(),estimated_cost:minor.toString(),
-    pricing_status:price.status==='custom'?'custom_price':(staleFx?'stale_fx':(price.status==='stale'?'stale_price':'priced')),
-    fx_status:fx.fx_rate_ids.length===0?'same_currency':(staleFx?'stale':'verified'),
-    fx_as_of:(fx.rates??[]).map((r)=>r.fetched_at).sort().at(-1)??null,
+    ...base,fx_rate_ids:[...new Set([...(fx?.fx_rate_ids??[]),...(fxBudget?.fx_rate_ids??[])])],
+    source_cost_nano:sourceNano.toString(),
+    display_cost_minor:minor?.toString()??null,budget_cost_minor:budgetMinor?.toString()??null,
+    fx_snapshot:uniqRates.map((r)=>({fx_rate_id:r.fx_rate_id,base:r.base,quote:r.quote,rate_nano:r.rate_nano,fetched_at:r.fetched_at,status:r.status})),
+    estimated_cost:minor?.toString()??null,
+    pricing_status:budgetMinor===null?'missing_price':(price.status==='custom'?'custom_price':(staleFx?'stale_fx':(price.status==='stale'?'stale_price':'priced'))),
+    fx_status:uniqRates.length===0?'same_currency':(staleFx?'stale':'verified'),
+    fx_as_of:uniqRates.map((r)=>r.fetched_at).sort().at(-1)??null,
   };
 }
 
@@ -203,7 +210,7 @@ export function gateMoneyCall({settings,provider,model,catalog=DEFAULT_MODEL_PRI
   if(settings?.enabled===false)return{allowed:true,price_status:'brake_disabled',actions:[]};
   if(provider==='local')return{allowed:true,price_status:'free_local',actions:[]};
   const moneyLimit=settings?.dailyMoneyMinor??settings?.monthlyMoneyMinor??settings?.dailyUsd??settings?.monthlyUsd??null;
-  const displayCurrency=settings?.displayCurrency??settings?.budgetCurrency??'USD';
+  const displayCurrency=settings?.budgetCurrency??settings?.displayCurrency??'USD';
   if(moneyLimit===null||moneyLimit===undefined)
     return{allowed:true,price_status:'not_required',display_note:'金額尚未估算',actions:[]};
   const price=resolveModelPrice(catalog,{provider,model,at});
@@ -226,8 +233,10 @@ export function migrateBudgetSettings(raw){
     enabled:s.enabled!==false,
     dailyTokens:s.dailyTokens??null,monthlyTokens:s.monthlyTokens??null,
     displayCurrency:s.displayCurrency??'USD',budgetCurrency:s.budgetCurrency??'USD',
-    dailyMoneyMinor:s.dailyMoneyMinor??toMinor(s.dailyUsd),
-    monthlyMoneyMinor:s.monthlyMoneyMinor??toMinor(s.monthlyUsd),
+    dailyMoneyMinor:s.dailyMoneyMinor??((s.budgetCurrency??'USD')==='USD'?toMinor(s.dailyUsd):null),
+    monthlyMoneyMinor:s.monthlyMoneyMinor??((s.budgetCurrency??'USD')==='USD'?toMinor(s.monthlyUsd):null),
+    dailyUsd:(s.budgetCurrency??'USD')==='USD'?null:(s.dailyUsd??null),
+    monthlyUsd:(s.budgetCurrency??'USD')==='USD'?null:(s.monthlyUsd??null),
     timezoneId:s.timezoneId??null,costBufferBps:s.costBufferBps??DEFAULT_COST_BUFFER_BPS,
     legacy_estimate:true, // pre-P1.5 USD costs are legacy estimates, never recomputed
   };

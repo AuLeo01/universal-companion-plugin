@@ -1,7 +1,7 @@
 {
   "version": 1,
   "maxEntries": 13,
-  "digest": "6edbe48480248908d6d102970a21a978dff822d1d88374cef25cbe8a11b82005",
+  "digest": "1ef95171761dd65721573583b333ed2a06a2c81c4a14d1ed1df02868a10ae978",
   "entries": [
     {
       "file": "scripts/first-run.mjs",
@@ -47,37 +47,37 @@
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4347,
+      "line": 4388,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'loopback only' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4352,
+      "line": 4393,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid host' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4389,
+      "line": 4433,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 404, { error: 'not found' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4393,
+      "line": 4437,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid local token' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4400,
+      "line": 4444,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid origin' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4574,
+      "line": 4618,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 404, { error: 'not found' });"
     }

@@ -89,7 +89,7 @@ export function pricingGateInputs(budget, provider, model) {
     });
   }
   const fxRates = [];
-  const display = budget?.displayCurrency ?? 'USD';
+  const display = budget?.budgetCurrency ?? budget?.displayCurrency ?? 'USD';
   if (typeof budget?.manualFxRate === 'number' && budget.manualFxRate > 0 && display !== 'USD') {
     fxRates.push({
       fx_rate_id: `manual:USD:${display}`, base: 'USD', quote: display,
@@ -1164,6 +1164,7 @@ export class LocalCompanionHost {
   #shareSilenceMs;
   #proactiveInFlight = null;
   #lifeInFlight = null;
+  #profileWorkInFlight = 0;
   #lifeLoop;
   #baseStateDir;
   #profileId = 'default';
@@ -1332,6 +1333,19 @@ export class LocalCompanionHost {
   get stateDir() { return this.#stateDir; }
   get baseStateDir() { return this.#baseStateDir; }
   get profileId() { return this.#profileId; }
+  beginProfileWork() {
+    this.#profileWorkInFlight += 1;
+    let released = false;
+    return () => { if (!released) { released = true; this.#profileWorkInFlight -= 1; } };
+  }
+  async #withProfileWork(fn) {
+    const release = this.beginProfileWork();
+    try { return await fn(); } finally { release(); }
+  }
+  #pricingSnapshot(provider, model) {
+    const budget = { ...(this.state.settings.budget ?? defaultBudgetSettings()) };
+    return { settings: budget, ...pricingGateInputs(budget, provider, model) };
+  }
 
   #platformCredentials() {
     const credentials = {};
@@ -1940,12 +1954,12 @@ export class LocalCompanionHost {
       }
       return null;
     };
+    const probePricing = this.#pricingSnapshot(this.companion.model.provider, this.companion.model.model);
     const probeGate = gateMoneyCall({
-      settings: this.state.settings.budget,
+      settings: probePricing.settings,
       provider: this.companion.model.provider,
       model: this.companion.model.model,
-      ...pricingGateInputs(this.state.settings.budget,
-        this.companion.model.provider, this.companion.model.model),
+      catalog: probePricing.catalog, fxRates: probePricing.fxRates,
     });
     if (!probeGate.allowed) {
       return {
@@ -1964,6 +1978,7 @@ export class LocalCompanionHost {
         prompt: WAKE_PROBE_PROMPT,
         reply: probeText,
         response,
+        pricing: probePricing,
       });
       const interrupted = probeInterrupted();
       if (interrupted) return interrupted;
@@ -2117,7 +2132,7 @@ export class LocalCompanionHost {
   }
 
   #recordModelUsage({
-    provider, model, prompt, reply, response, at = null,
+    provider, model, prompt, reply, response, at = null, pricing = null,
   }) {
     try {
       // Accounting always uses the host clock so a caller-supplied date cannot
@@ -2131,6 +2146,8 @@ export class LocalCompanionHost {
         promptTokens: estimateTokens(prompt),
         replyTokens: estimateTokens(reply),
         actualUsage: extractModelUsage(provider, response),
+        pricing: pricing ?? this.#pricingSnapshot(provider, model),
+        at: when,
       });
       pruneUsageLedger(this.state.usage, dateKey, BUDGET_RETENTION_DAYS);
     } catch {
@@ -2146,7 +2163,7 @@ export class LocalCompanionHost {
     }
   }
 
-  async #generateReply({ elevated = false, compact = false, at = null } = {}) {
+  async #generateReply({ elevated = false, compact = false, at = null, pricing = null } = {}) {
     if (!this.companion.model) {
       return {
         ok: false,
@@ -2181,6 +2198,7 @@ export class LocalCompanionHost {
         reply: rawText,
         response,
         at,
+        pricing: pricing ?? this.#pricingSnapshot(provider, this.companion.model.model),
       });
       const text = rawText.trim();
       if (!text) throw new Error('model returned no text');
@@ -2294,7 +2312,7 @@ export class LocalCompanionHost {
     return { notice: line, noticeKind: 'info' };
   }
 
-  async chat(input, { now = this.#now() } = {}) {
+  async #chatInner(input, { now = this.#now() } = {}) {
     if (typeof input !== 'string' || input.trim() === '') throw new TypeError('訊息不能是空的');
     const text = input.trim();
     if (text.length > 4000) throw new TypeError('訊息太長，請縮短到 4000 字以內');
@@ -2437,13 +2455,14 @@ export class LocalCompanionHost {
         notice: '模型預算已用完，角色去睡覺了，現在沒有回覆。',
       });
     }
+    const chatPricing = this.#pricingSnapshot(
+      this.companion.model?.provider ?? this.state.settings.provider,
+      this.companion.model?.model);
     const pricingGate = gateMoneyCall({
-      settings: this.state.settings.budget,
+      settings: chatPricing.settings,
       provider: this.companion.model?.provider ?? this.state.settings.provider,
       model: this.companion.model?.model,
-      ...pricingGateInputs(this.state.settings.budget,
-        this.companion.model?.provider ?? this.state.settings.provider,
-        this.companion.model?.model),
+      catalog: chatPricing.catalog, fxRates: chatPricing.fxRates,
     });
     if (!pricingGate.allowed) {
       return finish({
@@ -2456,6 +2475,7 @@ export class LocalCompanionHost {
       elevated,
       compact: budget.level === 'compact',
       at,
+      pricing: chatPricing,
     });
     if (reply.ok) {
       this.#appendMessage('companion', reply.text, 'chat');
@@ -2505,19 +2525,19 @@ export class LocalCompanionHost {
     return finish({ sleeping: true, ...notice });
   }
 
-  async wake({ now = this.#now() } = {}) {
+  async #wakeInner({ now = this.#now() } = {}) {
     const result = await this.#tryWake({ now, force: true });
     return { ...result, state: this.snapshot() };
   }
 
-  async tickProactive(options = {}) {
+  async #tickProactiveInner(options = {}) {
     // Proactive contact is governed by the core ProactivePolicy inside the
     // life loop; the legacy standalone runner is gone so there is one path.
     return this.tickLife(options);
   }
 
   // ---- write disclosure and one-click control ---------------------------
-  async controlWrites(action, { confirmNotice = false, now = this.#now() } = {}) {
+  async #controlWritesInner(action, { confirmNotice = false, now = this.#now() } = {}) {
     if (!WRITE_CONTROL_ACTIONS.includes(action)) {
       throw new TypeError(`action must be one of: ${WRITE_CONTROL_ACTIONS.join(', ')}`);
     }
@@ -2592,7 +2612,7 @@ export class LocalCompanionHost {
     return view;
   }
 
-  async confirmDraft(id, { now = this.#now() } = {}) {
+  async #confirmDraftInner(id, { now = this.#now() } = {}) {
     if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
     const at = toDate(now, 'now');
     if (this.state.sleep.sleeping) {
@@ -3109,7 +3129,7 @@ export class LocalCompanionHost {
     }
   }
 
-  async tickLife({ now = null, random = null } = {}) {
+  async #tickLifeInner({ now = null, random = null } = {}) {
     if (this.#lifeInFlight) return null;
     // `now` is a test-only hook for life-loop scheduling tests. The production
     // HTTP server disables it and ignores body.now; budget decisions below
@@ -3329,7 +3349,7 @@ export class LocalCompanionHost {
     return summary;
   }
 
-  async bedtime({ now = this.#now() } = {}) {
+  async #bedtimeInner({ now = this.#now() } = {}) {
     const at = toDate(now, 'now');
     const result = this.#lifeLoop.bedtime({ at, quotaExhausted: this.state.sleep.reason === 'quota' });
     this.#writeBedtimeDiary(at, '睡前日記');
@@ -3365,7 +3385,7 @@ export class LocalCompanionHost {
     };
   }
 
-  async selfTest(platform) {
+  async #selfTestInner(platform) {
     const name = String(platform ?? '').trim().toLowerCase();
     if (!SELF_TEST_PLATFORMS.includes(name)) {
       throw new TypeError('不支援的自檢平台');
@@ -3576,6 +3596,20 @@ export class LocalCompanionHost {
     return this.checkStickerForPlatform(stickerId);
   }
 
+
+  async chat(...args) { return this.#withProfileWork(() => this.#chatInner(...args)); }
+  async wake(...args) { return this.#withProfileWork(() => this.#wakeInner(...args)); }
+  async tickProactive(...args) { return this.#withProfileWork(() => this.#tickProactiveInner(...args)); }
+  async tickLife(...args) { return this.#withProfileWork(() => this.#tickLifeInner(...args)); }
+  async controlWrites(...args) { return this.#withProfileWork(() => this.#controlWritesInner(...args)); }
+  async confirmDraft(...args) { return this.#withProfileWork(() => this.#confirmDraftInner(...args)); }
+  async selfTest(...args) { return this.#withProfileWork(() => this.#selfTestInner(...args)); }
+  async bedtime(...args) { return this.#withProfileWork(() => this.#bedtimeInner(...args)); }
+  async submitPlatformDraft(...args) { return this.#withProfileWork(() => this.#submitPlatformDraftInner(...args)); }
+  async approveDraft(...args) { return this.#withProfileWork(() => this.#approveDraftInner(...args)); }
+  async budgetTokenOnly(...args) { return this.#withProfileWork(() => this.#budgetTokenOnlyInner(...args)); }
+  async updateSettings(...args) { return this.#withProfileWork(() => this.#updateSettingsInner(...args)); }
+
   // ---- multiple profiles ------------------------------------------------
   listProfiles() {
     const profiles = [{ id: 'default', name: '預設', active: this.#profileId === 'default' }];
@@ -3618,8 +3652,8 @@ export class LocalCompanionHost {
   }
 
   switchProfile(id) {
-    if (this.#lifeInFlight) {
-      throw new Error('生活閉環正在處理中，請稍後再切換實例，避免進行中的工作寫入另一個實例。');
+    if (this.#lifeInFlight || this.#profileWorkInFlight > 0) {
+      throw new Error('進行中的工作尚未完成（生活閉環正在處理中），請稍後再切換實例，避免進行中的工作寫入另一個實例。');
     }
     const normalized = normalizeProfileId(id);
     if (normalized === this.#profileId) {
@@ -3654,7 +3688,7 @@ export class LocalCompanionHost {
   }
 
   // ---- second-level reply review ---------------------------------------
-  async submitPlatformDraft(draft, { mode = null, now = this.#now() } = {}) {
+  async #submitPlatformDraftInner(draft, { mode = null, now = this.#now() } = {}) {
     if (!isPlainObject(draft)) throw new TypeError('draft must be an object');
     const at = toDate(now, 'now');
     const reviewRequired = ['reply', 'comment'].includes(draft.action)
@@ -3702,7 +3736,7 @@ export class LocalCompanionHost {
     return { message: '草稿內容已更新，仍待審核。', record: result, state: this.snapshot() };
   }
 
-  async approveDraft(id, { now = this.#now() } = {}) {
+  async #approveDraftInner(id, { now = this.#now() } = {}) {
     if (typeof id !== 'string' || id === '') throw new TypeError('draft id is required');
     const meta = this.state.pendingMeta[id] ?? null;
     this.#assertStickerForSend(meta?.stickerId);
@@ -3716,20 +3750,20 @@ export class LocalCompanionHost {
     return { ...result, message: '草稿已駁回。' };
   }
 
-  async budgetTokenOnly() {
+  async #budgetTokenOnlyInner() {
     const budget = this.state.settings.budget ?? defaultBudgetSettings();
-    if (budget.enabled === false || (budget.dailyUsd == null && budget.monthlyUsd == null)) {
+    if (budget.enabled === false || (budget.dailyUsd == null && budget.monthlyUsd == null && budget.dailyMoneyMinor == null && budget.monthlyMoneyMinor == null)) {
       return { message: '目前沒有啟用中的金額上限，不需要改只開 Token 上限。', state: this.snapshot() };
     }
     this.state.settings.budget = validateBudgetSettings({
-      ...budget, dailyUsd: null, monthlyUsd: null,
+      ...budget, dailyUsd: null, monthlyUsd: null, dailyMoneyMinor: null, monthlyMoneyMinor: null,
       dailyTokens: budget.dailyTokens ?? BUDGET_DEFAULTS.dailyTokens,
       monthlyTokens: budget.monthlyTokens ?? BUDGET_DEFAULTS.monthlyTokens,
     });
     this.save();
     return { message: '已改只開 Token 上限，金額上限已移除，可以先聊了。', state: this.snapshot() };
   }
-  async updateSettings(payload, { now = this.#now() } = {}) {
+  async #updateSettingsInner(payload, { now = this.#now() } = {}) {
     if (!isPlainObject(payload)) throw new TypeError('設定格式不正確');
     const unknownSetting = Object.keys(payload).find((key) => !SETTINGS_PAYLOAD_KEYS.includes(key));
     if (unknownSetting) throw new TypeError(`不支援的設定欄位：${unknownSetting}`);
@@ -3931,8 +3965,14 @@ export class LocalCompanionHost {
         displayCurrency: payload.budget.displayCurrency === undefined
           ? previousBudget.displayCurrency : payload.budget.displayCurrency,
         budgetCurrency: payload.budget.budgetCurrency === undefined
-          ? (payload.budget.displayCurrency ?? previousBudget.budgetCurrency)
+          ? previousBudget.budgetCurrency
           : payload.budget.budgetCurrency,
+        dailyMoneyMinor: payload.budget.dailyMoneyMinor === undefined
+          ? previousBudget.dailyMoneyMinor : payload.budget.dailyMoneyMinor,
+        monthlyMoneyMinor: payload.budget.monthlyMoneyMinor === undefined
+          ? previousBudget.monthlyMoneyMinor : payload.budget.monthlyMoneyMinor,
+        costBufferBps: payload.budget.costBufferBps === undefined
+          ? previousBudget.costBufferBps : payload.budget.costBufferBps,
         manualFxRate: payload.budget.manualFxRate === undefined
           ? previousBudget.manualFxRate : payload.budget.manualFxRate,
         manualPriceInputUsdPer1m: payload.budget.manualPriceInputUsdPer1m === undefined
@@ -4341,6 +4381,7 @@ export async function startLocalHost(options = {}) {
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('content-security-policy',
       `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
+    let releaseProfileWork = null;
     try {
       const remote = req.socket.remoteAddress ?? '';
       if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
@@ -4384,6 +4425,9 @@ export async function startLocalHost(options = {}) {
         }
         res.writeHead(200, { 'content-type': contentType, 'content-length': content.length, 'accept-ranges': 'bytes' });
         res.end(content); return;
+      }
+      if (req.method === 'POST' && url.pathname !== '/api/profiles/switch') {
+        releaseProfileWork = host.beginProfileWork();
       }
       if (!url.pathname.startsWith('/api/')) {
         json(res, 404, { error: 'not found' });
@@ -4582,6 +4626,8 @@ export async function startLocalHost(options = {}) {
         errorAdvice: info.advice,
         errorReminder: info.reminder,
       });
+    } finally {
+      releaseProfileWork?.();
     }
   });
   await new Promise((resolvePromise, reject) => {

@@ -206,10 +206,10 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       </label>
     </div>
     <div class="row">
-      <label>每日金額上限（美元，留空＝不設）
+      <label>每日金額上限（預算貨幣，留空＝不設）
         <input id="budget-daily-usd" type="number" min="${BUDGET_LIMITS.dailyUsd.min}" max="${BUDGET_LIMITS.dailyUsd.max}" step="0.01" placeholder="留空＝不設">
       </label>
-      <label>每月金額上限（美元，留空＝不設）
+      <label>每月金額上限（預算貨幣，留空＝不設）
         <input id="budget-monthly-usd" type="number" min="${BUDGET_LIMITS.monthlyUsd.min}" max="${BUDGET_LIMITS.monthlyUsd.max}" step="0.01" placeholder="留空＝不設">
       </label>
     </div>
@@ -221,7 +221,7 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
           <option value="SGD">SGD 新加坡幣</option>
         </select>
       </label>
-      <label>手動匯率（1 美元換多少顯示貨幣，留空＝未填）
+      <label>手動匯率（1 美元換多少預算貨幣，留空＝未填）
         <input id="budget-manual-fx" type="number" min="0" step="0.0001" placeholder="例如 32.5">
       </label>
     </div>
@@ -857,6 +857,9 @@ const $ = (id) => document.getElementById(id);
 { const v = $('duoer-video'); if (v && v.play && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) { const played = v.play(); if (played && played.catch) played.catch(() => {}); } }
 let settingsSynced = false;
 let savedBudgetEnabled = true;
+let savedLegacyDailyUsd = null;
+let savedLegacyMonthlyUsd = null;
+const CURRENCY_EXPONENTS = { USD: 2, TWD: 0, SGD: 2 };
 let busy = false;
 let currentWindowsillDate = '';
 const pageStartedAt = Date.now();
@@ -1291,9 +1294,18 @@ function syncSettings(data, { saved = false } = {}) {
   savedBudgetEnabled = budget.enabled !== false;
   setField('budget-daily-tokens', budget.dailyTokens);
   setField('budget-monthly-tokens', budget.monthlyTokens);
-  setField('budget-daily-usd', budget.dailyUsd);
-  setField('budget-monthly-usd', budget.monthlyUsd);
-  $('budget-display-currency').value = budget.displayCurrency || 'USD';
+  const budgetCurrency = budget.budgetCurrency || 'USD';
+  const exp = CURRENCY_EXPONENTS[budgetCurrency] ?? 2;
+  const major = (minor) => minor === null || minor === undefined ? null : Number(minor) / (10 ** exp);
+  // Distinct legacy USD limits (budget currency is not USD) cannot be shown
+  // in these fields; keep them aside and send them back unchanged on save.
+  savedLegacyDailyUsd = (budgetCurrency !== 'USD' || budget.dailyMoneyMinor != null) ? (budget.dailyUsd ?? null) : null;
+  savedLegacyMonthlyUsd = (budgetCurrency !== 'USD' || budget.monthlyMoneyMinor != null) ? (budget.monthlyUsd ?? null) : null;
+  setField('budget-daily-usd', budget.dailyMoneyMinor != null ? major(budget.dailyMoneyMinor)
+    : (budgetCurrency === 'USD' ? budget.dailyUsd : null));
+  setField('budget-monthly-usd', budget.monthlyMoneyMinor != null ? major(budget.monthlyMoneyMinor)
+    : (budgetCurrency === 'USD' ? budget.monthlyUsd : null));
+  $('budget-display-currency').value = budgetCurrency;
   setField('budget-manual-fx', budget.manualFxRate);
   setField('budget-manual-price-input', budget.manualPriceInputUsdPer1m);
   setField('budget-manual-price-output', budget.manualPriceOutputUsdPer1m);
@@ -1538,7 +1550,12 @@ function renderUsage(budget) {
     + '｜' + usageCountedText('本月', month)
     + '｜預算最高使用比例：' + percent + '%'
     + (enabled ? '' : '（煞車停用）')
-    + (brakeApplies ? '' : '（本機免費，不計入煞車）');
+    + (brakeApplies ? '' : '（本機免費，不計入煞車）')
+    + (budget.money ? '｜金額估算（非服務商帳單）：今日計入煞車 '
+      + (budget.money.daily.countedMinor === null ? '尚未估算（缺單價或匯率）'
+        : budget.money.daily.currency + ' ' + budget.money.daily.countedMinor + ' 最小單位')
+      + '（估算 ' + budget.money.daily.estimateMinor + '、依回報用量估算 '
+      + budget.money.daily.reportedMinor + (budget.money.daily.incomplete ? '，尚有未估算用量' : '') + '）' : '');
   const limits = budget.limits || {};
   const ratios = budget.ratios || {};
   const limitLabels = [
@@ -2016,14 +2033,22 @@ $('save-settings').addEventListener('click', async () => {
       $('settings-message').textContent = '關閉預算煞車前，請先勾選了解風險。';
       return;
     }
+    const selectedCurrency = $('budget-display-currency').value;
+    const selectedExp = CURRENCY_EXPONENTS[selectedCurrency] ?? 2;
+    const toMinor = (id) => {
+      const v = numberOrNull(id);
+      return v === null ? null : String(Math.round(v * (10 ** selectedExp)));
+    };
     const budgetPayload = {
       enabled: budgetEnabled,
       dailyTokens: numberOrNull('budget-daily-tokens'),
       monthlyTokens: numberOrNull('budget-monthly-tokens'),
-      dailyUsd: numberOrNull('budget-daily-usd'),
-      monthlyUsd: numberOrNull('budget-monthly-usd'),
-      displayCurrency: $('budget-display-currency').value,
-      budgetCurrency: $('budget-display-currency').value,
+      dailyUsd: savedLegacyDailyUsd,
+      monthlyUsd: savedLegacyMonthlyUsd,
+      dailyMoneyMinor: toMinor('budget-daily-usd'),
+      monthlyMoneyMinor: toMinor('budget-monthly-usd'),
+      displayCurrency: selectedCurrency,
+      budgetCurrency: selectedCurrency,
       manualFxRate: numberOrNull('budget-manual-fx'),
       manualPriceInputUsdPer1m: numberOrNull('budget-manual-price-input'),
       manualPriceOutputUsdPer1m: numberOrNull('budget-manual-price-output'),

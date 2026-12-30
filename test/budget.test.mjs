@@ -109,6 +109,9 @@ function budgetPayload(overrides = {}) {
     manualFxRate: null,
     manualPriceInputUsdPer1m: null,
     manualPriceOutputUsdPer1m: null,
+    dailyMoneyMinor: null,
+    monthlyMoneyMinor: null,
+    costBufferBps: 1000,
     ...overrides,
   };
 }
@@ -1009,6 +1012,8 @@ test('UI save sends budget settings and blocks disabling the brake without risk 
     manualFxRate: null,
     manualPriceInputUsdPer1m: null,
     manualPriceOutputUsdPer1m: null,
+    dailyMoneyMinor: null,
+    monthlyMoneyMinor: null,
     confirmRisk: true,
   });
   host.close();

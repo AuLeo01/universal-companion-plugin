@@ -67,7 +67,7 @@ weight = max(minWeight, 0.5 ** (ageDays / halfLifeDays))
 
 - 狀態以設定檔 ID 隔離：預設實例使用原本的狀態目錄，其他實例使用 `<狀態目錄>/profiles/<id>`。各實例的記憶、日記、預算、草稿、貼圖、設定與用量帳本各自獨立。
 - 切換實例只切換目前使用的狀態檔，不複製或合併彼此的資料；切換後畫面與 API 只讀寫該實例的狀態。
-- 人設檔（`persona.local.json` 或 `personaPath`）目前不依實例分開，所有實例共用同一份人設；生活閉環 tick 進行中會拒絕切換實例（請稍後再試），避免進行中的工作寫入另一個實例。
+- 人設檔（`persona.local.json` 或 `personaPath`）目前不依實例分開，所有實例共用同一份人設；聊天、模型呼叫、生活閉環、草稿核准／派送、設定儲存等進行中工作（含 HTTP 請求內文尚未讀完）期間會拒絕切換實例（請稍後再試），避免進行中的工作寫入另一個實例。
 - 建立與切換可從設定頁或 API 操作；預設實例永遠存在，不可刪除。實例 ID 會正規化並限制在安全字元內，避免路徑穿越。
 - 匯出與匯入以單一實例為單位，還原後不會影響其他實例。
 
@@ -166,7 +166,7 @@ Normal loading (for example, the host reading `state.json` after a restart) neve
 
 - State is isolated by profile ID: the default profile uses the existing state directory, and other profiles use `<state dir>/profiles/<id>`. Each profile has its own memory, diary, budget, drafts, stickers, settings, and usage ledger.
 - Switching profiles only changes which state file is active; data is never copied or merged between profiles, and the UI and API read and write only the active profile.
-- The persona file (`persona.local.json` or `personaPath`) is currently shared by all profiles rather than isolated per profile; switching profiles is refused while a life-loop tick is in flight (retry shortly), so in-flight work cannot write into another profile.
+- The persona file (`persona.local.json` or `personaPath`) is currently shared by all profiles rather than isolated per profile; switching profiles is refused while chat, model calls, the life loop, draft approval/dispatch, settings saves, or an unread HTTP request body are in flight (retry shortly), so in-flight work cannot write into another profile.
 - Profiles can be created and switched in settings or via API. The default profile always exists and cannot be deleted. Profile IDs are normalized and restricted to safe characters to prevent path traversal.
 - Export and import operate on one profile and never affect others.
 

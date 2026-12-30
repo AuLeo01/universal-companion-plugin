@@ -7,6 +7,7 @@
 // input + output, and tokens that only appear in a total (or exceed the
 // input/output breakdown) are priced at the output rate.
 import { localDateKey } from '../time.mjs';
+import { computeUsageEvent, currencyExponent, DEFAULT_COST_BUFFER_BPS } from './pricing.mjs';
 
 export const BUDGET_THRESHOLDS = Object.freeze({
   compactPercent: 80,
@@ -24,12 +25,22 @@ export const BUDGET_DEFAULTS = Object.freeze({
   manualFxRate: null,
   manualPriceInputUsdPer1m: null,
   manualPriceOutputUsdPer1m: null,
+  dailyMoneyMinor: null,
+  monthlyMoneyMinor: null,
+  costBufferBps: DEFAULT_COST_BUFFER_BPS,
 });
 export const BUDGET_CURRENCIES = Object.freeze(['USD', 'TWD', 'SGD']);
 export const BUDGET_PRICING_KEYS = Object.freeze([
   'displayCurrency', 'budgetCurrency', 'manualFxRate',
   'manualPriceInputUsdPer1m', 'manualPriceOutputUsdPer1m',
+  'dailyMoneyMinor', 'monthlyMoneyMinor', 'costBufferBps',
 ]);
+export const BUDGET_MONEY_KEYS = Object.freeze(['dailyMoneyMinor', 'monthlyMoneyMinor']);
+function moneyMinorMax(currency) { return 100000n * (10n ** BigInt(currencyExponent(currency))); }
+function validMoneyMinor(value, currency) {
+  return typeof value === 'string' && /^\d+$/.test(value)
+    && BigInt(value) > 0n && BigInt(value) <= moneyMinorMax(currency);
+}
 
 export const BUDGET_LIMITS = Object.freeze({
   dailyTokens: Object.freeze({ min: 1000, max: 1000000000, kind: 'tokens' }),
@@ -96,7 +107,51 @@ function emptyEntry(provider, model) {
     estimate: emptyTokens(),
     actual: { ...emptyTokens(), calls: 0 },
     counted: { totalTokens: 0, microUsd: 0 },
+    money: emptyMoney(),
   };
+}
+function emptyMoney() {
+  return { byCurrency: {}, missingPriceCalls: 0, legacyMissingPriceCalls: 0, legacyEstimate: false, events: [] };
+}
+function minorStr(v) { return typeof v === 'string' && /^\d+$/.test(v) ? v : null; }
+function addMinor(a, b) { return (BigInt(a ?? '0') + BigInt(b ?? '0')).toString(); }
+function normalizeMoney(raw, provider, model, calls, countedMicroUsd) {
+  const money = emptyMoney();
+  if (isPlainObject(raw)) {
+    if (isPlainObject(raw.byCurrency)) {
+      for (const [cur, bucket] of Object.entries(raw.byCurrency)) {
+        if (!BUDGET_CURRENCIES.includes(cur) || !isPlainObject(bucket)) continue;
+        money.byCurrency[cur] = {
+          estimateMinor: minorStr(bucket.estimateMinor) ?? '0',
+          reportedMinor: minorStr(bucket.reportedMinor) ?? '0',
+          countedMinor: minorStr(bucket.countedMinor) ?? '0',
+        };
+      }
+    }
+    money.missingPriceCalls = nonNegativeInt(raw.missingPriceCalls) ?? 0;
+    money.legacyMissingPriceCalls = nonNegativeInt(raw.legacyMissingPriceCalls) ?? 0;
+    money.legacyEstimate = raw.legacyEstimate === true;
+    if (Array.isArray(raw.events)) money.events = raw.events.filter(isPlainObject).slice(-1000);
+  }
+  const hasEvents = money.events.length > 0;
+  if (!hasEvents && calls > 0 && money.missingPriceCalls === 0 && money.legacyMissingPriceCalls === 0) {
+    if (!priceForModel(provider, model) && countedMicroUsd === 0) {
+      // Materialize legacy missing-price calls so a later priced event
+      // cannot make the unknown-cost history disappear.
+      money.legacyMissingPriceCalls = calls;
+      money.missingPriceCalls = calls;
+      money.legacyEstimate = true;
+    } else if (countedMicroUsd > 0) {
+      money.legacyEstimate = true;
+      const usd = money.byCurrency.USD ?? { estimateMinor: '0', reportedMinor: '0', countedMinor: '0' };
+      if (usd.countedMinor === '0') usd.countedMinor = String(Math.ceil(countedMicroUsd / 10000));
+      money.byCurrency.USD = usd;
+    }
+  }
+  if (money.legacyMissingPriceCalls > money.missingPriceCalls) {
+    money.missingPriceCalls = money.legacyMissingPriceCalls;
+  }
+  return money;
 }
 
 export function defaultBudgetSettings() {
@@ -186,7 +241,19 @@ export function validateBudgetSettings(settings) {
   const hasIn = settings.manualPriceInputUsdPer1m !== null && settings.manualPriceInputUsdPer1m !== undefined;
   const hasOut = settings.manualPriceOutputUsdPer1m !== null && settings.manualPriceOutputUsdPer1m !== undefined;
   if (hasIn !== hasOut) throw new TypeError('手動估價的輸入與輸出單價要一起填');
-  if (settings.enabled && BUDGET_LIMIT_KEYS.every((key) => settings[key] === null || settings[key] === undefined)) {
+  const budgetCurrency = settings.budgetCurrency ?? 'USD';
+  for (const key of BUDGET_MONEY_KEYS) {
+    const v = settings[key];
+    if (v !== null && v !== undefined && !validMoneyMinor(v, budgetCurrency)) {
+      throw new TypeError(`${key} 必須是 ${budgetCurrency} 最小單位的正整數字串，且不超過上限`);
+    }
+  }
+  if (settings.costBufferBps !== null && settings.costBufferBps !== undefined
+      && (!Number.isInteger(settings.costBufferBps) || settings.costBufferBps < 0 || settings.costBufferBps > 100000)) {
+    throw new TypeError('costBufferBps 必須是 0 到 100000 的整數');
+  }
+  if (settings.enabled && [...BUDGET_LIMIT_KEYS, ...BUDGET_MONEY_KEYS]
+      .every((key) => settings[key] === null || settings[key] === undefined)) {
     throw new TypeError('預算煞車開啟時，至少要設定一個每日或每月上限');
   }
   return {
@@ -196,10 +263,13 @@ export function validateBudgetSettings(settings) {
     dailyUsd: settings.dailyUsd ?? null,
     monthlyUsd: settings.monthlyUsd ?? null,
     displayCurrency: settings.displayCurrency ?? 'USD',
-    budgetCurrency: settings.budgetCurrency ?? settings.displayCurrency ?? 'USD',
+    budgetCurrency: settings.budgetCurrency ?? 'USD',
     manualFxRate: settings.manualFxRate ?? null,
     manualPriceInputUsdPer1m: settings.manualPriceInputUsdPer1m ?? null,
     manualPriceOutputUsdPer1m: settings.manualPriceOutputUsdPer1m ?? null,
+    dailyMoneyMinor: settings.dailyMoneyMinor ?? null,
+    monthlyMoneyMinor: settings.monthlyMoneyMinor ?? null,
+    costBufferBps: settings.costBufferBps ?? DEFAULT_COST_BUFFER_BPS,
   };
 }
 
@@ -215,6 +285,9 @@ export function normalizeBudgetSettings(raw, base = defaultBudgetSettings()) {
     manualFxRate: base.manualFxRate ?? null,
     manualPriceInputUsdPer1m: base.manualPriceInputUsdPer1m ?? null,
     manualPriceOutputUsdPer1m: base.manualPriceOutputUsdPer1m ?? null,
+    dailyMoneyMinor: validMoneyMinor(base.dailyMoneyMinor, BUDGET_CURRENCIES.includes(base.budgetCurrency) ? base.budgetCurrency : 'USD') ? base.dailyMoneyMinor : null,
+    monthlyMoneyMinor: validMoneyMinor(base.monthlyMoneyMinor, BUDGET_CURRENCIES.includes(base.budgetCurrency) ? base.budgetCurrency : 'USD') ? base.monthlyMoneyMinor : null,
+    costBufferBps: Number.isInteger(base.costBufferBps) && base.costBufferBps >= 0 && base.costBufferBps <= 100000 ? base.costBufferBps : DEFAULT_COST_BUFFER_BPS,
   };
   if (!isPlainObject(raw)) return result;
   if (typeof raw.enabled === 'boolean') result.enabled = raw.enabled;
@@ -242,7 +315,15 @@ export function normalizeBudgetSettings(raw, base = defaultBudgetSettings()) {
     else if (typeof raw[key] === 'number' && Number.isFinite(raw[key])
         && raw[key] >= 0 && raw[key] <= 100000 && !(raw[key] > 0 && raw[key] < 0.000000001)) result[key] = raw[key];
   }
-  if (result.enabled && BUDGET_LIMIT_KEYS.every((key) => result[key] === null)) {
+  for (const key of BUDGET_MONEY_KEYS) {
+    if (raw[key] === null) result[key] = null;
+    else if (validMoneyMinor(raw[key], result.budgetCurrency)) result[key] = raw[key];
+    // Invalid/over-cap stored values are dropped, never converted from legacy
+    // USD by FX into a setting validate would reject (no settings lock-out).
+  }
+  if (raw.costBufferBps === null) result.costBufferBps = DEFAULT_COST_BUFFER_BPS;
+  else if (Number.isInteger(raw.costBufferBps) && raw.costBufferBps >= 0 && raw.costBufferBps <= 100000) result.costBufferBps = raw.costBufferBps;
+  if (result.enabled && [...BUDGET_LIMIT_KEYS, ...BUDGET_MONEY_KEYS].every((key) => result[key] === null)) {
     result.dailyTokens = BUDGET_DEFAULTS.dailyTokens;
     result.monthlyTokens = BUDGET_DEFAULTS.monthlyTokens;
   }
@@ -280,13 +361,15 @@ function normalizeEntry(key, raw) {
     microUsd: countedMicro !== null
       ? countedMicro : (actual.calls > 0 ? actual.microUsd : estimate.microUsd),
   };
+  const calls = nonNegativeInt(raw?.calls) ?? 0;
   return {
     provider,
     model,
-    calls: nonNegativeInt(raw?.calls) ?? 0,
+    calls,
     estimate,
     actual,
     counted,
+    money: normalizeMoney(raw?.money, provider, model, calls, counted.microUsd),
   };
 }
 
@@ -421,6 +504,7 @@ export function pruneUsageLedger(usage, todayKey, maxDays = BUDGET_RETENTION_DAY
  */
 export function recordModelUsage(usage, {
   dateKey, provider, model, promptTokens = 0, replyTokens = 0, actualUsage = null,
+  pricing = null, at = null,
 }) {
   if (!isPlainObject(usage)) throw new TypeError('usage ledger is required');
   if (!isPlainObject(usage.days)) usage.days = {};
@@ -460,31 +544,63 @@ export function recordModelUsage(usage, {
     return { free: true, totalTokens: total, actualTotalTokens: actual?.totalTokens ?? null };
   }
   const key = `${provider}/${model}`;
-  const entry = day.models[key] ?? emptyEntry(provider, model);
+  const rawEntry = day.models[key];
+  const entry = rawEntry ? normalizeEntry(key, rawEntry) : emptyEntry(provider, model);
   entry.provider = provider;
   entry.model = model;
   entry.calls += 1;
   entry.estimate.inputTokens += input;
   entry.estimate.outputTokens += output;
   entry.estimate.totalTokens += total;
-  entry.estimate.microUsd += costMicroUsd(provider, model, input, output);
+  // Pricing snapshot captured at gate time; concurrent settings edits during
+  // the model call must not reprice this event.
+  const snapSettings = normalizeBudgetSettings(pricing?.settings ?? {});
+  const budgetCurrency = snapSettings.budgetCurrency;
+  const displayCurrency = snapSettings.displayCurrency;
+  const mkEvent = (inTok, outTok, reported) => computeUsageEvent({
+    provider, model, at: at ?? new Date(`${dateKey}T00:00:00Z`),
+    inputTokens: inTok, outputTokens: outTok,
+    catalog: pricing?.catalog, fxRates: pricing?.fxRates ?? [],
+    displayCurrency, budgetCurrency,
+    costBufferBps: snapSettings.costBufferBps, usageReported: reported,
+  });
+  const estimateEvent = mkEvent(input, output, false);
+  const extra = actual ? Math.max(0, actual.totalTokens - (actual.inputTokens + actual.outputTokens)) : 0;
+  const reportedEvent = actual ? mkEvent(actual.inputTokens, actual.outputTokens + extra, true) : null;
+  const countedEvent = reportedEvent ?? estimateEvent;
+  const microOf = (ev) => ev?.source_cost_nano && ev.source_currency === 'USD'
+    ? Number((BigInt(ev.source_cost_nano) + 999n) / 1000n) : 0;
+  entry.estimate.microUsd += microOf(estimateEvent);
   if (actual) {
-    const actualCost = costMicroUsd(
-      provider, model, actual.inputTokens, actual.outputTokens, actual.totalTokens,
-    );
     entry.actual.calls += 1;
     entry.actual.inputTokens += actual.inputTokens;
     entry.actual.outputTokens += actual.outputTokens;
     entry.actual.totalTokens += actual.totalTokens;
-    entry.actual.microUsd += actualCost;
+    entry.actual.microUsd += microOf(reportedEvent);
     entry.counted.totalTokens += actual.totalTokens;
-    entry.counted.microUsd += actualCost;
   } else {
     entry.counted.totalTokens += total;
-    entry.counted.microUsd += costMicroUsd(provider, model, input, output);
   }
+  entry.counted.microUsd += microOf(countedEvent);
+  const bucket = entry.money.byCurrency[budgetCurrency]
+    ?? { estimateMinor: '0', reportedMinor: '0', countedMinor: '0' };
+  if (estimateEvent.budget_cost_minor !== null) bucket.estimateMinor = addMinor(bucket.estimateMinor, estimateEvent.budget_cost_minor);
+  if (reportedEvent?.budget_cost_minor != null) bucket.reportedMinor = addMinor(bucket.reportedMinor, reportedEvent.budget_cost_minor);
+  const missing = countedEvent.budget_cost_minor === null;
+  if (missing) entry.money.missingPriceCalls += 1;
+  else bucket.countedMinor = addMinor(bucket.countedMinor, countedEvent.budget_cost_minor);
+  entry.money.byCurrency[budgetCurrency] = bucket;
+  entry.money.events = [...entry.money.events, {
+    ...countedEvent,
+    estimate_cost_minor: estimateEvent.budget_cost_minor,
+    reported_cost_minor: reportedEvent?.budget_cost_minor ?? null,
+    counted_cost_minor: missing ? null : countedEvent.budget_cost_minor,
+    counted_currency: budgetCurrency,
+    legacy_estimate: false,
+  }].slice(-1000);
   day.models[key] = entry;
-  return { free: false, totalTokens: total, countedTokens: actual?.totalTokens ?? total };
+  return { free: false, totalTokens: total, countedTokens: actual?.totalTokens ?? total,
+    countedCostMinor: missing ? null : countedEvent.budget_cost_minor, countedCurrency: budgetCurrency };
 }
 
 function emptyTotals() {
@@ -501,7 +617,24 @@ function emptyTotals() {
     freeTokens: 0,
     freeActualCalls: 0,
     freeActualTokens: 0,
+    moneyByCurrency: {},
+    missingPriceCalls: 0,
+    legacyMissingPriceCalls: 0,
   };
+}
+function mergeMoneyTotals(totals, entry) {
+  const money = entry.money ?? normalizeMoney(null, entry.provider, entry.model,
+    nonNegativeInt(entry.calls) ?? 0, nonNegativeInt(entry.counted?.microUsd) ?? 0);
+  totals.missingPriceCalls += money.missingPriceCalls;
+  totals.legacyMissingPriceCalls += money.legacyMissingPriceCalls;
+  for (const [cur, bucket] of Object.entries(money.byCurrency)) {
+    const t = totals.moneyByCurrency[cur]
+      ?? { estimateMinor: '0', reportedMinor: '0', countedMinor: '0' };
+    t.estimateMinor = addMinor(t.estimateMinor, bucket.estimateMinor);
+    t.reportedMinor = addMinor(t.reportedMinor, bucket.reportedMinor);
+    t.countedMinor = addMinor(t.countedMinor, bucket.countedMinor);
+    totals.moneyByCurrency[cur] = t;
+  }
 }
 
 function sumDay(day) {
@@ -517,6 +650,7 @@ function sumDay(day) {
     totals.actualTokens += nonNegativeInt(entry.actual?.totalTokens) ?? 0;
     totals.actualMicroUsd += nonNegativeInt(entry.actual?.microUsd) ?? 0;
     totals.actualCalls += nonNegativeInt(entry.actual?.calls) ?? 0;
+    mergeMoneyTotals(totals, entry);
   }
   const free = normalizeFree(day.free);
   totals.freeCalls = free.calls;
@@ -554,12 +688,22 @@ export function evaluateBudget({
   for (const [dateKey, day] of Object.entries(days)) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
     const totals = sumDay(day);
-    if (dateKey === todayKey) {
-      for (const key of Object.keys(todayTotals)) todayTotals[key] += totals[key];
-    }
-    if (dateKey.slice(0, 7) === monthKey) {
-      for (const key of Object.keys(monthTotals)) monthTotals[key] += totals[key];
-    }
+    const mergeInto = (target) => {
+      for (const key of Object.keys(target)) {
+        if (key === 'moneyByCurrency') {
+          for (const [cur, bucket] of Object.entries(totals.moneyByCurrency)) {
+            const t = target.moneyByCurrency[cur]
+              ?? { estimateMinor: '0', reportedMinor: '0', countedMinor: '0' };
+            t.estimateMinor = addMinor(t.estimateMinor, bucket.estimateMinor);
+            t.reportedMinor = addMinor(t.reportedMinor, bucket.reportedMinor);
+            t.countedMinor = addMinor(t.countedMinor, bucket.countedMinor);
+            target.moneyByCurrency[cur] = t;
+          }
+        } else target[key] += totals[key];
+      }
+    };
+    if (dateKey === todayKey) mergeInto(todayTotals);
+    if (dateKey.slice(0, 7) === monthKey) mergeInto(monthTotals);
   }
   const limits = {
     dailyTokens: budget.dailyTokens,
@@ -591,6 +735,45 @@ export function evaluateBudget({
     if (worstPercent === null || state.percent > worstPercent) worstPercent = state.percent;
     if (state.hit !== 'normal') triggered.push({ limit: key, ...state });
   }
+  const moneyState = (totals, limitMinor) => {
+    const cur = budget.budgetCurrency;
+    const bucket = totals.moneyByCurrency[cur];
+    const otherCurrencies = Object.entries(totals.moneyByCurrency)
+      .filter(([c, b]) => c !== cur && BigInt(b.countedMinor) > 0n).map(([c]) => c);
+    const incomplete = totals.missingPriceCalls > 0 || otherCurrencies.length > 0;
+    const countedMinor = bucket ? bucket.countedMinor
+      : (incomplete ? null : '0');
+    let ratio = null;
+    if (limitMinor !== null && limitMinor !== undefined) {
+      const used = countedMinor === null ? 0 : Number(BigInt(countedMinor));
+      const limit = Number(BigInt(limitMinor));
+      ratio = { ...ratioState(used, limit, thresholds), usedMinor: countedMinor, limitMinor, currency: cur, incomplete };
+      if (incomplete) { ratio.hit = 'sleep'; ratio.sleepHit = true; }
+    }
+    return {
+      currency: cur, displayCurrency: budget.displayCurrency,
+      countedMinor, estimateMinor: bucket?.estimateMinor ?? '0',
+      reportedMinor: bucket?.reportedMinor ?? '0',
+      incomplete, missingPriceCalls: totals.missingPriceCalls,
+      legacyMissingPriceCalls: totals.legacyMissingPriceCalls,
+      byCurrency: totals.moneyByCurrency, otherCurrencies, ratio,
+      note: '估算成本，不是服務商帳單',
+    };
+  };
+  const money = {
+    daily: moneyState(todayTotals, budget.dailyMoneyMinor),
+    monthly: moneyState(monthTotals, budget.monthlyMoneyMinor),
+  };
+  ratios.dailyMoney = money.daily.ratio;
+  ratios.monthlyMoney = money.monthly.ratio;
+  for (const [key, state] of [['dailyMoney', money.daily], ['monthlyMoney', money.monthly]]) {
+    if (state.ratio && state.ratio.hit !== 'normal') triggered.push({ limit: key, ...state.ratio });
+    if (state.ratio && (worstPercent === null || state.ratio.percent > worstPercent)) worstPercent = state.ratio.percent;
+  }
+  // Legacy USD limit with unknown-price usage is also incomplete: sleep.
+  const legacyIncomplete = (budget.dailyUsd !== null && todayTotals.missingPriceCalls > 0)
+    || (budget.monthlyUsd !== null && monthTotals.missingPriceCalls > 0);
+  if (legacyIncomplete) triggered.push({ limit: 'legacyUsdMissingPrice', hit: 'sleep', sleepHit: true, incomplete: true });
   let level = 'normal';
   if (budget.enabled) {
     if (triggered.some((item) => item.hit === 'sleep')) level = 'sleep';
@@ -630,7 +813,8 @@ export function evaluateBudget({
       freeActualCalls: monthTotals.freeActualCalls,
       freeActualTokens: monthTotals.freeActualTokens,
     },
-    limits,
+    limits: { ...limits, dailyMoneyMinor: budget.dailyMoneyMinor, monthlyMoneyMinor: budget.monthlyMoneyMinor, budgetCurrency: budget.budgetCurrency, displayCurrency: budget.displayCurrency },
+    money,
     ratios,
     percent: worstPercent,
     triggered,
@@ -652,6 +836,19 @@ function sumModels(days, filter) {
       current.actual.calls += nonNegativeInt(entry.actual?.calls) ?? 0;
       current.counted.totalTokens += nonNegativeInt(entry.counted?.totalTokens) ?? 0;
       current.counted.microUsd += nonNegativeInt(entry.counted?.microUsd) ?? 0;
+      const m = entry.money ?? normalizeMoney(null, entry.provider, entry.model,
+        nonNegativeInt(entry.calls) ?? 0, nonNegativeInt(entry.counted?.microUsd) ?? 0);
+      current.money.missingPriceCalls += m.missingPriceCalls;
+      current.money.legacyMissingPriceCalls += m.legacyMissingPriceCalls;
+      current.money.legacyEstimate = current.money.legacyEstimate || m.legacyEstimate;
+      for (const [cur, bucket] of Object.entries(m.byCurrency)) {
+        const t = current.money.byCurrency[cur] ?? { estimateMinor: '0', reportedMinor: '0', countedMinor: '0' };
+        t.estimateMinor = addMinor(t.estimateMinor, bucket.estimateMinor);
+        t.reportedMinor = addMinor(t.reportedMinor, bucket.reportedMinor);
+        t.countedMinor = addMinor(t.countedMinor, bucket.countedMinor);
+        current.money.byCurrency[cur] = t;
+      }
+      current.money.events = [...current.money.events, ...m.events].slice(-1000);
       combined.set(key, current);
     }
   }

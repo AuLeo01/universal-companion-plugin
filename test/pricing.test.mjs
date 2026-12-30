@@ -99,3 +99,90 @@ test('UI wiring: currency/manual fields validate and feed the gate',()=>{
     manualPriceInputUsdPer1m:0.0000001,manualPriceOutputUsdPer1m:0.0000002},'openai','unknown-x');
   assert.equal(gateMoneyCall({settings:budget,provider:'openai',model:'unknown-x',...tiny}).allowed,true);
 });
+
+import { evaluateBudget, normalizeBudgetSettings, recordModelUsage } from '../src/host/budget.mjs';
+
+test('ledger: manual price and FX count in budget currency, not zero',()=>{
+  const settings={enabled:true,dailyTokens:null,monthlyTokens:null,dailyUsd:null,monthlyUsd:null,
+    dailyMoneyMinor:'35',monthlyMoneyMinor:null,displayCurrency:'TWD',budgetCurrency:'TWD',
+    manualFxRate:32,manualPriceInputUsdPer1m:1,manualPriceOutputUsdPer1m:1,costBufferBps:1000};
+  const usage={days:{}};
+  const pricing={settings,...pricingGateInputs(settings,'openai','unknown-x')};
+  const rec=recordModelUsage(usage,{dateKey:'2026-12-31',provider:'openai',model:'unknown-x',
+    promptTokens:1000000,replyTokens:0,pricing,at:new Date('2026-12-31T00:00:00Z')});
+  assert.equal(rec.countedCostMinor,'36'); // US$1 *32 *1.1 = TWD 35.2 -> ceil 36
+  const ev=evaluateBudget({settings,usage,now:new Date('2026-12-31T12:00:00Z'),timezone:'UTC'});
+  assert.equal(ev.level,'sleep');
+  assert.equal(ev.money.daily.countedMinor,'36');
+  const event=usage.days['2026-12-31'].models['openai/unknown-x'].money.events[0];
+  assert.equal(event.price_id,'custom:openai:unknown-x');
+  assert.deepEqual(event.fx_rate_ids,['manual:USD:TWD']);
+  assert.equal(event.counted_cost_minor,'36');
+});
+
+test('blocker1: legacy missing-price calls persist after a priced event',()=>{
+  const usage={days:{'2026-12-31':{models:{'openai/unknown-x':{
+    provider:'openai',model:'unknown-x',calls:1,
+    estimate:{inputTokens:10,outputTokens:0,totalTokens:10,microUsd:0},
+    actual:{inputTokens:0,outputTokens:0,totalTokens:0,microUsd:0,calls:0},
+    counted:{totalTokens:10,microUsd:0}}},free:{}}}};
+  const settings={enabled:true,dailyTokens:null,monthlyTokens:null,dailyUsd:1,monthlyUsd:null,
+    displayCurrency:'TWD',budgetCurrency:'TWD',dailyMoneyMinor:'1000',manualFxRate:32,
+    manualPriceInputUsdPer1m:1,manualPriceOutputUsdPer1m:1};
+  let ev=evaluateBudget({settings,usage,now:new Date('2026-12-31T12:00:00Z'),timezone:'UTC'});
+  assert.equal(ev.level,'sleep');assert.equal(ev.money.daily.missingPriceCalls,1);
+  assert.equal(ev.money.daily.countedMinor,null);
+  recordModelUsage(usage,{dateKey:'2026-12-31',provider:'openai',model:'unknown-x',
+    promptTokens:1000,replyTokens:0,pricing:{settings,...pricingGateInputs(settings,'openai','unknown-x')},
+    at:new Date('2026-12-31T01:00:00Z')});
+  ev=evaluateBudget({settings,usage,now:new Date('2026-12-31T12:00:00Z'),timezone:'UTC'});
+  assert.equal(ev.money.daily.incomplete,true);
+  assert.equal(ev.money.daily.missingPriceCalls,1);
+  assert.equal(ev.level,'sleep');
+});
+
+test('blockers 2-4: mixed legacy limits, display-only update, no lock-out',()=>{
+  // Blocker 4: legacy USD is never FX-converted into an over-cap minor value.
+  const normalized=normalizeBudgetSettings({enabled:true,dailyTokens:1000,monthlyTokens:null,
+    dailyUsd:null,monthlyUsd:10000,dailyMoneyMinor:'35',monthlyMoneyMinor:'320000',
+    displayCurrency:'TWD',budgetCurrency:'TWD',manualFxRate:32});
+  assert.equal(normalized.monthlyUsd,10000);
+  assert.equal(normalized.monthlyMoneyMinor,null); // over TWD cap dropped, legacy kept
+  assert.doesNotThrow(()=>validateBudgetSettings(normalized));
+  const migrated=migrateBudgetSettings({monthlyUsd:10000,budgetCurrency:'TWD',displayCurrency:'TWD'});
+  assert.equal(migrated.monthlyMoneyMinor,null);assert.equal(migrated.monthlyUsd,10000);
+  // Blocker 3: display-only partial update keeps budget currency.
+  const base=normalizeBudgetSettings({enabled:true,dailyTokens:1000,budgetCurrency:'USD',displayCurrency:'USD',dailyMoneyMinor:'100'});
+  const after=normalizeBudgetSettings({displayCurrency:'TWD'},base);
+  assert.equal(after.budgetCurrency,'USD');assert.equal(after.displayCurrency,'TWD');
+  assert.equal(after.dailyMoneyMinor,'100');
+  // Blocker 2: UI keeps distinct legacy USD aside and sends it back unchanged.
+  const html=renderLocalHostHtml({token:'t'});
+  assert.ok(html.includes('savedLegacyDailyUsd'));
+  assert.ok(html.includes('dailyUsd: savedLegacyDailyUsd'));
+  assert.ok(html.includes('dailyMoneyMinor: toMinor'));
+});
+
+test('display currency missing FX does not make budget cost missing; budget FX snapshotted',()=>{
+  const settings={enabled:true,dailyTokens:null,monthlyTokens:null,dailyUsd:null,monthlyUsd:null,
+    dailyMoneyMinor:'10000',monthlyMoneyMinor:null,displayCurrency:'TWD',budgetCurrency:'USD',
+    manualFxRate:null,manualPriceInputUsdPer1m:1,manualPriceOutputUsdPer1m:1,costBufferBps:1000};
+  const usage={days:{}};
+  const rec=recordModelUsage(usage,{dateKey:'2026-12-31',provider:'openai',model:'unknown-x',
+    promptTokens:1000000,replyTokens:0,pricing:{settings,...pricingGateInputs(settings,'openai','unknown-x')},
+    at:new Date('2026-12-31T00:00:00Z')});
+  assert.equal(rec.countedCostMinor,'110'); // US$1.10 in USD minor
+  const ev=evaluateBudget({settings,usage,now:new Date('2026-12-31T12:00:00Z'),timezone:'UTC'});
+  assert.equal(ev.money.daily.incomplete,false);assert.notEqual(ev.level,'sleep');
+  const settings2={...settings,displayCurrency:'USD',budgetCurrency:'TWD',dailyMoneyMinor:'10000',manualFxRate:32};
+  const usage2={days:{}};
+  recordModelUsage(usage2,{dateKey:'2026-12-31',provider:'openai',model:'unknown-x',
+    promptTokens:1000000,replyTokens:0,pricing:{settings:settings2,...pricingGateInputs(settings2,'openai','unknown-x')},
+    at:new Date('2026-12-31T00:00:00Z')});
+  const event=usage2.days['2026-12-31'].models['openai/unknown-x'].money.events[0];
+  assert.equal(event.counted_cost_minor,'36');
+  assert.deepEqual(event.fx_rate_ids,['manual:USD:TWD']);
+  assert.equal(event.fx_snapshot[0].rate_nano,'32000000000');
+  const html=renderLocalHostHtml({token:'t'});
+  assert.ok(html.includes("budget.dailyMoneyMinor != null"));
+});

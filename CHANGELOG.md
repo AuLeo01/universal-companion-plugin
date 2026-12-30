@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-CI tag push 修法：tag 事件沒有 `github.event.before`（新 ref 為全零），CI 改以被標記提交的父提交（`HEAD^`）作為 baseline parent，分支 push 照舊，baseline 比對維持 fail-closed。測試 478/478。
+費率帳本端到端串接：用量事件保存費率／匯率快照與預算貨幣成本，手動估價不再記零，缺價用量持久標記 incomplete，混合舊 USD 上限不被 UI 保存刪除或重解讀。Profile 切換在聊天、模型、核准派送與設定儲存等進行中工作期間拒絕，避免結果寫入另一實例。
+
+CI tag push 修法：tag 事件沒有 `github.event.before`（新 ref 為全零），CI 改以被標記提交的父提交（`HEAD^`）作為 baseline parent，分支 push 照舊，baseline 比對維持 fail-closed。當次測試 478/478。
 ## 0.9.1 — 文件同步版
 
 安裝指南繁英同步 Release 下載流程；危機敘述改準確範圍；狀態文件同步。需要 Git 的基線比對與 fresh-clone 測試在沒有 Git 的電腦上改為略過並說明原因，不再讓本機自我檢查誤判失敗。不改程式行為。
