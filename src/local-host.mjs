@@ -4363,14 +4363,14 @@ export async function startLocalHost(options = {}) {
         return;
       }
       const assetRoutes = {
-        '/assets/host-character-idle.mp4': ['host-character-idle.mp4', 'video/mp4'],
+        '/assets/host-character-idle.mp4': ['host-character-idle.mp4.b64', 'video/mp4'],
         '/assets/host-character-8bit.webp': ['host-character-8bit.webp', 'image/webp'],
       };
       if (req.method === 'GET' && Object.hasOwn(assetRoutes, url.pathname)) {
         const [fileName, contentType] = assetRoutes[url.pathname];
         const assetPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', fileName);
         let content;
-        try { content = readFileSync(assetPath); } catch { res.writeHead(404); res.end(); return; }
+        try { content = fileName.endsWith('.b64') ? Buffer.from(readFileSync(assetPath, 'utf8'), 'base64') : readFileSync(assetPath); } catch { res.writeHead(404); res.end(); return; }
         const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
         if (range && (range[1] !== '' || range[2] !== '')) {
           let start = range[1] === '' ? Math.max(0, content.length - Number(range[2])) : Number(range[1]);
