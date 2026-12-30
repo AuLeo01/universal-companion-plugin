@@ -55,17 +55,51 @@ import {
   REQUEST_IGNORE_AFTER_MS, SLEEP_REQUEST_LINES, RequestTracker, isRefusalText,
 } from './host/requests.mjs';
 import {
-  BUDGET_COMPACT, BUDGET_DISABLE_RISK_NOTICE, BUDGET_LIMIT_KEYS, BUDGET_RETENTION_DAYS,
+  BUDGET_COMPACT, BUDGET_DEFAULTS, BUDGET_DISABLE_RISK_NOTICE, BUDGET_LIMIT_KEYS, BUDGET_PRICING_KEYS, BUDGET_RETENTION_DAYS,
   defaultBudgetSettings, estimateTokens, evaluateBudget, normalizeBudgetSettings,
   normalizeUsageLedger, pruneUsageLedger, recordModelUsage, usageSummary, validateBudgetSettings,
 } from './host/budget.mjs';
-import { gateMoneyCall } from './host/pricing.mjs';
+import { DEFAULT_MODEL_PRICES, gateMoneyCall } from './host/pricing.mjs';
 import {
   DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY, buildDreamSummary,
   emotionLabel, isStickerExtension, nicknameReviewMessage, normalizeEmotionTag, normalizeNickname,
   parseNicknameCommand, parseStickerFileName, stickerSafetyText,
 } from './expression.mjs';
 
+function decimalToNano(value) {
+  // Expand exponent notation (e.g. 1e-7) before exact decimal conversion.
+  const text = Number(value).toFixed(12).replace(/0+$/, '').replace(/\.$/, '');
+  const [i, f = ''] = text.split('.');
+  return (BigInt(i || '0') * 1000000000n + BigInt((f + '000000000').slice(0, 9))).toString();
+}
+// P1.5 UI wiring: manual price/FX from budget settings feed the gate.
+export function pricingGateInputs(budget, provider, model) {
+  const catalog = [...DEFAULT_MODEL_PRICES];
+  if (budget?.manualPriceInputUsdPer1m !== null && budget?.manualPriceInputUsdPer1m !== undefined
+      && budget?.manualPriceOutputUsdPer1m !== null && budget?.manualPriceOutputUsdPer1m !== undefined
+      && provider && model) {
+    catalog.push({
+      price_id: `custom:${provider}:${model}`, provider, model_pattern: model, match_type: 'exact',
+      api_region: null, service_tier: null, unit: 'per_1m_tokens', currency: 'USD',
+      input_nano_per_1m: decimalToNano(budget.manualPriceInputUsdPer1m),
+      output_nano_per_1m: decimalToNano(budget.manualPriceOutputUsdPer1m),
+      cache_read_nano_per_1m: null, cache_write_nano_per_1m: null, cache_null_means: 'included',
+      effective_from: '2026-01-01T00:00:00.000Z', effective_to: null,
+      source_url: null, source_checked_at: null, status: 'custom',
+    });
+  }
+  const fxRates = [];
+  const display = budget?.displayCurrency ?? 'USD';
+  if (typeof budget?.manualFxRate === 'number' && budget.manualFxRate > 0 && display !== 'USD') {
+    fxRates.push({
+      fx_rate_id: `manual:USD:${display}`, base: 'USD', quote: display,
+      rate_nano: decimalToNano(budget.manualFxRate), rate_date: 'manual',
+      source: 'manual', source_url: null,
+      fetched_at: new Date().toISOString(), status: 'manual',
+    });
+  }
+  return { catalog, fxRates };
+}
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOST_STATE_SCHEMA = 1;
 const MAX_MESSAGES = 200;
@@ -1910,6 +1944,8 @@ export class LocalCompanionHost {
       settings: this.state.settings.budget,
       provider: this.companion.model.provider,
       model: this.companion.model.model,
+      ...pricingGateInputs(this.state.settings.budget,
+        this.companion.model.provider, this.companion.model.model),
     });
     if (!probeGate.allowed) {
       return {
@@ -2405,6 +2441,9 @@ export class LocalCompanionHost {
       settings: this.state.settings.budget,
       provider: this.companion.model?.provider ?? this.state.settings.provider,
       model: this.companion.model?.model,
+      ...pricingGateInputs(this.state.settings.budget,
+        this.companion.model?.provider ?? this.state.settings.provider,
+        this.companion.model?.model),
     });
     if (!pricingGate.allowed) {
       return finish({
@@ -3677,6 +3716,19 @@ export class LocalCompanionHost {
     return { ...result, message: '草稿已駁回。' };
   }
 
+  async budgetTokenOnly() {
+    const budget = this.state.settings.budget ?? defaultBudgetSettings();
+    if (budget.enabled === false || (budget.dailyUsd == null && budget.monthlyUsd == null)) {
+      return { message: '目前沒有啟用中的金額上限，不需要改只開 Token 上限。', state: this.snapshot() };
+    }
+    this.state.settings.budget = validateBudgetSettings({
+      ...budget, dailyUsd: null, monthlyUsd: null,
+      dailyTokens: budget.dailyTokens ?? BUDGET_DEFAULTS.dailyTokens,
+      monthlyTokens: budget.monthlyTokens ?? BUDGET_DEFAULTS.monthlyTokens,
+    });
+    this.save();
+    return { message: '已改只開 Token 上限，金額上限已移除，可以先聊了。', state: this.snapshot() };
+  }
   async updateSettings(payload, { now = this.#now() } = {}) {
     if (!isPlainObject(payload)) throw new TypeError('設定格式不正確');
     const unknownSetting = Object.keys(payload).find((key) => !SETTINGS_PAYLOAD_KEYS.includes(key));
@@ -3856,7 +3908,7 @@ export class LocalCompanionHost {
     let budgetMessage = null;
     if (payload.budget !== undefined) {
       if (!isPlainObject(payload.budget)) throw new TypeError('預算設定格式不正確');
-      const allowedBudgetKeys = ['enabled', ...BUDGET_LIMIT_KEYS, 'confirmRisk'];
+      const allowedBudgetKeys = ['enabled', ...BUDGET_LIMIT_KEYS, ...BUDGET_PRICING_KEYS, 'confirmRisk'];
       const unknownBudget = Object.keys(payload.budget)
         .find((key) => !allowedBudgetKeys.includes(key));
       if (unknownBudget) throw new TypeError(`不支援的預算設定欄位：${unknownBudget}`);
@@ -3876,6 +3928,17 @@ export class LocalCompanionHost {
           ? previousBudget.dailyUsd : payload.budget.dailyUsd,
         monthlyUsd: payload.budget.monthlyUsd === undefined
           ? previousBudget.monthlyUsd : payload.budget.monthlyUsd,
+        displayCurrency: payload.budget.displayCurrency === undefined
+          ? previousBudget.displayCurrency : payload.budget.displayCurrency,
+        budgetCurrency: payload.budget.budgetCurrency === undefined
+          ? (payload.budget.displayCurrency ?? previousBudget.budgetCurrency)
+          : payload.budget.budgetCurrency,
+        manualFxRate: payload.budget.manualFxRate === undefined
+          ? previousBudget.manualFxRate : payload.budget.manualFxRate,
+        manualPriceInputUsdPer1m: payload.budget.manualPriceInputUsdPer1m === undefined
+          ? previousBudget.manualPriceInputUsdPer1m : payload.budget.manualPriceInputUsdPer1m,
+        manualPriceOutputUsdPer1m: payload.budget.manualPriceOutputUsdPer1m === undefined
+          ? previousBudget.manualPriceOutputUsdPer1m : payload.budget.manualPriceOutputUsdPer1m,
       };
       const validatedBudget = validateBudgetSettings(nextBudget);
       const turningOff = previousBudget.enabled !== false && validatedBudget.enabled === false;
@@ -4334,6 +4397,10 @@ export async function startLocalHost(options = {}) {
         const body = await readJsonBody(req);
         const result = await host.updateSettings(body);
         json(res, 200, result);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/budget/token-only') {
+        json(res, 200, await host.budgetTokenOnly());
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/wake') {

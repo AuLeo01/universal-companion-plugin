@@ -19,7 +19,17 @@ export const BUDGET_DEFAULTS = Object.freeze({
   monthlyTokens: 4000000,
   dailyUsd: null,
   monthlyUsd: null,
+  displayCurrency: 'USD',
+  budgetCurrency: 'USD',
+  manualFxRate: null,
+  manualPriceInputUsdPer1m: null,
+  manualPriceOutputUsdPer1m: null,
 });
+export const BUDGET_CURRENCIES = Object.freeze(['USD', 'TWD', 'SGD']);
+export const BUDGET_PRICING_KEYS = Object.freeze([
+  'displayCurrency', 'budgetCurrency', 'manualFxRate',
+  'manualPriceInputUsdPer1m', 'manualPriceOutputUsdPer1m',
+]);
 
 export const BUDGET_LIMITS = Object.freeze({
   dailyTokens: Object.freeze({ min: 1000, max: 1000000000, kind: 'tokens' }),
@@ -139,7 +149,7 @@ export function estimateTokens(text) {
 
 export function validateBudgetSettings(settings) {
   if (!isPlainObject(settings)) throw new TypeError('預算設定格式不正確');
-  const allowedKeys = ['enabled', ...BUDGET_LIMIT_KEYS];
+  const allowedKeys = ['enabled', ...BUDGET_LIMIT_KEYS, ...BUDGET_PRICING_KEYS];
   const unknown = Object.keys(settings).find((key) => !allowedKeys.includes(key));
   if (unknown) throw new TypeError(`不支援的預算設定欄位：${unknown}`);
   if (typeof settings.enabled !== 'boolean') throw new TypeError('預算煞車開關必須是布林值');
@@ -156,6 +166,26 @@ export function validateBudgetSettings(settings) {
       throw new TypeError(`${key} 必須是 ${range.min} 到 ${range.max} 的數字`);
     }
   }
+  for (const key of ['displayCurrency', 'budgetCurrency']) {
+    if (settings[key] !== undefined && !BUDGET_CURRENCIES.includes(settings[key])) {
+      throw new TypeError(`${key} 只支援 USD、TWD、SGD`);
+    }
+  }
+  if (settings.manualFxRate !== null && settings.manualFxRate !== undefined
+      && (typeof settings.manualFxRate !== 'number' || !Number.isFinite(settings.manualFxRate)
+        || settings.manualFxRate < 0.000000001 || settings.manualFxRate > 10000)) {
+    throw new TypeError('manualFxRate 必須是不小於 0.000000001 的數字');
+  }
+  for (const key of ['manualPriceInputUsdPer1m', 'manualPriceOutputUsdPer1m']) {
+    const v = settings[key];
+    if (v !== null && v !== undefined
+        && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100000 || (v > 0 && v < 0.000000001))) {
+      throw new TypeError(`${key} 必須是 0 到 100000 的數字`);
+    }
+  }
+  const hasIn = settings.manualPriceInputUsdPer1m !== null && settings.manualPriceInputUsdPer1m !== undefined;
+  const hasOut = settings.manualPriceOutputUsdPer1m !== null && settings.manualPriceOutputUsdPer1m !== undefined;
+  if (hasIn !== hasOut) throw new TypeError('手動估價的輸入與輸出單價要一起填');
   if (settings.enabled && BUDGET_LIMIT_KEYS.every((key) => settings[key] === null || settings[key] === undefined)) {
     throw new TypeError('預算煞車開啟時，至少要設定一個每日或每月上限');
   }
@@ -165,6 +195,11 @@ export function validateBudgetSettings(settings) {
     monthlyTokens: settings.monthlyTokens ?? null,
     dailyUsd: settings.dailyUsd ?? null,
     monthlyUsd: settings.monthlyUsd ?? null,
+    displayCurrency: settings.displayCurrency ?? 'USD',
+    budgetCurrency: settings.budgetCurrency ?? settings.displayCurrency ?? 'USD',
+    manualFxRate: settings.manualFxRate ?? null,
+    manualPriceInputUsdPer1m: settings.manualPriceInputUsdPer1m ?? null,
+    manualPriceOutputUsdPer1m: settings.manualPriceOutputUsdPer1m ?? null,
   };
 }
 
@@ -175,6 +210,11 @@ export function normalizeBudgetSettings(raw, base = defaultBudgetSettings()) {
     monthlyTokens: base.monthlyTokens ?? null,
     dailyUsd: base.dailyUsd ?? null,
     monthlyUsd: base.monthlyUsd ?? null,
+    displayCurrency: BUDGET_CURRENCIES.includes(base.displayCurrency) ? base.displayCurrency : 'USD',
+    budgetCurrency: BUDGET_CURRENCIES.includes(base.budgetCurrency) ? base.budgetCurrency : 'USD',
+    manualFxRate: base.manualFxRate ?? null,
+    manualPriceInputUsdPer1m: base.manualPriceInputUsdPer1m ?? null,
+    manualPriceOutputUsdPer1m: base.manualPriceOutputUsdPer1m ?? null,
   };
   if (!isPlainObject(raw)) return result;
   if (typeof raw.enabled === 'boolean') result.enabled = raw.enabled;
@@ -190,6 +230,17 @@ export function normalizeBudgetSettings(raw, base = defaultBudgetSettings()) {
       ? Number.isInteger(value) && value >= range.min && value <= range.max
       : typeof value === 'number' && Number.isFinite(value) && value >= range.min && value <= range.max;
     if (valid) result[key] = value;
+  }
+  for (const key of ['displayCurrency', 'budgetCurrency']) {
+    if (BUDGET_CURRENCIES.includes(raw[key])) result[key] = raw[key];
+  }
+  if (raw.manualFxRate === null) result.manualFxRate = null;
+  else if (typeof raw.manualFxRate === 'number' && Number.isFinite(raw.manualFxRate)
+      && raw.manualFxRate >= 0.000000001 && raw.manualFxRate <= 10000) result.manualFxRate = raw.manualFxRate;
+  for (const key of ['manualPriceInputUsdPer1m', 'manualPriceOutputUsdPer1m']) {
+    if (raw[key] === null) result[key] = null;
+    else if (typeof raw[key] === 'number' && Number.isFinite(raw[key])
+        && raw[key] >= 0 && raw[key] <= 100000 && !(raw[key] > 0 && raw[key] < 0.000000001)) result[key] = raw[key];
   }
   if (result.enabled && BUDGET_LIMIT_KEYS.every((key) => result[key] === null)) {
     result.dailyTokens = BUDGET_DEFAULTS.dailyTokens;

@@ -104,6 +104,11 @@ function budgetPayload(overrides = {}) {
     monthlyTokens: 1000000,
     dailyUsd: null,
     monthlyUsd: null,
+    displayCurrency: 'USD',
+    budgetCurrency: 'USD',
+    manualFxRate: null,
+    manualPriceInputUsdPer1m: null,
+    manualPriceOutputUsdPer1m: null,
     ...overrides,
   };
 }
@@ -999,6 +1004,11 @@ test('UI save sends budget settings and blocks disabling the brake without risk 
     monthlyTokens: 4000000,
     dailyUsd: null,
     monthlyUsd: null,
+    displayCurrency: 'USD',
+    budgetCurrency: 'USD',
+    manualFxRate: null,
+    manualPriceInputUsdPer1m: null,
+    manualPriceOutputUsdPer1m: null,
     confirmRisk: true,
   });
   host.close();

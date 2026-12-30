@@ -4,6 +4,9 @@ import {
   addFxRate, addModelPrice, computeUsageEvent, dashboardPricingFields, gateMoneyCall,
   migrateBudgetSettings, resolveFx, resolveModelPrice, MISSING_PRICE_MESSAGE,
 } from '../src/host/pricing.mjs';
+import { pricingGateInputs } from '../src/local-host.mjs';
+import { validateBudgetSettings } from '../src/host/budget.mjs';
+import { renderLocalHostHtml } from '../src/local-host-ui.mjs';
 
 const fx=(id,base,quote,rate,fetched='2026-12-30T00:00:00.000Z')=>({
   fx_rate_id:id,base,quote,rate_nano:String(Math.round(rate*1e9)),rate_date:'2026-12-30',
@@ -70,4 +73,29 @@ test('overlap and duplicate fx unique key rejected; stale fx flagged',()=>{
     fxRates:[fx('old','USD','TWD',32,'2026-12-20T00:00:00.000Z')],displayCurrency:'TWD',
     at:new Date('2026-12-30T01:00:00Z')});
   assert.equal(ev.pricing_status,'stale_fx');
+});
+
+test('UI wiring: currency/manual fields validate and feed the gate',()=>{
+  const budget=validateBudgetSettings({enabled:true,dailyTokens:1000,monthlyTokens:null,
+    dailyUsd:1,monthlyUsd:null,displayCurrency:'TWD',budgetCurrency:'TWD',manualFxRate:32.5,
+    manualPriceInputUsdPer1m:1,manualPriceOutputUsdPer1m:2});
+  assert.equal(budget.displayCurrency,'TWD');
+  assert.throws(()=>validateBudgetSettings({...budget,displayCurrency:'JPY'}),/只支援/);
+  assert.throws(()=>validateBudgetSettings({...budget,manualPriceOutputUsdPer1m:null}),/一起填/);
+  assert.throws(()=>validateBudgetSettings({...budget,manualFxRate:0}),/不小於/);
+  assert.throws(()=>validateBudgetSettings({...budget,manualFxRate:1e-13}),/不小於/);
+  const inputs=pricingGateInputs(budget,'openai','unknown-x');
+  const gate=gateMoneyCall({settings:budget,provider:'openai',model:'unknown-x',...inputs});
+  assert.equal(gate.allowed,true);
+  const noFx=gateMoneyCall({settings:{...budget,manualFxRate:null},provider:'openai',model:'unknown-x',
+    ...pricingGateInputs({...budget,manualFxRate:null},'openai','unknown-x')});
+  assert.equal(noFx.reason,'missing_fx');
+  assert.deepEqual(noFx.actions.map((a)=>a.id),['token_only','manual_fx']);
+  const html=renderLocalHostHtml({token:'t'});
+  for(const id of ['budget-display-currency','budget-manual-fx','budget-manual-price-input',
+    'budget-manual-price-output','pricing-actions']) assert.ok(html.includes(id),id);
+  assert.ok(html.includes('/api/budget/token-only'));
+  const tiny=pricingGateInputs({...budget,manualFxRate:0.0000001,
+    manualPriceInputUsdPer1m:0.0000001,manualPriceOutputUsdPer1m:0.0000002},'openai','unknown-x');
+  assert.equal(gateMoneyCall({settings:budget,provider:'openai',model:'unknown-x',...tiny}).allowed,true);
 });

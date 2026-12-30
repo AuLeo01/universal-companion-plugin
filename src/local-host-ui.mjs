@@ -137,6 +137,7 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
       <button id="send-button" type="submit">送出</button>
     </form>
     <div id="chat-error" class="error"></div>
+    <div id="pricing-actions" class="row spaced"></div>
     <p class="hint">角色會依人設作息與分享欲主動留言；久沒聯絡時會克制地關心，不會洗版。睡眠期間不會回覆，也不會發文或編造內容。</p>
     <p id="last-push" class="hint">尚未有通知。</p>
   </section>
@@ -205,6 +206,27 @@ export function renderLocalHostHtml({ token, nonce = '' }) {
         <input id="budget-monthly-usd" type="number" min="${BUDGET_LIMITS.monthlyUsd.min}" max="${BUDGET_LIMITS.monthlyUsd.max}" step="0.01" placeholder="留空＝不設">
       </label>
     </div>
+    <div class="row">
+      <label>顯示／預算貨幣
+        <select id="budget-display-currency">
+          <option value="USD">USD 美元</option>
+          <option value="TWD">TWD 新台幣</option>
+          <option value="SGD">SGD 新加坡幣</option>
+        </select>
+      </label>
+      <label>手動匯率（1 美元換多少顯示貨幣，留空＝未填）
+        <input id="budget-manual-fx" type="number" min="0" step="0.0001" placeholder="例如 32.5">
+      </label>
+    </div>
+    <div class="row">
+      <label>手動估價：輸入單價（美元／每百萬 Token，留空＝未填）
+        <input id="budget-manual-price-input" type="number" min="0" step="0.0001" placeholder="未知模型才需要填">
+      </label>
+      <label>手動估價：輸出單價（美元／每百萬 Token）
+        <input id="budget-manual-price-output" type="number" min="0" step="0.0001" placeholder="與輸入單價一起填">
+      </label>
+    </div>
+    <p class="hint">貨幣只影響顯示與金額上限判斷；匯率第一階段只用手動填寫，不連外部匯率服務。未知模型沒有通用預設價：啟用金額上限但缺單價或匯率時，會先暫停並給一鍵退路。</p>
     <div class="row spaced">
       <label class="check"><input id="budget-disable-confirm" type="checkbox"> 我了解關閉預算煞車後，模型用量不再受限，額度可能失控並產生服務商費用</label>
     </div>
@@ -794,6 +816,35 @@ function showNotice(element, data) {
   } else {
     element.textContent = data.notice || data.message || '';
   }
+  renderPricingActions(data.pricingGate);
+}
+function renderPricingActions(gate) {
+  const box = $('pricing-actions');
+  if (!box) return;
+  box.textContent = '';
+  const actions = gate && Array.isArray(gate.actions) ? gate.actions : [];
+  for (const action of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = action.label || action.id;
+    button.addEventListener('click', async () => {
+      if (action.id === 'token_only') {
+        button.disabled = true;
+        try {
+          const data = await api('/api/budget/token-only', { method: 'POST', body: '{}' });
+          showNotice($('chat-error'), data);
+          renderState(data.state, { sync: true });
+        } catch (error) {
+          $('chat-error').textContent = safeErrorText(error, '改只開 Token 上限失敗');
+        } finally { button.disabled = false; }
+      } else {
+        const target = action.id === 'manual_fx' ? 'budget-manual-fx' : 'budget-manual-price-input';
+        const field = $(target);
+        if (field) { field.scrollIntoView({ behavior: 'smooth', block: 'center' }); field.focus(); }
+      }
+    });
+    box.appendChild(button);
+  }
 }
 const $ = (id) => document.getElementById(id);
 let settingsSynced = false;
@@ -838,7 +889,8 @@ const SETTINGS_FIELD_IDS = [
   'push-browser', 'push-email', 'push-webhook',
   'wellbeing-region', 'identity-reminder-enabled',
   'budget-enabled', 'budget-daily-tokens', 'budget-monthly-tokens', 'budget-daily-usd',
-  'budget-monthly-usd', 'budget-disable-confirm',
+  'budget-monthly-usd', 'budget-disable-confirm', 'budget-display-currency',
+  'budget-manual-fx', 'budget-manual-price-input', 'budget-manual-price-output',
   'x-budget', 'x-cost-post', 'x-cost-reply', 'x-cost-like', 'x-cost-post-url', 'x-cost-reply-url',
   'youtube-keywords', 'x-keywords', 'x-tracked', 'facebook-page-id', 'instagram-account-id',
   'threads-account-id',
@@ -1233,6 +1285,10 @@ function syncSettings(data, { saved = false } = {}) {
   setField('budget-monthly-tokens', budget.monthlyTokens);
   setField('budget-daily-usd', budget.dailyUsd);
   setField('budget-monthly-usd', budget.monthlyUsd);
+  $('budget-display-currency').value = budget.displayCurrency || 'USD';
+  setField('budget-manual-fx', budget.manualFxRate);
+  setField('budget-manual-price-input', budget.manualPriceInputUsdPer1m);
+  setField('budget-manual-price-output', budget.manualPriceOutputUsdPer1m);
   $('budget-disable-confirm').checked = false;
   const setQuietField = (id, value) => {
     const input = $(id);
@@ -1958,6 +2014,11 @@ $('save-settings').addEventListener('click', async () => {
       monthlyTokens: numberOrNull('budget-monthly-tokens'),
       dailyUsd: numberOrNull('budget-daily-usd'),
       monthlyUsd: numberOrNull('budget-monthly-usd'),
+      displayCurrency: $('budget-display-currency').value,
+      budgetCurrency: $('budget-display-currency').value,
+      manualFxRate: numberOrNull('budget-manual-fx'),
+      manualPriceInputUsdPer1m: numberOrNull('budget-manual-price-input'),
+      manualPriceOutputUsdPer1m: numberOrNull('budget-manual-price-output'),
       confirmRisk: budgetConfirm,
     };
     const lifePayload = {
@@ -2118,6 +2179,7 @@ $('save-settings').addEventListener('click', async () => {
     const data = await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
     $('api-key').value = '';
     $('settings-message').textContent = data.message || '已儲存。';
+    renderPricingActions(null);
     renderState(data.state, { sync: true, saved: true });
     // Block any poll that was already in flight when the save finished,
     // including polls started while the save request was pending.
@@ -2164,6 +2226,7 @@ $('chat-form').addEventListener('submit', async (event) => {
   busy = true;
   $('send-button').disabled = true;
   $('chat-error').textContent = '';
+  renderPricingActions(null);
   try {
     const data = await api('/api/chat', { method: 'POST', body: JSON.stringify({ text }) });
     input.value = '';
