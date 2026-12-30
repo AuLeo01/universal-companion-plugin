@@ -65,7 +65,7 @@
 - **Windows：**下載 `universal-companion-plugin-0.9.1.zip`。
 - **macOS／Linux：**下載 `universal-companion-plugin-0.9.1.tar.gz`（這個格式保留執行權限，雙擊比較方便）。
 - 兩個壓縮包的內容一樣，都是解壓後就能用的完整專案，不會夾帶 `.git`、任何憑據或你的本機狀態；解壓後會看到一個 `universal-companion-plugin-0.9.1` 資料夾。
-- 檔案大小與 SHA-256（檔案的「指紋」，用來確認下載到的檔案沒有被換過）：
+- 壓縮包的大小與 SHA-256 會列在本頁的 Release notes 上；下載後可以對照該頁的數值，確認檔案沒有被換過。
 - 壓縮包裡附有 `SHA256SUMS`。解壓後在資料夾內執行 `sha256sum -c SHA256SUMS`（macOS 若沒有 `sha256sum`，可用內建的 `shasum -a 256 -c SHA256SUMS`），就能一次核對所有檔案的指紋（Windows 可用 PowerShell 的 `Get-FileHash`，或先略過這一步）。
 
 ### 從下載到開始：六步看完

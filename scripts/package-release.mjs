@@ -359,7 +359,7 @@ export function renderReleaseNotes({
   - \`${zipName}\`：${zipSize} bytes，\`${zipSha256}\`
   - \`${tarName}\`：${tarSize} bytes，\`${tarSha256}\`
 - 壓縮包裡附有 \`SHA256SUMS\`。解壓後在資料夾內執行 \`sha256sum -c SHA256SUMS\`，就能一次核對所有檔案的指紋（Windows 可用 PowerShell 的 \`Get-FileHash\`，或先略過這一步）。
-- 小提醒：解壓後的 \`INSTALL-ME-FIRST_zh-TW.md\`／\`INSTALL-ME-FIRST_en.md\` 假設你已經拿到並解壓了安裝套件，寫的是直接在那個資料夾裡雙擊啟動檔，沒有說明要先從本頁下載哪個壓縮包；如果兩邊寫的不一樣，請以本頁步驟為準。
+- 小提醒：解壓後的 \`INSTALL-ME-FIRST_zh-TW.md\`／\`INSTALL-ME-FIRST_en.md\` 也寫了同樣的下載與啟動步驟；如果兩邊寫的不一樣，請以本頁步驟為準。
 
 ### 第一次見面：三個平台怎麼開始
 
@@ -461,7 +461,7 @@ Go to this project's GitHub Release page and choose the file for your computer:
   - \`${zipName}\`: ${zipSize} bytes, \`${zipSha256}\`
   - \`${tarName}\`: ${tarSize} bytes, \`${tarSha256}\`
 - The archive includes \`SHA256SUMS\`; after extracting, run \`sha256sum -c SHA256SUMS\` in the folder to check every file's fingerprint at once (on Windows you can use PowerShell's \`Get-FileHash\` or skip this step for now).
-- A small note: the \`INSTALL-ME-FIRST_zh-TW.md\` / \`INSTALL-ME-FIRST_en.md\` guides inside the archive assume you already have the extracted installer package and tell you to double-click the launcher inside that folder; they do not explain which archive to download from this page first. If the two differ, follow the steps on this page.
+- A small note: the \`INSTALL-ME-FIRST_zh-TW.md\` / \`INSTALL-ME-FIRST_en.md\` guides inside the archive also describe the same download and start steps. If the two differ, follow the steps on this page.
 
 ### First meeting: how to start on each platform
 

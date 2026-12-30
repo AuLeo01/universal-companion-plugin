@@ -67,7 +67,7 @@ First go to this project's GitHub Release page ([v0.9.1](https://github.com/AuLe
 - **Windows:** download `universal-companion-plugin-0.9.1.zip`.
 - **macOS / Linux:** download `universal-companion-plugin-0.9.1.tar.gz` (this format preserves executable permissions, so double-clicking is easier).
 - Both archives contain the same complete project, ready to use after extracting, with no `.git`, credentials, or local state; after extracting you will see a `universal-companion-plugin-0.9.1` folder.
-- Sizes and SHA-256 (the file's "fingerprint", used to confirm the download was not swapped):
+- The archive sizes and SHA-256 are listed in the release notes on the Release page; after downloading, compare them with that page to confirm the file was not swapped.
 - The archive includes `SHA256SUMS`; after extracting, run `sha256sum -c SHA256SUMS` in the folder (if macOS does not have `sha256sum`, use the built-in `shasum -a 256 -c SHA256SUMS`) to check every file's fingerprint at once (on Windows you can use PowerShell's `Get-FileHash` or skip this step for now).
 
 ### From download to start: six steps at a glance
