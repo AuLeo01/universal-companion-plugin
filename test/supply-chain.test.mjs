@@ -264,13 +264,13 @@ test('beginner guide labels text mockups and explains the local demo host honest
   assert.match(guide, /Git blob SHA[^\n]*指紋/);
   const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
   assert.match(status, /main/);
-  assert.match(status, /3fb86a7/);
+  assert.match(status, /d42f3da/);
   assert.match(status, /CI[^\n]*(?:通過|pass)/i);
   assert.match(status, /Ubuntu/);
   assert.match(status, /Windows/);
   assert.match(status, /macOS/);
-  assert.match(status, /Ubuntu 與 Windows 通過/);
-  assert.match(status, /macOS.*取消/);
+  assert.match(status, /Ubuntu、Windows 與 macOS 三平台通過/);
+  assert.match(status, /macOS.*通過/);
   assert.match(status, /success|通過/i);
   assert.doesNotMatch(status, /上一個階段推送到|commit 由回信申報|the commit is reported in the reply|Historical CI records|CI 紀錄（歷史事實）/);
   assert.match(guide, /即使 CI 通過也不等於實機雙擊驗證/);
@@ -849,13 +849,13 @@ test('INSTALL guides and README internal links and section anchors resolve to ex
 test('project docs avoid unpushed current-state phrases and STATUS keeps pushed CI facts', async () => {
   const status = await readFile(join(projectRoot, 'docs/STATUS.md'), 'utf8');
   assert.match(status, /main/);
-  assert.match(status, /3fb86a7/);
+  assert.match(status, /d42f3da/);
   assert.match(status, /CI[^\n]*(?:通過|pass)/i);
   assert.match(status, /Ubuntu/);
   assert.match(status, /Windows/);
   assert.match(status, /macOS/);
-  assert.match(status, /Ubuntu 與 Windows 通過/);
-  assert.match(status, /macOS.*取消/);
+  assert.match(status, /Ubuntu、Windows 與 macOS 三平台通過/);
+  assert.match(status, /macOS.*通過/);
   assert.match(status, /success|通過/i);
   assert.doesNotMatch(status, /前一個已推送 HEAD|2775ba4|52362024037/);
   const docs = [

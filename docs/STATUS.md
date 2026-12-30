@@ -6,12 +6,12 @@ This file summarizes the current release status, automated test status, and item
 
 ## 目前版本現況 / Current release status
 
-- P1（Token 預算煞車與用量儀表板）已合併進 main（`3fb86a7`）。
-- main CI：Ubuntu 與 Windows 通過；macOS 這次未取得 GitHub hosted runner 並遇 server error 而取消，不是測試失敗。
+- 第三級表達豐富化已合併進 main（合併提交 `d42f3da`），包含記憶衰減／釘選／匯出、隨筆與做夢摘要、稱呼約定、貼圖目錄、二級回覆審核、多實例人設與宿主角色形象圖。
+- CI：Ubuntu、Windows 與 macOS 三平台通過。
 - 目前版本包含 Token 預算煞車與用量儀表板、心理危機本地支援與 AI 身分提醒、可設定安靜時段與時區、平台連線自檢與費用透明、統一錯誤出口與靜態掃描、本地宿主生活閉環與窗台，以及表達豐富化（記憶衰減／釘選／匯出、隨筆與做夢摘要、稱呼約定、貼圖目錄、二級回覆審核、多實例人設）。
 - 宿主角色第一個專屬形象圖為 `assets/host-character-8bit.webp`（248564 bytes，SHA-256 `4c3d888e42f6c378d16688a66f1f40e383fd428a240d594a6c87e839d56376f9`，保留 C2PA 來源標示）；圖片等二進位檔以原始位元組計算完整性雜湊，說明見 `docs/host/character.md`。
-- P1 (token budget brake and usage dashboard) is merged into `main` (`3fb86a7`).
-- Main CI: Ubuntu and Windows pass; the macOS job was cancelled after failing to obtain a GitHub-hosted runner with a server error, which is not a test failure.
+- Third-level expression enrichment is merged into `main` (merge commit `d42f3da`), including memory decay/pinning/export, notes and dream summaries, nickname agreement, sticker catalog, second-level reply review, multiple persona profiles, and the host character artwork.
+- CI: Ubuntu, Windows, and macOS all pass.
 - The current version includes the token budget brake and usage dashboard, local crisis support and AI identity reminder, configurable quiet hours and time zone, platform connection self-checks and cost transparency, the unified error exit and static scan, the local host life loop and windowsill, and expression enrichment (memory decay, pinning, and export; notes and dream summaries; nickname agreement; sticker catalog; second-level reply review; multiple persona profiles).
 - The first dedicated host character image is `assets/host-character-8bit.webp` (248564 bytes, SHA-256 `4c3d888e42f6c378d16688a66f1f40e383fd428a240d594a6c87e839d56376f9`, retaining C2PA provenance markers); binary files such as images are hashed from raw bytes for integrity checks, documented in `docs/host/character.md`.
 
