@@ -70,7 +70,7 @@ First go to this project's GitHub Release page ([v0.9.0](https://github.com/AuLe
 - Sizes and SHA-256 (the file's "fingerprint", used to confirm the download was not swapped):
   - `universal-companion-plugin-0.9.0.zip`: 1497087 bytes, `2352ec254ad8e9ff66f3ca9961f7574f3645a4f8b650f4d809323b3f6424501c`
   - `universal-companion-plugin-0.9.0.tar.gz`: 1448176 bytes, `12c0d3ff216549030830f990e1f0182dd608e86fc0d2aaf638dbf571a7ea69ed`
-- The archive includes `SHA256SUMS`; after extracting, run `sha256sum -c SHA256SUMS` in the folder to check every file's fingerprint at once (on Windows you can use PowerShell's `Get-FileHash` or skip this step for now).
+- The archive includes `SHA256SUMS`; after extracting, run `sha256sum -c SHA256SUMS` in the folder (if macOS does not have `sha256sum`, use the built-in `shasum -a 256 -c SHA256SUMS`) to check every file's fingerprint at once (on Windows you can use PowerShell's `Get-FileHash` or skip this step for now).
 
 ### From download to start: six steps at a glance
 
@@ -79,7 +79,7 @@ First go to this project's GitHub Release page ([v0.9.0](https://github.com/AuLe
 3. **Double-click the launcher:** `START_HERE_WINDOWS.bat` on Windows; `START_HERE_MAC.command` on macOS; on Linux, right-click `START_HERE_LINUX.sh` and choose "Run as a Program". Step 1 has the platform details.
 4. **If the system shows a warning:** on Windows SmartScreen, click "More info" → "Run anyway"; on macOS Gatekeeper, right-click the file in Finder (or hold Control and click) → "Open" → "Open" again, or go to "System Settings" → "Privacy & Security" and click "Open Anyway". Only do this if you are sure the file came from this project's Release page; stop if your company or school policy does not allow it.
 5. **Wait for it to finish:** on most computers this takes about 5–10 minutes, and on slower computers it may take a dozen minutes or more (depending on your computer and connection). There is no fixed time limit, so let the text window keep running and leave it open; you do not need to type commands or run `npm install`.
-6. **Answer a few setup questions and open the local page:** when the run finishes it asks a few setup questions (platform keys, quiet hours, time zone, persona); to try it out first you can press Enter to skip them all. At the final question "要現在開啟本地宿主看看嗎？（y/N）：" (Open the local host now?), type `y` and press Enter. The text window then shows "安裝與官方測試完成" (Installation and official tests complete) and the install location (in your Documents folder); once started it shows "本機網頁：http://127.0.0.1:..." (Local page) and "按 Ctrl+C 或關閉此視窗即可結束" (Press Ctrl+C or close this window to finish). Your browser usually opens this local page automatically, and only this computer can reach it. To stop at any time, press Ctrl+C or simply close the launcher window; closing the browser tab does not stop the program.
+6. **Answer a few setup questions and open the local page:** when the run finishes it first asks a few setup questions (API/model keys, quiet hours, time zone, persona); to try it out first you can press Enter to skip them all. After the questions, the text window shows "安裝與官方測試完成" (Installation and official tests complete) and "安裝位置：…" (install location, in your Documents folder). At the final question "要現在開啟本地宿主看看嗎？（y/N）：" (Open the local host now?), type `y` and press Enter to start the local host; it then shows "本機網頁：http://127.0.0.1:..." (Local page) and "按 Ctrl+C 或關閉此視窗即可結束" (Press Ctrl+C or close this window to finish). Your browser usually opens this local page automatically, and only this computer can reach it. To stop at any time, press Ctrl+C or simply close the launcher window; closing the browser tab does not stop the program.
 
 ## Step 1: Double-click the start file
 
@@ -197,7 +197,7 @@ The downloaded official program goes into a new folder in your Documents folder 
 
 After creating the folder, the installer checks whether the destination is inside OneDrive or iCloud sync range. If it is, a warning is shown on screen (your `.env` keys and state files could be synced to the cloud). The installer only warns — it does not change your path or delete files for you. If the current account has no permission to write to the Documents folder, the installer stops and says in plain language, in effect, "no permission to write here… please use a folder the current account can write to, or open the installer with an account that has permission," instead of throwing only a system error code at you.
 
-If a check fails, the screen shows the first error and the installer does not go on to the key or persona questions. Please note down the first error, your Node.js version, and your operating system, and give them to the maintainer for help.
+If a check fails, the installer does not go on to the key or persona questions. Look up at the lines marked ✖; if it was a test failure, note the name of the first failed test, and report it if it still fails after rerunning (you can also include your Node.js version and operating system).
 
 ## Step 3: Key questions (you can skip them all)
 
@@ -555,7 +555,7 @@ Until you find a trustworthy social host, this package **is suited** to verifyin
 
 **Git blob SHA or Git tree verification fails:** the installer stops and does not run the downloaded content. Please note down the error; do not manually skip the comparison.
 
-**The official tests fail:** note down the first error, your Node.js version, and your operating system. Double-clicking the start file again creates another new installation folder and does not overwrite the previous one.
+**The official tests fail:** look up at the lines marked ✖; if it was a test failure, note the name of the first failed test, and report it if it still fails after rerunning (you can also include your Node.js version and operating system). Double-clicking the start file again creates another new installation folder and does not overwrite the previous one.
 
 **The Linux start file will not run:** in your file manager, open the file's properties and set the start file to "allow executing as program," then double-click it. Do not drag the file into a text editor.
 
