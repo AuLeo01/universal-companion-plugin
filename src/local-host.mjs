@@ -62,6 +62,9 @@ import {
 import { DEFAULT_MODEL_PRICES, gateMoneyCall } from './host/pricing.mjs';
 import { LifeEventBook, normalizeStoredLifeEvents } from './life-events.mjs';
 import {
+  appraisalFromScore, extractLifeEventMeta, lifeEventPromptHint, ruleAppraisal,
+} from './life-event-producer.mjs';
+import {
   acceptNextStepInvite, completeNextStep, declineNextStepInvite, defaultNextStepState,
   dismissNextStep, guidanceCategoryForTier, nextStepPresentation, normalizeNextStepState,
   pickTrialLine,
@@ -1911,11 +1914,30 @@ export class LocalCompanionHost {
   #recordLifeEvent(input, at = this.#now()) {
     try {
       if (!this.#lifeEvents) return null;
+      const hasModel = this.#hasModel();
+      const produced = input.appraisal ? null : ruleAppraisal(input.kind, { hasModel });
       return this.#lifeEvents.add(
-        { ...input, occurred_at: at },
-        { hasModel: this.#hasModel(), now: at },
+        {
+          ...input,
+          appraisal: input.appraisal ?? produced?.appraisal,
+          mood_delta: input.mood_delta ?? produced?.mood_delta ?? 0,
+          open_thread: input.open_thread ?? produced?.open_thread ?? null,
+          occurred_at: at,
+        },
+        { hasModel, now: at },
       );
     } catch { return null; }
+  }
+  #appraiseContentEvent(decision, { shared = false } = {}) {
+    try {
+      if (!this.#lifeEvents || !decision) return;
+      const produced = appraisalFromScore(decision.score, {
+        shared,
+      });
+      if (!produced) return;
+      const source = lifeEventSource(decision.platform, decision.id);
+      this.#lifeEvents.updateAppraisal('content_seen', source.platform, source.ref, produced);
+    } catch { /* appraisal must never block the life loop */ }
   }
   nextStepView(tier, now = this.#now()) {
     const state = normalizeNextStepState(this.state.nextStep?.[tier]);
@@ -2345,7 +2367,7 @@ export class LocalCompanionHost {
     const compactContext = compact
       ? '\n\n目前用量進入精簡模式，請用更短的方式回覆（約 60 字內）。'
       : '';
-    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt(recentOptions)}${supportContext}${compactContext}\n\n請只輸出你要對使用者說的下一個回覆。`;
+    const prompt = `${this.#personaPrompt()}${recall ? `\n\n${recall}` : ''}\n\n以下是最近的對話：\n${this.#recentPrompt(recentOptions)}${supportContext}${compactContext}\n\n請只輸出你要對使用者說的下一個回覆。${elevated || compact ? '' : lifeEventPromptHint()}`;
     try {
       const requestOptions = compact ? { maxOutputTokens: BUDGET_COMPACT.maxOutputTokens } : {};
       const provider = this.companion.model.provider;
@@ -2360,10 +2382,23 @@ export class LocalCompanionHost {
         at,
         pricing: pricing ?? this.#pricingSnapshot(provider, this.companion.model.model),
       });
-      const text = rawText.trim();
+      const extracted = extractLifeEventMeta(rawText);
+      const text = extracted.text;
       if (!text) throw new Error('model returned no text');
       this.companion.safetyGate.assertSafeText(text);
-      return { ok: true, text };
+      let lifeMeta = elevated ? null : extracted.meta;
+      if (lifeMeta) {
+        // Model-written summaries pass the same gates as any stored text;
+        // anything unsafe or crisis-adjacent drops the metadata, not the reply.
+        const fields = [lifeMeta.summary, lifeMeta.appraisal.reason, lifeMeta.open_thread]
+          .filter(Boolean);
+        const unsafe = fields.some((field) => {
+          if (assessUserWellbeing(field).level !== 'none') return true;
+          try { this.companion.safetyGate.assertSafeText(field); return false; } catch { return true; }
+        });
+        if (unsafe) lifeMeta = null;
+      }
+      return { ok: true, text, lifeMeta };
     } catch (error) {
       if (/possible secret|blocked:/.test(String(error?.message ?? '')) && !error?.status) {
         return {
@@ -2659,9 +2694,13 @@ export class LocalCompanionHost {
     if (reply.ok) {
       this.#appendMessage('companion', reply.text, 'chat');
       if (!elevated) {
+        const meta = reply.lifeMeta ?? null;
         this.#recordLifeEvent({
           kind: 'chat', source: { platform: 'local', ref: null },
-          summary: '和使用者聊了一輪。',
+          summary: meta?.summary ?? '和使用者聊了一輪。',
+          ...(meta ? {
+            appraisal: meta.appraisal, mood_delta: meta.mood_delta, open_thread: meta.open_thread,
+          } : {}),
         }, at);
       }
       const dailyRequest = this.requestTracker.maybeTrigger('daily', { now: at });
@@ -3530,7 +3569,11 @@ export class LocalCompanionHost {
             continue;
           }
         }
+        this.#appraiseContentEvent(decision);
         await this.#handleDecision(decision, current);
+        if (decision.action === 'share' || decision.action === 'post') {
+          this.#appraiseContentEvent(decision, { shared: true });
+        }
         if (haltIfSleeping()) return summary;
       }
       if (haltIfSleeping()) return summary;

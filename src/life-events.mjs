@@ -214,6 +214,27 @@ export class LifeEventBook {
       .slice(0, limit);
   }
 
+  // Fill in appraisal fields after the fact (for example once a content
+  // score is known). Identity, source, and visibility never change here.
+  updateAppraisal(kind, platform, ref, patch) {
+    if (ref === null || ref === undefined) return null;
+    const event = this.#events.find(
+      (entry) => entry.kind === kind && entry.source.platform === platform && entry.source.ref === ref,
+    );
+    if (!event || !patch) return null;
+    const updated = validateLifeEvent({
+      ...event,
+      appraisal: patch.appraisal ?? event.appraisal,
+      mood_delta: patch.mood_delta ?? event.mood_delta,
+      open_thread: patch.open_thread ?? event.open_thread,
+      thread_state: (patch.open_thread ?? event.open_thread)
+        ? (event.open_thread ? event.thread_state : 'open')
+        : 'resolved',
+    });
+    this.#events = this.#events.map((entry) => (entry.id === event.id ? updated : entry));
+    return updated;
+  }
+
   setThreadState(id, state) {
     if (!['resolved', 'dropped'].includes(state)) {
       throw new TypeError('thread state must be resolved or dropped');
