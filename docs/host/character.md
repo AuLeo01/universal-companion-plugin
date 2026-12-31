@@ -2,7 +2,7 @@
 
 ## 繁體中文
 
-`assets/host-character-8bit.webp` 是宿主角色第一個專屬形象圖，由使用者提供，原始檔原樣入庫：248564 bytes，SHA-256 為 `4c3d888e42f6c378d16688a66f1f40e383fd428a240d594a6c87e839d56376f9`。檔案是 WebP（RIFF/WEBP），保留原本的 C2PA 來源標示（`c2pa.claim`、`c2pa.actions`、`c2pa.hash.data` 等），入庫時沒有重新編碼、strip 或改動任何位元組。
+`assets/host-character-8bit.webp` 是宿主角色第一個專屬形象圖，由 AuLeo 提供，原始檔原樣入庫：248564 bytes，SHA-256 為 `4c3d888e42f6c378d16688a66f1f40e383fd428a240d594a6c87e839d56376f9`。檔案是 WebP（RIFF/WEBP），保留原本的 C2PA 來源標示（`c2pa.claim`、`c2pa.actions`、`c2pa.hash.data` 等），入庫時沒有重新編碼、strip 或改動任何位元組。
 
 `assets/host-character-idle.mp4.b64` 是（解碼後為 mp4，459435 bytes）朵兒的真動態待機動畫（459435 bytes，SHA-256 `5e0ff1dd412bfc149b4d263ffe530480da4b72efd18648f4769dd1647346f951`）：微笑揮手、雙腳前後晃、眨眼與呼吸律動一體生成，不是圖層位移。宿主介面以本機固定路徑載入並循環播放，`prefers-reduced-motion` 時停播並顯示上方靜態形象圖作 poster。
 
@@ -10,7 +10,7 @@
 
 ## English
 
-`assets/host-character-8bit.webp` is the first dedicated character image for the host role. It was supplied by the user and committed byte for byte: 248564 bytes, SHA-256 `4c3d888e42f6c378d16688a66f1f40e383fd428a240d594a6c87e839d56376f9`. The file is WebP (RIFF/WEBP) and keeps its original C2PA provenance markers (`c2pa.claim`, `c2pa.actions`, `c2pa.hash.data`, and others). It was not re-encoded, stripped, or otherwise altered.
+`assets/host-character-8bit.webp` is the first dedicated character image for the host role. It was supplied by AuLeo and committed byte for byte: 248564 bytes, SHA-256 `4c3d888e42f6c378d16688a66f1f40e383fd428a240d594a6c87e839d56376f9`. The file is WebP (RIFF/WEBP) and keeps its original C2PA provenance markers (`c2pa.claim`, `c2pa.actions`, `c2pa.hash.data`, and others). It was not re-encoded, stripped, or otherwise altered.
 
 `assets/host-character-idle.mp4.b64` is (decodes to the mp4, 459435 bytes) Duoer's true-motion idle animation (459435 bytes, SHA-256 `5e0ff1dd412bfc149b4d263ffe530480da4b72efd18648f4769dd1647346f951`): smiling wave, swinging feet, blinking, and breathing generated as one motion, not layer displacement. The host UI loads it from a fixed local path and loops it; with `prefers-reduced-motion` it pauses and shows the still image above as poster.
 

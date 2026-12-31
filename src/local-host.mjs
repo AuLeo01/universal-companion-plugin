@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync,
-  statSync, unlinkSync, writeFileSync,
+  closeSync, fsyncSync, openSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -60,6 +60,12 @@ import {
   normalizeUsageLedger, pruneUsageLedger, recordModelUsage, usageSummary, validateBudgetSettings,
 } from './host/budget.mjs';
 import { DEFAULT_MODEL_PRICES, gateMoneyCall } from './host/pricing.mjs';
+import { LifeEventBook, normalizeStoredLifeEvents } from './life-events.mjs';
+import {
+  acceptNextStepInvite, completeNextStep, declineNextStepInvite, defaultNextStepState,
+  dismissNextStep, guidanceCategoryForTier, nextStepPresentation, normalizeNextStepState,
+  pickTrialLine,
+} from './host/trial.mjs';
 import {
   DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY, buildDreamSummary,
   emotionLabel, isStickerExtension, nicknameReviewMessage, normalizeEmotionTag, normalizeNickname,
@@ -506,6 +512,21 @@ function isPlainObject(value) {
   return prototype === Object.prototype || prototype === null;
 }
 
+const META_SUBPLATFORMS = ['facebook', 'instagram', 'threads'];
+function safeLifeEventRef(rawId) {
+  const rawRef = typeof rawId === 'string' ? rawId.trim() : '';
+  return rawRef && !/[?#\s]/.test(rawRef) && !rawRef.includes('://') ? rawRef.slice(0, 200) : null;
+}
+function lifeEventSource(platform, rawId) {
+  if (META_SUBPLATFORMS.includes(platform)) {
+    const ref = safeLifeEventRef(rawId);
+    return { platform: 'meta', ref: ref ? `${platform}:${ref}`.slice(0, 200) : null };
+  }
+  return {
+    platform: ['youtube', 'x', 'meta'].includes(platform) ? platform : 'local',
+    ref: safeLifeEventRef(rawId),
+  };
+}
 function toDate(value, name) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) throw new TypeError(`${name} must be a valid date`);
@@ -683,6 +704,8 @@ function defaultHostState() {
     requests: null,
     proactive: { lastUserAt: null, lastProactiveAt: null, lastReason: null },
     lastShare: null,
+    lifeEvents: { events: [], capExpanded: false },
+    nextStep: { model: defaultNextStepState(), world: defaultNextStepState() },
     writeControl: defaultWriteControlState(),
     lifeLoop: null,
     lastPush: null,
@@ -1098,6 +1121,19 @@ function normalizeHostState(raw, environment, defaults = {}) {
       dismissedAt: safeIso(raw.identityReminder.dismissedAt),
     };
   }
+  if (isPlainObject(raw.lifeEvents)) {
+    base.lifeEvents = {
+      events: normalizeStoredLifeEvents(raw.lifeEvents.events, null)
+        .map((event) => ({ ...event, source: { ...event.source }, appraisal: { ...event.appraisal } })),
+      capExpanded: raw.lifeEvents.capExpanded === true,
+    };
+  }
+  if (isPlainObject(raw.nextStep)) {
+    base.nextStep = {
+      model: normalizeNextStepState(raw.nextStep.model),
+      world: normalizeNextStepState(raw.nextStep.world),
+    };
+  }
   base.requests = raw.requests ?? null;
   base.usage = normalizeUsageLedger(raw.usage);
   return base;
@@ -1165,6 +1201,7 @@ export class LocalCompanionHost {
   #proactiveInFlight = null;
   #lifeInFlight = null;
   #profileWorkInFlight = 0;
+  #lifeEvents = null;
   #lifeLoop;
   #baseStateDir;
   #profileId = 'default';
@@ -1313,6 +1350,30 @@ export class LocalCompanionHost {
     }
     this.companion = this.#buildCompanion();
     this.#lifeLoop = this.#buildLifeLoop(this.state.lifeLoop);
+    let storedLifeEvents = this.state.lifeEvents ?? { events: [], capExpanded: false };
+    try {
+      const lifeEventsPath = join(this.#stateDir, 'life-events.json');
+      if (existsSync(lifeEventsPath)) {
+        const parsed = JSON.parse(readFileSync(lifeEventsPath, 'utf8'));
+        if (isPlainObject(parsed) && Array.isArray(parsed.events)) {
+          // Merge file and state mirror by id so a crash between the two
+          // writes never loses events; capExpanded never shrinks back.
+          const byId = new Map();
+          for (const event of [...(storedLifeEvents.events ?? []), ...parsed.events]) {
+            if (isPlainObject(event) && typeof event.id === 'string') byId.set(event.id, event);
+          }
+          storedLifeEvents = {
+            events: [...byId.values()],
+            capExpanded: storedLifeEvents.capExpanded === true || parsed.capExpanded === true,
+          };
+        }
+      }
+    } catch { /* fall back to the state mirror */ }
+    this.#lifeEvents = new LifeEventBook({
+      profileId: this.#profileId,
+      events: storedLifeEvents.events ?? [],
+      capExpanded: storedLifeEvents.capExpanded === true,
+    });
     if (this.state.settings.wellbeing.identityReminder
         && !this.state.identityReminder.firstLaunchShown) {
       this.state.identityReminder = {
@@ -1811,8 +1872,59 @@ export class LocalCompanionHost {
     };
   }
 
+  #hasModel() {
+    const settings = this.state.settings ?? {};
+    if (settings.provider === 'local') return Boolean(settings.baseUrl);
+    if (!settings.provider || settings.provider === 'trial') return false;
+    return Boolean(this.#environment.MODEL_API_KEY);
+  }
+  #recordLifeEvent(input, at = this.#now()) {
+    try {
+      if (!this.#lifeEvents) return null;
+      return this.#lifeEvents.add(
+        { ...input, occurred_at: at },
+        { hasModel: this.#hasModel(), now: at },
+      );
+    } catch { return null; }
+  }
+  nextStepView(tier, now = this.#now()) {
+    const state = normalizeNextStepState(this.state.nextStep?.[tier]);
+    const presentation = nextStepPresentation(state, now);
+    return {
+      tier, presentation,
+      inviteLine: presentation === 'invite'
+        ? pickTrialLine(guidanceCategoryForTier(tier), { seed: Math.floor(now.getTime() / (7 * 24 * 60 * 60 * 1000)) }) : null,
+      dismissals: state.dismissals,
+    };
+  }
+  dismissNextStepCard(tier, now = this.#now()) {
+    if (!['model', 'world'].includes(tier)) throw new TypeError('unknown next-step tier');
+    if (this.nextStepView(tier, now).presentation !== 'card') return { nextStep: this.nextStepView(tier, now), state: this.snapshot() };
+    this.state.nextStep[tier] = dismissNextStep(this.state.nextStep[tier], now);
+    this.save();
+    return { nextStep: this.nextStepView(tier, now), state: this.snapshot() };
+  }
+  answerNextStepInvite(tier, accepted, now = this.#now()) {
+    if (!['model', 'world'].includes(tier)) throw new TypeError('unknown next-step tier');
+    if (this.nextStepView(tier, now).presentation !== 'invite') return { nextStep: this.nextStepView(tier, now), state: this.snapshot() };
+    this.state.nextStep[tier] = accepted === true
+      ? acceptNextStepInvite(this.state.nextStep[tier])
+      : declineNextStepInvite(this.state.nextStep[tier], now);
+    this.save();
+    return { nextStep: this.nextStepView(tier, now), state: this.snapshot() };
+  }
+  completeNextStepCard(tier) {
+    if (!['model', 'world'].includes(tier)) throw new TypeError('unknown next-step tier');
+    this.state.nextStep[tier] = completeNextStep();
+    this.save();
+    return { nextStep: this.nextStepView(tier), state: this.snapshot() };
+  }
   #appendDiary(kind, text) {
     this.state.diary.push({ at: this.#now().toISOString(), kind, text });
+    if (kind === 'life-diary') this.#recordLifeEvent({
+      kind: 'diary', source: { platform: 'local', ref: null },
+      summary: '寫了一篇日記，把今天收好。',
+    });
     if (this.state.diary.length > MAX_DIARY) {
       this.state.diary.splice(0, this.state.diary.length - MAX_DIARY);
     }
@@ -1849,10 +1961,26 @@ export class LocalCompanionHost {
     this.state.requests = this.requestTracker.snapshot();
     try {
       if (this.#lifeLoop) this.state.lifeLoop = this.#lifeLoop.snapshot();
+      if (this.#lifeEvents) this.state.lifeEvents = this.#lifeEvents.snapshot();
     } catch { /* keep the last valid life snapshot */ }
     // Keep the candidate in memory for the immediate next sentence only; the
     // state file never persists it.
     this.#stateStore.save({ ...this.state, pendingQuietHours: null });
+    try {
+      if (this.#lifeEvents) {
+        mkdirSync(this.#stateDir, { recursive: true, mode: 0o700 });
+        try { chmodSync(this.#stateDir, 0o700); } catch { /* best effort */ }
+        const lifeEventsPath = join(this.#stateDir, 'life-events.json');
+        const tmpPath = `${lifeEventsPath}.${randomBytes(6).toString('hex')}.tmp`;
+        const fd = openSync(tmpPath, 'w', 0o600);
+        try {
+          writeFileSync(fd, `${JSON.stringify(this.#lifeEvents.snapshot(), null, 2)}\n`, 'utf8');
+          fsyncSync(fd);
+        } finally { closeSync(fd); }
+        renameSync(tmpPath, lifeEventsPath);
+        try { chmodSync(lifeEventsPath, 0o600); } catch { /* best effort */ }
+      }
+    } catch { /* state mirror remains as fallback */ }
     try { this.companion?.saveState?.(); } catch { /* core state is saved on its own mutations */ }
     return true;
   }
@@ -1885,6 +2013,7 @@ export class LocalCompanionHost {
       this.#appendMessage('companion', request.line, 'sleep-request');
     }
     this.#appendDiary('sleep', request ? `${farewell} / ${request.line}` : farewell);
+    this.#recordLifeEvent({ kind: 'system', source: { platform: 'local', ref: null }, summary: '去睡覺了。' }, now);
     try {
       if (this.#lifeLoop) {
         this.#lifeLoop.setSleepState({ sleeping: true, quotaExhausted: reason === 'quota' });
@@ -2013,6 +2142,7 @@ export class LocalCompanionHost {
     }
     this.#appendMessage('companion', WAKE_GREETING, 'wake-greeting');
     this.#appendDiary('wake', WAKE_GREETING);
+    this.#recordLifeEvent({ kind: 'system', source: { platform: 'local', ref: null }, summary: '醒來了。' });
     try { this.#lifeLoop?.setSleepState({ sleeping: false }); } catch { /* best effort */ }
     this.state.stats.wakes += 1;
     this.save();
@@ -2479,6 +2609,12 @@ export class LocalCompanionHost {
     });
     if (reply.ok) {
       this.#appendMessage('companion', reply.text, 'chat');
+      if (!elevated) {
+        this.#recordLifeEvent({
+          kind: 'chat', source: { platform: 'local', ref: null },
+          summary: '和使用者聊了一輪。',
+        }, at);
+      }
       const dailyRequest = this.requestTracker.maybeTrigger('daily', { now: at });
       if (dailyRequest) {
         this.#appendMessage('companion', dailyRequest.line, 'daily-request');
@@ -3105,6 +3241,12 @@ export class LocalCompanionHost {
         at, summary: decision.push.summary, channel: decision.push.channel,
         browserNotification: this.#lifeLoop.pushSettings.browserNotification, kind: 'share',
       });
+      this.#recordLifeEvent({
+        kind: 'share',
+        source: lifeEventSource(decision.platform, decision.id),
+        summary: '把看到的東西分享出去了。',
+        visibility: 'shareable',
+      }, at);
       this.state.lastShare = {
         platform: decision.platform,
         id: decision.id,
@@ -3230,6 +3372,10 @@ export class LocalCompanionHost {
             });
           }
           this.#appendDiary('appointment', `完成預約：${appointment.activity}`);
+          this.#recordLifeEvent({
+            kind: 'appointment', source: { platform: 'local', ref: `appointment:${appointment.id}` },
+            summary: '完成了一件自己排好的小事。',
+          }, at);
         }
         this.#lifeLoop.resolveAppointment(appointment.id, 'done', { at });
       } catch {
@@ -3283,6 +3429,18 @@ export class LocalCompanionHost {
       const preBrowseContact = this.#lifeLoop.proactive.evaluate({
         trigger: 'share-threshold', at: browseAt,
       });
+      for (const item of items) {
+        let title = null;
+        const rawTitle = String(item.title ?? '').slice(0, 80);
+        if (assessUserWellbeing(rawTitle).level === 'none') {
+          try { title = this.companion.safetyGate.assertSafeText(rawTitle); } catch { title = null; }
+        }
+        this.#recordLifeEvent({
+          kind: 'content_seen',
+          source: lifeEventSource(item.platform, item.id),
+          summary: title ? `看到「${title}」。`.slice(0, 120) : '看到一則新的內容。',
+        }, browseAt);
+      }
       const result = this.#lifeLoop.browse(items, { at: browseAt, postIntent: wake.mayPost !== false });
       summary.decisions = result.decisions.length;
       for (const decision of result.decisions) {
@@ -3678,6 +3836,7 @@ export class LocalCompanionHost {
     this.state = next.state;
     this.companion = next.companion;
     this.#lifeLoop = next.#lifeLoop;
+    this.#lifeEvents = next.#lifeEvents;
     this.persona = next.persona;
     this.warning = next.warning;
     this.modelError = next.modelError;
@@ -4300,6 +4459,15 @@ export class LocalCompanionHost {
       windowsill: {
         today: this.#lifeLoop.todayFootprint(now),
         days: this.#lifeLoop.windowsill.days(),
+      },
+      lifeEvents: {
+        recent: this.#lifeEvents ? this.#lifeEvents.recent(5) : [],
+        openThreads: this.#lifeEvents ? this.#lifeEvents.openThreads(3) : [],
+        cap: this.#lifeEvents ? this.#lifeEvents.cap(this.#hasModel()) : 750,
+      },
+      nextStep: {
+        model: this.nextStepView('model', now),
+        world: this.nextStepView('world', now),
       },
       lastPush: this.state.lastPush ? { ...this.state.lastPush } : null,
       dream: this.state.dream ? { ...this.state.dream, sourceDates: [...this.state.dream.sourceDates] } : null,
