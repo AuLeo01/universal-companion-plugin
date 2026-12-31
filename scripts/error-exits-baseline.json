@@ -1,7 +1,7 @@
 {
   "version": 1,
   "maxEntries": 13,
-  "digest": "f976e587e486cb7363c221c12d8ffec8feda1974ef4565edd10d64de51eee64d",
+  "digest": "7ecf303e02dbc49f582a44f329c9e652f649115a18bd0c9d1f61d67d614c5ce1",
   "entries": [
     {
       "file": "scripts/first-run.mjs",
@@ -35,49 +35,49 @@
     },
     {
       "file": "scripts/secret-scan.mjs",
-      "line": 266,
+      "line": 267,
       "rule": "naked-console-error",
       "snippet": "console.error('secret 掃描未完成：請確認 Node.js 可執行後再試。');"
     },
     {
       "file": "scripts/verify-integrity.mjs",
-      "line": 15,
+      "line": 16,
       "rule": "naked-console-error",
       "snippet": "console.error(`完整性檢查失敗：${message}`);"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4556,
+      "line": 4627,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'loopback only' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4561,
+      "line": 4632,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid host' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4601,
+      "line": 4672,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 404, { error: 'not found' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4605,
+      "line": 4676,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid local token' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4612,
+      "line": 4683,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 403, { error: 'invalid origin' });"
     },
     {
       "file": "src/local-host.mjs",
-      "line": 4786,
+      "line": 4857,
       "rule": "hardcoded-http-error",
       "snippet": "json(res, 404, { error: 'not found' });"
     }

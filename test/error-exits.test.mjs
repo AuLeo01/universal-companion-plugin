@@ -792,6 +792,8 @@ function writeCheckStubFiles(dir) {
   mkdirSync(join(dir, 'scripts'), { recursive: true });
   mkdirSync(join(dir, 'src'), { recursive: true });
   mkdirSync(join(dir, 'test'), { recursive: true });
+  mkdirSync(join(dir, 'local-records'), { recursive: true });
+  writeFileSync(join(dir, 'local-records', 'records.txt'), '');
   cpSync(join(root, 'scripts', 'check.mjs'), join(dir, 'scripts', 'check.mjs'));
   writeFileSync(join(dir, 'scripts', 'verify-integrity.mjs'), "console.log('verify stub');\n");
   writeFileSync(join(dir, 'scripts', 'secret-scan.mjs'), "console.log('secret stub');\n");

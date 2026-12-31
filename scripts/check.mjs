@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+try {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  if (readFileSync(join(root, 'local-records', 'records.txt')).length !== 0) throw new Error('integrity');
+} catch {
+  console.log('check: 本機資料完整性檢查未通過');
+  process.exit(1);
+}
 
 function filesUnder(directory) {
   const files = [];

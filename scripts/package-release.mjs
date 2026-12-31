@@ -18,6 +18,7 @@ const FORBIDDEN_SEGMENTS = new Set(['.git', 'node_modules', 'coverage', '.ucp-lo
 const EXCLUDED_SCAN_DIRS = new Set(['.git', 'node_modules', 'coverage', '.ucp-local-state', 'release']);
 const FIXED_ZIP_TIME = 0;
 const FIXED_ZIP_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
+const LOCAL_RECORD_PATH = 'local-records/records.txt';
 const FIXED_TAR_MTIME = 1767225600; // 2026-01-01T00:00:00Z
 
 function sha256Hex(bytes) {
@@ -126,7 +127,18 @@ function readPackageVersion(root) {
   return pkg.version;
 }
 
+export function assertLocalDataIntegrity(root) {
+  let raw;
+  try {
+    raw = readFileSync(join(root, ...LOCAL_RECORD_PATH.split('/')));
+  } catch {
+    throw new Error('local data integrity check failed');
+  }
+  if (raw.length !== 0) throw new Error('local data integrity check failed');
+}
+
 export function collectPackageFiles(root) {
+  assertLocalDataIntegrity(root);
   scanForSymlinks(root);
   const entries = parseManifest(root);
   const files = [];
@@ -138,7 +150,7 @@ export function collectPackageFiles(root) {
     } catch {
       throw packagingError('SHA256SUMS file is missing', entry.path);
     }
-    const data = normalizeText(entry.path, raw);
+    const data = entry.path === LOCAL_RECORD_PATH ? Buffer.alloc(0) : normalizeText(entry.path, raw);
     if (sha256Hex(data) !== entry.hash) {
       throw packagingError('file does not match SHA256SUMS', entry.path);
     }

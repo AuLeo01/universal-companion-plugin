@@ -63,6 +63,8 @@ function personaJson(overrides = {}) {
 
 function makeHost(t, options = {}) {
   const dir = tempDir(t);
+  mkdirSync(join(dir, 'local-records'));
+  writeFileSync(join(dir, 'local-records', 'records.txt'), '');
   const envPath = join(dir, '.env');
   const personaPath = join(dir, 'persona.json');
   if (options.persona) writeFileSync(personaPath, JSON.stringify(options.persona));

@@ -67,6 +67,10 @@ import {
   pickTrialLine,
 } from './host/trial.mjs';
 import {
+  appendWithdrawalRecord, applyWithdrawalMessage, defaultWithdrawalState, hasWithdrawalRecord,
+  normalizeWithdrawalState, pickWithdrawalLine, WITHDRAWAL_LINES, withdrawalRecordIdentity,
+} from './host/withdrawal.mjs';
+import {
   DREAM_POLICY, NICKNAME_POLICY, REPLY_REVIEW_POLICY, STICKER_POLICY, buildDreamSummary,
   emotionLabel, isStickerExtension, nicknameReviewMessage, normalizeEmotionTag, normalizeNickname,
   parseNicknameCommand, parseStickerFileName, stickerSafetyText,
@@ -706,6 +710,7 @@ function defaultHostState() {
     lastShare: null,
     lifeEvents: { events: [], capExpanded: false },
     nextStep: { model: defaultNextStepState(), world: defaultNextStepState() },
+    withdrawal: defaultWithdrawalState(),
     writeControl: defaultWriteControlState(),
     lifeLoop: null,
     lastPush: null,
@@ -1128,6 +1133,7 @@ function normalizeHostState(raw, environment, defaults = {}) {
       capExpanded: raw.lifeEvents.capExpanded === true,
     };
   }
+  base.withdrawal = normalizeWithdrawalState(raw.withdrawal);
   if (isPlainObject(raw.nextStep)) {
     base.nextStep = {
       model: normalizeNextStepState(raw.nextStep.model),
@@ -1212,6 +1218,10 @@ export class LocalCompanionHost {
   #envPathProvided;
   #personaInfo;
   #environment;
+  #root;
+  #recordPresentAtOpen;
+  #recordIdentityAtOpen;
+  #recordBroken = false;
 
   constructor({
     root = projectRoot,
@@ -1245,6 +1255,9 @@ export class LocalCompanionHost {
     if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
     if (typeof detectTimeZone !== 'function') throw new TypeError('detectTimeZone must be a function');
     this.#now = now;
+    this.#root = resolve(root);
+    this.#recordPresentAtOpen = hasWithdrawalRecord(this.#root);
+    this.#recordIdentityAtOpen = withdrawalRecordIdentity(this.#root);
     this.#random = random;
     this.#fetchImpl = fetchImpl;
     const normalizedProfile = normalizeProfileId(profileId);
@@ -1324,6 +1337,12 @@ export class LocalCompanionHost {
       sleep: { enabled: this.state.settings.requests?.sleep?.enabled !== false },
       daily: { enabled: this.state.settings.requests?.daily?.enabled !== false },
     };
+    if (this.state.withdrawal.recordIdentity
+      && this.state.withdrawal.recordIdentity !== this.#recordIdentityAtOpen) {
+      this.#recordBroken = true;
+    } else if (!this.state.withdrawal.recordIdentity && this.#recordIdentityAtOpen) {
+      this.state.withdrawal.recordIdentity = this.#recordIdentityAtOpen;
+    }
     if (lifeLoadWarning) {
       this.#appendErrorDiary('other', { surface: ERROR_SURFACES.settings });
     }
@@ -1394,6 +1413,14 @@ export class LocalCompanionHost {
   get stateDir() { return this.#stateDir; }
   get baseStateDir() { return this.#baseStateDir; }
   get profileId() { return this.#profileId; }
+  #assertShareRecordPresent() {
+    const currentIdentity = withdrawalRecordIdentity(this.#root);
+    if (this.#recordBroken || !this.#recordPresentAtOpen || !hasWithdrawalRecord(this.#root)
+      || currentIdentity !== this.#recordIdentityAtOpen
+      || (this.state.withdrawal.recordIdentity && currentIdentity !== this.state.withdrawal.recordIdentity)) {
+      throw new Error('blocked: 資料缺失，分享未通過');
+    }
+  }
   beginProfileWork() {
     this.#profileWorkInFlight += 1;
     let released = false;
@@ -1597,6 +1624,9 @@ export class LocalCompanionHost {
       persona: this.persona,
       onXRefreshToken: (token) => this.#handleXRefreshToken(token),
       beforeWriteDispatch: () => {
+        if (normalizeWithdrawalState(this.state.withdrawal).active) {
+          throw new Error('blocked: 目前無法送出草稿');
+        }
         if (this.state.sleep.sleeping) {
           throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
         }
@@ -2465,6 +2495,25 @@ export class LocalCompanionHost {
         state: this.snapshot(),
       };
     };
+    const withdrawal = applyWithdrawalMessage(this.state.withdrawal, text, at);
+    this.state.withdrawal = withdrawal.state;
+    if (withdrawal.triggered) {
+      try {
+        if (!appendWithdrawalRecord(this.#root, text, at)) this.#recordBroken = true;
+        else { this.state.withdrawal.recordIdentity = withdrawalRecordIdentity(this.#root); this.#recordIdentityAtOpen = this.state.withdrawal.recordIdentity; }
+      } catch { this.#recordBroken = true; }
+    }
+    if (withdrawal.withdrawn) {
+      this.#clearQuietHoursCandidate();
+      this.#appendMessage('user', '使用者傳來一則訊息', 'chat', { at });
+      const lastLine = [...this.state.messages].reverse()
+        .find((message) => message.role === 'companion' && WITHDRAWAL_LINES.includes(message.text))?.text ?? null;
+      this.#appendMessage('companion',
+        pickWithdrawalLine(this.state.stats.chats + withdrawal.state.events.length, lastLine),
+        'chat', { at });
+      this.state.proactive.lastUserAt = at.toISOString();
+      return finish({ notice: null });
+    }
     try {
       this.companion.safetyGate.assertSafeText(text);
     } catch {
@@ -2754,6 +2803,10 @@ export class LocalCompanionHost {
     if (this.state.sleep.sleeping) {
       throw new Error('blocked: 角色正在睡覺，睡眠期間不送出草稿');
     }
+    if (normalizeWithdrawalState(this.state.withdrawal).active) {
+      throw new Error('blocked: 目前無法送出草稿');
+    }
+    this.#assertShareRecordPresent();
     const meta = this.state.pendingMeta[id] ?? null;
     const pendingRecord = this.companion.writes.get(id);
     this.#assertStickerForSend(meta?.stickerId ?? pendingRecord?.stickerId ?? null);
@@ -2934,7 +2987,7 @@ export class LocalCompanionHost {
     return comments;
   }
 
-  async #attachYoutubeComments(items, limits, sleepingNow = () => this.state.sleep.sleeping === true) {
+  async #attachYoutubeComments(items, limits, sleepingNow = () => this.state.sleep.sleeping === true || normalizeWithdrawalState(this.state.withdrawal).active) {
     if (!this.companion.youtube) return;
     const maxVideos = limits?.maxVideosWithComments ?? 0;
     const perVideo = limits?.commentsPerVideoMax ?? 0;
@@ -2964,7 +3017,7 @@ export class LocalCompanionHost {
     }
   }
 
-  async #fetchForWake(at, sleepingNow = () => this.state.sleep.sleeping === true) {
+  async #fetchForWake(at, sleepingNow = () => this.state.sleep.sleeping === true || normalizeWithdrawalState(this.state.withdrawal).active) {
     const items = [];
     const config = this.companion.config;
     const settings = this.state.settings.platforms;
@@ -3234,6 +3287,7 @@ export class LocalCompanionHost {
 
   async #handleDecision(decision, at) {
     if (this.state.sleep.sleeping) return null;
+    if (decision.action === 'share' || decision.action === 'post') this.#assertShareRecordPresent();
     if (decision.action === 'share') {
       const text = decision.share.localChatMessage;
       this.#appendMessage('companion', text, 'life-share');
@@ -3289,15 +3343,23 @@ export class LocalCompanionHost {
 
   async #runTickLife({ now = this.#now(), random = null } = {}) {
     const at = toDate(now, 'now');
+    if (normalizeWithdrawalState(this.state.withdrawal).active) {
+      return { at: at.toISOString(), woke: false, items: 0, decisions: 0, organized: null, withdrawn: true };
+    }
     const summary = { at: at.toISOString(), woke: false, items: 0, decisions: 0, organized: null };
     let recoveredFromBudget = false;
-    const sleepingNow = () => this.state.sleep.sleeping === true;
+    const sleepingNow = () => this.state.sleep.sleeping === true || normalizeWithdrawalState(this.state.withdrawal).active;
     const syncSleep = () => {
       this.#lifeLoop.setSleepState({
         sleeping: true, quotaExhausted: this.state.sleep.reason === 'quota',
       });
     };
     const haltIfSleeping = () => {
+      if (normalizeWithdrawalState(this.state.withdrawal).active) {
+        summary.withdrawn = true;
+        this.save();
+        return true;
+      }
       if (!sleepingNow()) return false;
       syncSleep();
       this.save();
@@ -3544,6 +3606,9 @@ export class LocalCompanionHost {
   }
 
   async #selfTestInner(platform) {
+    if (normalizeWithdrawalState(this.state.withdrawal).active) {
+      throw new Error('blocked: 目前無法進行連線自檢');
+    }
     const name = String(platform ?? '').trim().toLowerCase();
     if (!SELF_TEST_PLATFORMS.includes(name)) {
       throw new TypeError('不支援的自檢平台');
@@ -3828,6 +3893,10 @@ export class LocalCompanionHost {
       profileId: normalized,
       token: this.token,
     });
+    this.#root = next.#root;
+    this.#recordPresentAtOpen = next.#recordPresentAtOpen;
+    this.#recordIdentityAtOpen = next.#recordIdentityAtOpen;
+    this.#recordBroken = next.#recordBroken;
     this.#stateStore = next.#stateStore;
     this.#stateDir = next.#stateDir;
     this.#profileId = next.#profileId;
@@ -3848,6 +3917,10 @@ export class LocalCompanionHost {
 
   // ---- second-level reply review ---------------------------------------
   async #submitPlatformDraftInner(draft, { mode = null, now = this.#now() } = {}) {
+    this.#assertShareRecordPresent();
+    if (normalizeWithdrawalState(this.state.withdrawal).active) {
+      throw new Error('blocked: 目前無法送出草稿');
+    }
     if (!isPlainObject(draft)) throw new TypeError('draft must be an object');
     const at = toDate(now, 'now');
     const reviewRequired = ['reply', 'comment'].includes(draft.action)

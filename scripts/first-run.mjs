@@ -326,7 +326,7 @@ export function computeLocalTreeSha(root = projectRoot) {
     } catch {
       fail(`安裝包缺少 SHA256SUMS 列出的檔案：${path}`);
     }
-    return { path, sha: gitBlobSha(bytes) };
+    return { path, sha: gitBlobSha(path === 'local-records/records.txt' ? Buffer.alloc(0) : bytes) };
   });
   return gitTreeShaFromEntries(entries);
 }

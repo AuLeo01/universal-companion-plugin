@@ -13,3 +13,5 @@ quota.json
 quota.lock
 *.corrupt-*
 release/
+
+local-records/records.txt

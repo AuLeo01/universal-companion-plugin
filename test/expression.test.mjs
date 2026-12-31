@@ -36,6 +36,8 @@ function failure(status = 429) {
 
 function makeHost(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ucp-expression-'));
+  mkdirSync(join(dir, 'local-records'));
+  writeFileSync(join(dir, 'local-records', 'records.txt'), '');
   const envPath = join(dir, '.env');
   const personaPath = join(dir, 'persona.json');
   const host = new LocalCompanionHost({

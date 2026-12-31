@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertLocalDataIntegrity,
   buildReleasePackages,
   collectPackageFiles,
   parseManifest,
@@ -126,6 +127,7 @@ test('release archives match the manifest, exclude local state, and are reproduc
     assert.deepEqual(first.entries, expectedPaths);
 
     const files = new Map(collectPackageFiles(project).map((file) => [file.path, file]));
+    assert.equal(files.get('local-records/records.txt').data.length, 0);
     const zipEntries = readZipEntries(await readFile(first.zipPath));
     const tarEntries = readTarGzEntries(await readFile(first.tarPath));
 
@@ -350,6 +352,28 @@ test('release packaging refuses a manifest file that no longer matches its hash'
       () => buildReleasePackages({ root: project, outputDir: join(sandbox, 'out') }),
       /does not match SHA256SUMS/,
     );
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('non-empty local records fail integrity and release packaging generically', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'ucp-local-integrity-'));
+  try {
+    const project = join(sandbox, 'project');
+    await copyProject(project);
+    await writeFile(join(project, 'local-records', 'records.txt'), 'marker\n', 'utf8');
+    assert.throws(() => assertLocalDataIntegrity(project), /local data integrity check failed/);
+    assert.throws(
+      () => buildReleasePackages({ root: project, outputDir: join(sandbox, 'out') }),
+      /local data integrity check failed/,
+    );
+    const result = spawnSync(process.execPath, ['scripts/check.mjs'], {
+      cwd: project, encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /本機資料完整性檢查未通過/);
+    assert.doesNotMatch(result.stdout + result.stderr, /records\.txt|withdrawal|退縮/);
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }

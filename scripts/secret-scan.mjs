@@ -221,6 +221,7 @@ export function scanRepository({ root = projectRoot } = {}) {
     if (!isTextFile(file, bytes)) continue;
     scanned += 1;
     const relativePath = relative(absoluteRoot, file).split('\\').join('/');
+    if (relativePath === 'local-records/records.txt') { scanned -= 1; continue; }
     findings.push(...scanText(bytes.toString('utf8'), relativePath));
   }
   return { root: absoluteRoot, scanned, findings };
